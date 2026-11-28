@@ -5,6 +5,7 @@ public enum PrinterModel: String, Codable, CaseIterable, Sendable, Identifiable 
     case snapmakerU1
     case kobraS1
     case bambuP1S
+    case bambuA1
 
     public var id: String { rawValue }
 
@@ -13,6 +14,7 @@ public enum PrinterModel: String, Codable, CaseIterable, Sendable, Identifiable 
         case .snapmakerU1: return "Snapmaker U1"
         case .kobraS1: return "Anycubic Kobra S1"
         case .bambuP1S: return "Bambu Lab P1S"
+        case .bambuA1: return "Bambu Lab A1"
         }
     }
 
@@ -22,6 +24,7 @@ public enum PrinterModel: String, Codable, CaseIterable, Sendable, Identifiable 
         case .snapmakerU1: return "U1"
         case .kobraS1: return "Kobra S1"
         case .bambuP1S: return "P1S"
+        case .bambuA1: return "A1"
         }
     }
 
@@ -30,8 +33,12 @@ public enum PrinterModel: String, Codable, CaseIterable, Sendable, Identifiable 
         case .snapmakerU1: return .snapmakerU1
         case .kobraS1: return .kobraS1
         case .bambuP1S: return .bambuP1S
+        case .bambuA1: return .bambuA1
         }
     }
+
+    /// Bambu Lab printers: LAN mode (MQTT + FTPS), Bambu G-code, AMS.
+    public var isBambu: Bool { self == .bambuP1S || self == .bambuA1 }
 }
 
 /// How a printer handles several materials.
@@ -53,6 +60,8 @@ public struct MachineProfile: Equatable, Sendable {
     public var supportsPlateTypes: [PlateType]
     /// Short label for slots: "T1" on the U1, "Slot 1" on the ACE.
     public var slotLabel: String
+    /// False for open printers (A1): materials that need warm, still air (ABS, ASA, PC, PA) warp and smell there.
+    public var enclosed = true
 
     public static let snapmakerU1 = MachineProfile(
         model: .snapmakerU1, bedSize: 270, maxHeight: 270, toolCount: 4, multiMaterial: .toolChanger,
@@ -67,6 +76,12 @@ public struct MachineProfile: Equatable, Sendable {
     public static let bambuP1S = MachineProfile(
         model: .bambuP1S, bedSize: 256, maxHeight: 250, toolCount: 4, multiMaterial: .filamentSwitcher,
         filamentScope: "p1s", supportsPlateTypes: PlateType.allCases, slotLabel: "AMS "
+    )
+
+    /// Bambu Lab A1 (open bed slinger, optional AMS lite), from "Bambu Lab A1 0.4 nozzle".
+    public static let bambuA1 = MachineProfile(
+        model: .bambuA1, bedSize: 256, maxHeight: 256, toolCount: 4, multiMaterial: .filamentSwitcher,
+        filamentScope: "a1", supportsPlateTypes: PlateType.allCases, slotLabel: "AMS ", enclosed: false
     )
 
     /// Process defaults from "0.20mm Standard" of the respective Orca profile.
@@ -100,6 +115,19 @@ public struct MachineProfile: Equatable, Sendable {
             s.primeTower = true
             s.skirtLoops = 0
             s.elephantFootCompensation = 0.15
+            s.wallOrder = .innerOuter
+            s.plateType = .texturedPEI
+            s.enableTimelapse = false
+        case .bambuA1:
+            // "0.20mm Standard @BBL A1": lower acceleration than the P1S (the bed carries the print), faster travel.
+            s.firstLayerHeight = 0.2
+            s.travelSpeed = 700
+            s.firstLayerInfillSpeed = 105
+            s.retractSpeed = 30
+            s.acceleration = 6000
+            s.primeTower = true
+            s.skirtLoops = 0
+            s.elephantFootCompensation = 0.075
             s.wallOrder = .innerOuter
             s.plateType = .texturedPEI
             s.enableTimelapse = false

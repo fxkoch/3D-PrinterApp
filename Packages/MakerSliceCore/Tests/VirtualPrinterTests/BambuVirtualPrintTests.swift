@@ -135,4 +135,54 @@ final class BambuVirtualPrintTests: XCTestCase {
         }
     }
 }
+
+/// The same simulator as an A1 with AMS lite (`bambu_p1s_sim.py --model a1`, MQTT :28883, FTPS :28990, state :28884).
+/// Set BAMBU_A1_SIM=1 with it running.
+final class BambuA1VirtualPrintTests: XCTestCase {
+    private func client() throws -> BambuLANClient {
+        guard ProcessInfo.processInfo.environment["BAMBU_A1_SIM"] != nil else { throw XCTSkip("BAMBU_A1_SIM not set") }
+        let c = BambuLANClient(connection: PrinterConnection(name: "A1", host: "127.0.0.1", apiKey: "12345678", model: "bambuA1", kind: .bambuLAN, serial: "03900A000000001"))
+        c.mqttPort = 28883
+        c.ftpsPort = 28990
+        return c
+    }
+
+    private func gcode(for printer: PrinterModel) throws -> Data {
+        var settings = PrintSettings(printer: printer)
+        settings.filaments[0] = FilamentLibrary.defaultFilament(for: printer)
+        let v = [Vec3(0, 0, 0), Vec3(20, 0, 0), Vec3(20, 20, 0), Vec3(0, 20, 0), Vec3(0, 0, 6), Vec3(20, 0, 6), Vec3(20, 20, 6), Vec3(0, 20, 6)]
+        let f: [UInt32] = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7]
+        let arranged = try XCTUnwrap(PlateArranger.arrange([ModelObject(name: "Würfel", mesh: TriangleMesh(vertices: v, indices: f))], bedSize: settings.bedSize))
+        return Data(try SliceJob(name: "würfel", objects: arranged, settings: settings).run().gcode.utf8)
+    }
+
+    func testA1FileIsAcceptedAndStarts() async throws {
+        let c = try client()
+        defer { c.disconnect() }
+        let s = try await c.status()
+        XCTAssertEqual(s.filaments.count, 4, "AMS lite")
+        XCTAssertNil(s.lightOn, "no chamber light")
+        XCTAssertNil(s.filamentBox?.humidity, "the AMS lite has no humidity sensor")
+        XCTAssertFalse(c.hasLight)
+        try await c.upload(gcode: try gcode(for: .bambuA1), fileName: "Würfel.gcode", startPrint: true,
+                           mapping: [SlotMapping(tool: 0, slot: 0, materialType: "PLA", color: [245, 245, 240])])
+        let (data, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:28884/sim/state")!)
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let upload = try XCTUnwrap((state["uploads"] as? [String: [String: Any]])?.values.first)
+        XCTAssertEqual(upload["valid"] as? Bool, true, "\(upload)")
+        XCTAssertEqual(upload["printer_model_id"] as? String, "N2S")
+        try await c.cancel()
+    }
+
+    func testP1SFileIsRefusedBeforeUpload() async throws {
+        let c = try client()
+        defer { c.disconnect() }
+        do {
+            try await c.upload(gcode: try gcode(for: .bambuP1S), fileName: "P1S.gcode", startPrint: true, mapping: [])
+            XCTFail("a P1S file must not go to the A1")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("anderes Druckermodell"), "\(error)")
+        }
+    }
+}
 #endif

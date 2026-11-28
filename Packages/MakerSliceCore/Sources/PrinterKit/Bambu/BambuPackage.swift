@@ -10,6 +10,8 @@ public enum BambuPackage {
         public var colors: [String] = []
         /// Used filament per slot in grams.
         public var gramsPerSlot: [Double] = []
+        /// "Bambu Lab A1" etc. from the header (MakerSlice, Bambu Studio and OrcaSlicer write it).
+        public var printerModel: String?
     }
 
     /// Reads time, weight, filament types and colours from the comment lines OrcaSlicer-style headers contain.
@@ -26,6 +28,7 @@ public enum BambuPackage {
             else if let v = value("total filament used [g]") { info.grams = Double(v) ?? info.grams }
             else if let v = value("filament_type"), info.types.isEmpty { info.types = v.split(separator: ";").map(String.init) }
             else if let v = value("filament_colour"), info.colors.isEmpty { info.colors = v.split(separator: ";").map(String.init) }
+            else if let v = value("printer_model"), info.printerModel == nil { info.printerModel = v.trimmingCharacters(in: .whitespaces) }
             else if let v = value("filament used [g]"), info.gramsPerSlot.isEmpty { info.gramsPerSlot = v.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) } }
         }
         return info
@@ -41,9 +44,11 @@ public enum BambuPackage {
         return total
     }
 
-    /// The finished container.
-    public static func make(gcode: Data, name: String) -> Data {
+    /// The finished container. The printer refuses a file made for another model, so the model ID comes from the
+    /// G-code's own header first, then from the printer it is sent to (`modelID`), else the P1S.
+    public static func make(gcode: Data, name: String, modelID: String? = nil) -> Data {
         let info = info(fromGCode: gcode)
+        let printerModelID = info.printerModel.flatMap(BambuModel.modelID(forName:)) ?? modelID ?? BambuModel.modelIDs[BambuModel.p1s]!
         let md5 = LANCrypto.md5([UInt8](gcode)).map { String(format: "%02X", $0) }.joined()
         let used = info.gramsPerSlot.enumerated().filter { $0.element > 0 }
         var filaments = ""
@@ -61,7 +66,7 @@ public enum BambuPackage {
           </header>
           <plate>
             <metadata key="index" value="1"/>
-            <metadata key="printer_model_id" value="C12"/>
+            <metadata key="printer_model_id" value="\(printerModelID)"/>
             <metadata key="nozzle_diameters" value="0.4"/>
             <metadata key="prediction" value="\(info.seconds)"/>
             <metadata key="weight" value="\(String(format: "%.2f", info.grams))"/>

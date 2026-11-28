@@ -182,6 +182,20 @@ final class MakerSliceUITests: XCTestCase {
         snapshot("91-Drucker-uebernommen")
     }
 
+    /// Picks a printer model in the setup form. The network search updates the form meanwhile, so a tap on a menu entry
+    /// can get lost: try again until the picker shows the model.
+    private func chooseModel(_ name: String) {
+        let model = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Modell'")).firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !model.label.hasSuffix(name) {
+            model.tap()
+            let option = app.buttons[name].firstMatch
+            if option.waitForExistence(timeout: 3) { option.tap() }
+            _ = app.textFields["printerSerial"].waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(model.label.hasSuffix(name), "the picker shows \(name), not \(model.label)")
+    }
+
     /// Bambu Lab P1S: choosing it asks for serial number and access code instead of just an address.
     func testAddBambuP1S() {
         app.launch()
@@ -189,14 +203,7 @@ final class MakerSliceUITests: XCTestCase {
         let add = app.buttons["Drucker hinzufügen"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         add.tap()
-        let model = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Modell'")).firstMatch
-        XCTAssertTrue(model.waitForExistence(timeout: 10))
-        model.tap()
-        let p1s = app.buttons["Bambu Lab P1S"].firstMatch
-        // On a slow CI simulator the picker menu sometimes ignores the first tap.
-        if !p1s.waitForExistence(timeout: 5) { model.tap() }
-        XCTAssertTrue(p1s.waitForExistence(timeout: 10))
-        p1s.tap()
+        chooseModel("Bambu Lab P1S")
         XCTAssertTrue(app.textFields["printerSerial"].waitForExistence(timeout: 5), "serial number field")
         XCTAssertTrue(app.secureTextFields["printerAccessCode"].exists, "access code field")
         app.textFields["printerSerial"].tap()
@@ -206,6 +213,26 @@ final class MakerSliceUITests: XCTestCase {
         snapshot("92-Drucker-Bambu")
         app.buttons["savePrinter"].tap()
         XCTAssertTrue(app.staticTexts["Bambu Lab P1S"].waitForExistence(timeout: 10) || app.buttons["Bambu Lab P1S"].waitForExistence(timeout: 2))
+    }
+
+    /// Bambu Lab A1: an A1 serial number (039…) switches a wrongly chosen P1S to the A1.
+    func testAddBambuA1BySerial() {
+        app.launch()
+        app.tabBars.buttons["Drucker"].tap()
+        let add = app.buttons["Drucker hinzufügen"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        chooseModel("Bambu Lab P1S")
+        XCTAssertTrue(app.textFields["printerSerial"].waitForExistence(timeout: 5))
+        app.textFields["printerSerial"].tap()
+        app.textFields["printerSerial"].typeText("03900A000000001")
+        let hint = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Bambu Lab A1'")).firstMatch
+        XCTAssertTrue(hint.waitForExistence(timeout: 5), "the serial number tells the model")
+        app.textFields["printerHost"].tap()
+        app.textFields["printerHost"].typeText("192.168.1.78")
+        snapshot("93-Drucker-A1")
+        app.buttons["savePrinter"].tap()
+        XCTAssertTrue(app.staticTexts["Bambu Lab A1"].waitForExistence(timeout: 10) || app.buttons["Bambu Lab A1"].waitForExistence(timeout: 2))
     }
 
     /// The printer makers' own model libraries (built into Slicer Next / Snapmaker Orca) open in the app.

@@ -18,6 +18,8 @@ struct PrinterEditView: View {
     @State private var testing = false
     @State private var testResult: String?
     @State private var scan = PrinterScan()
+    /// Set when the serial number told the model (Bambu: 01P… P1S, 039… A1).
+    @State private var serialHint: String?
 
     var body: some View {
         NavigationStack {
@@ -27,7 +29,7 @@ struct PrinterEditView: View {
                         ForEach(PrinterModel.allCases) { Text($0.displayName).tag($0) }
                     }
                     .onChange(of: model) { _, new in
-                        kind = new == .kobraS1 ? .anycubicLAN : (new == .bambuP1S ? .bambuLAN : .moonraker)
+                        kind = new == .kobraS1 ? .anycubicLAN : (new.isBambu ? .bambuLAN : .moonraker)
                         if name.isEmpty || PrinterModel.allCases.map(\.displayName).contains(name) { name = new.displayName }
                     }
                     if model == .kobraS1 {
@@ -89,6 +91,15 @@ struct PrinterEditView: View {
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("printerSerial")
+                            .onChange(of: serial) { _, new in
+                                // The serial names the model: a P1S picked by mistake becomes the A1 (and back).
+                                guard let found = BambuModel.model(forSerial: new).flatMap(PrinterModel.init(rawValue:)), found != model else { return }
+                                model = found
+                                serialHint = "Laut Seriennummer ein \(found.displayName) – Modell umgestellt."
+                            }
+                        if let serialHint {
+                            Text(serialHint).font(.caption).foregroundStyle(.secondary)
+                        }
                         SecureField("Zugangscode (Drucker-Display)", text: $apiKey)
                             .accessibilityIdentifier("printerAccessCode")
                     }
@@ -172,6 +183,8 @@ struct PrinterEditView: View {
             return "Für Kobra S1 mit der Community-Firmware Rinkhals (Moonraker auf Port 7125)."
         case (.bambuP1S, _):
             return "Am P1S unter Einstellungen → WLAN den LAN-Modus einschalten. Dort stehen IP-Adresse und Zugangscode; die Seriennummer steht auf dem Typenschild. Für den Druck muss eine microSD-Karte im Drucker stecken."
+        case (.bambuA1, _):
+            return "Am A1 unter Einstellungen → WLAN den LAN-Modus („LAN Only“) einschalten. Dort stehen IP-Adresse und Zugangscode; die Seriennummer (beginnt mit 039) steht auf dem Aufkleber am Drucker. Für den Druck muss eine microSD-Karte im Drucker stecken."
         default:
             return "Die IP findest du am U1 unter Einstellungen → WLAN. Port 7125 wird automatisch verwendet."
         }
@@ -207,7 +220,9 @@ struct PrinterEditView: View {
 
     /// Takes over a printer found on the network: model, connection type, address and name.
     private func choose(_ printer: DiscoveredPrinter) {
-        let newModel: PrinterModel = printer.looksLikeBambu ? .bambuP1S : (printer.looksLikeKobraS1 || printer.modelText.lowercased().contains("kobra") ? .kobraS1 : .snapmakerU1)
+        // A Bambu printer does not say which model it is; the serial number (when entered) or the chosen model decides.
+        let bambu = BambuModel.model(forSerial: serial).flatMap(PrinterModel.init(rawValue:)) ?? (model.isBambu ? model : .bambuP1S)
+        let newModel: PrinterModel = printer.looksLikeBambu ? bambu : (printer.looksLikeKobraS1 || printer.modelText.lowercased().contains("kobra") ? .kobraS1 : .snapmakerU1)
         model = newModel
         host = printer.host
         if name.isEmpty || PrinterModel.allCases.map(\.displayName).contains(name) { name = printer.name }

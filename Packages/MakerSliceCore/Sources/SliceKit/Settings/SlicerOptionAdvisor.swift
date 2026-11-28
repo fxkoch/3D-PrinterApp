@@ -29,7 +29,7 @@ public enum SlicerOptionAdvisor {
         switch model {
         case .snapmakerU1: return "Snapmaker"
         case .kobraS1: return "Anycubic"
-        case .bambuP1S: return "Bambu Lab"
+        case .bambuP1S, .bambuA1: return "Bambu Lab"
         }
     }
 
@@ -38,7 +38,7 @@ public enum SlicerOptionAdvisor {
         switch model {
         case .snapmakerU1: return "Snapmaker Orca"
         case .kobraS1: return "Anycubic Slicer Next"
-        case .bambuP1S: return "Bambu Studio"
+        case .bambuP1S, .bambuA1: return "Bambu Studio"
         }
     }
 }

@@ -81,6 +81,7 @@ public struct GCodeWriter {
         case .snapmakerU1: return U1Dialect()
         case .kobraS1: return KobraS1Dialect()
         case .bambuP1S: return BambuP1SDialect()
+        case .bambuA1: return BambuA1Dialect()
         }
     }
 

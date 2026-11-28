@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Virtual Bambu Lab P1S with AMS in LAN mode.
+"""Virtual Bambu Lab P1S with AMS (or, with --model a1, an A1 with AMS lite) in LAN mode.
 
 What a real printer offers in LAN mode (OpenBambuAPI, bambulabs_api, ha-bambulab):
 
@@ -9,11 +9,13 @@ What a real printer offers in LAN mode (OpenBambuAPI, bambulabs_api, ha-bambulab
   * FTPS implicit (TLS from the first byte), passive mode, protected data channel; files land in the root folder
 
 The print is simulated (progress, layers, temperatures move over time; pause/resume/stop work). An uploaded
-.gcode.3mf is unpacked and checked: Metadata/plate_1.gcode must be there and match its .md5.
+.gcode.3mf is unpacked and checked: Metadata/plate_1.gcode must be there and match its .md5, and the printer_model_id in
+Metadata/slice_info.config must be this printer's (C12 P1S, N2S A1) – a real printer refuses other files.
 GET /sim/state (HTTP) lists everything the simulator received, for tests.
 
 Defaults avoid privileged ports so no root is needed:
     python3 tools/virtualprinters/bambu_p1s_sim.py --mqtt-port 18883 --ftps-port 18990 --http-port 18884 --speed 30
+    python3 tools/virtualprinters/bambu_p1s_sim.py --model a1 --mqtt-port 28883 --ftps-port 28990 --http-port 28884
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 import ssl
 import struct
 import subprocess
@@ -34,8 +37,14 @@ from pathlib import Path
 
 from kobra_s1_sim import encode_length, make_certificate, mqtt_string, topic_matches
 
-SERIAL = "01P00A000000001"
 ACCESS_CODE = "12345678"
+# Per model: serial number (its first characters name the model), the model ID the printer checks, chamber light.
+MODELS = {
+    "p1s": {"name": "P1S", "serial": "01P00A000000001", "model_id": "C12", "light": True},
+    "a1": {"name": "A1", "serial": "03900A000000001", "model_id": "N2S", "light": False},
+}
+MODEL = MODELS["p1s"]
+SERIAL = MODEL["serial"]
 
 
 class Printer:
@@ -74,8 +83,9 @@ class Printer:
             "bed_temper": round(self.bed, 1), "bed_target_temper": self.bed_target,
             "chamber_temper": 31.0, "cooling_fan_speed": "15" if self.state == "RUNNING" else "0", "big_fan1_speed": "8",
             "spd_lvl": self.spd_lvl, "print_error": self.error, "gcode_file": self.file, "subtask_name": self.file,
-            "lights_report": [{"node": "chamber_light", "mode": "on" if self.light else "off"}],
         }
+        if MODEL["light"]:
+            p["lights_report"] = [{"node": "chamber_light", "mode": "on" if self.light else "off"}]
         if full:
             p["ams"] = self.ams()
             p["command"] = "push_status"
@@ -153,6 +163,11 @@ class Printer:
             info["valid"] = md5 == real
             if not info["valid"]:
                 info["problem"] = "md5 mismatch"
+            config = z.read("Metadata/slice_info.config").decode(errors="replace") if "Metadata/slice_info.config" in names else ""
+            m = re.search(r'key="printer_model_id" value="([^"]*)"', config)
+            info["printer_model_id"] = m.group(1) if m else None
+            if info["valid"] and info["printer_model_id"] != MODEL["model_id"]:
+                info["valid"], info["problem"] = False, f"file for printer model {info['printer_model_id']}, this is {MODEL['model_id']}"
             text = gcode.decode(errors="replace")
             info["layers"] = text.count(";LAYER_CHANGE") or 100
             info["has_ams_change"] = "M620 S" in text
@@ -346,7 +361,7 @@ async def main_async(args) -> None:
     threading.Thread(target=http.serve_forever, daemon=True).start()
     mqtt = await asyncio.start_server(broker.serve_client, args.bind, args.mqtt_port, ssl=ctx)
     ftps = await asyncio.start_server(FTPServer(printer, ctx, args.bind).serve, args.bind, args.ftps_port, ssl=ctx)
-    print(f"Virtueller Bambu P1S läuft: MQTT/TLS :{args.mqtt_port}, FTPS :{args.ftps_port}, Zustand http://127.0.0.1:{args.http_port}/sim/state"
+    print(f"Virtueller Bambu {MODEL['name']} läuft: MQTT/TLS :{args.mqtt_port}, FTPS :{args.ftps_port}, Zustand http://127.0.0.1:{args.http_port}/sim/state"
           f" (Seriennummer {SERIAL}, Zugangscode {ACCESS_CODE})", flush=True)
 
     async def ticker():
@@ -366,7 +381,11 @@ def main() -> None:
     ap.add_argument("--http-port", type=int, default=18884)
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--duration", type=float, default=600.0)
+    ap.add_argument("--model", choices=sorted(MODELS), default="p1s")
     args = ap.parse_args()
+    global MODEL, SERIAL
+    MODEL = MODELS[args.model]
+    SERIAL = MODEL["serial"]
     try:
         asyncio.run(main_async(args))
     except KeyboardInterrupt:

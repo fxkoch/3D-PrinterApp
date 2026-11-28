@@ -2,7 +2,7 @@
 import Foundation
 import Network
 
-/// Bambu Lab printers (P1S, P1P, X1 …) in LAN mode: MQTT over TLS on port 8883 (user "bblp", the access code as
+/// Bambu Lab printers (P1S, A1, P1P, X1 …) in LAN mode: MQTT over TLS on port 8883 (user "bblp", the access code as
 /// password) for status and commands, FTPS on port 990 for the print file. Protocol as documented by the community
 /// (OpenBambuAPI, bambulabs_api, ha-bambulab).
 public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
@@ -43,6 +43,8 @@ public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
     }
 
     private var serial: String { (connection.serial ?? "").trimmingCharacters(in: .whitespaces).uppercased() }
+    /// The A1 has no chamber light and an AMS lite without humidity sensor.
+    private var isA1: Bool { connection.model == BambuModel.a1 }
     private var accessCode: String { (connection.apiKey ?? "").trimmingCharacters(in: .whitespaces) }
 
     private func log(_ level: PrinterEvent.Level, _ message: String) {
@@ -173,6 +175,7 @@ public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
             locked {
                 let before = cachedStatus.state
                 cachedStatus.applyBambu(print)
+                if isA1 { cachedStatus.lightOn = nil; cachedStatus.filamentBox?.humidity = nil }
                 if print["gcode_state"] != nil { gotReport = true }
                 if before != cachedStatus.state, before != .unknown {
                     events.append(PrinterEvent(level: cachedStatus.state == .error ? .error : .info, message: "Status: \(cachedStatus.state.displayName)", source: "Bambu Lab"))
@@ -234,10 +237,15 @@ public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
     }
 
     public func upload(gcode: Data, fileName: String, startPrint: Bool, mapping: [SlotMapping]) async throws {
+        // A file for another Bambu model has the wrong start sequence (the printer would refuse it anyway).
+        if let name = BambuPackage.info(fromGCode: gcode).printerModel, let fileID = BambuModel.modelID(forName: name),
+           let own = BambuModel.modelID(for: connection.model), fileID != own {
+            throw PrinterError.unsupported("Die Datei ist für den \(name) gesliced, das ist ein anderes Druckermodell. Bitte für diesen Drucker neu slicen.")
+        }
         try await ensureConnected()
         let base = (fileName as NSString).deletingPathExtension.replacingOccurrences(of: ".gcode", with: "")
         let safe = base.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
-        let package = BambuPackage.make(gcode: gcode, name: base)
+        let package = BambuPackage.make(gcode: gcode, name: base, modelID: BambuModel.modelID(for: connection.model))
         let remote = "\(safe).gcode.3mf"
         try await BambuFTPS(host: connection.hostOnly, port: ftpsPort, accessCode: accessCode).upload(package, name: remote)
         log(.info, "Datei \(remote) hochgeladen (\(package.count / 1024) KB)")
@@ -301,7 +309,10 @@ public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
 
     public func unloadFilament() async throws { try await changeFilament(target: 255) }
 
+    public var hasLight: Bool { !isA1 }
+
     public func setLight(_ on: Bool) async throws {
+        guard hasLight else { throw PrinterError.unsupported("Der A1 hat kein Licht, das sich schalten lässt.") }
         try await ensureConnected()
         publish(["system": ["sequence_id": nextSequence(), "command": "ledctrl", "led_node": "chamber_light", "led_mode": on ? "on" : "off",
                             "led_on_time": 500, "led_off_time": 500, "loop_times": 0, "interval_time": 0]])
@@ -311,7 +322,7 @@ public final class BambuLANClient: PrinterDriver, @unchecked Sendable {
         let s = try await status()
         var cal = CalibrationData()
         if let fw = s.firmware { cal.notes.append(("Firmware", fw)) }
-        cal.notes.append(("Hinweis", "Der P1S legt Bett-Kalibrierung und Pressure Advance selbst im Drucker ab; über den LAN-Modus werden sie nicht übertragen."))
+        cal.notes.append(("Hinweis", "Der Drucker legt Bett-Kalibrierung und Pressure Advance selbst im Drucker ab; über den LAN-Modus werden sie nicht übertragen."))
         return cal
     }
 

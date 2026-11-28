@@ -219,6 +219,8 @@ public enum ProfileAdvisor {
         case .snapmakerU1: return name.contains("snapmaker") && name.contains("u1")
         case .kobraS1: return name.contains("kobra s1")
         case .bambuP1S: return name.contains("p1s")
+        // "Bambu Lab A1" but not the A1 mini (smaller bed).
+        case .bambuA1: return name.range(of: #"\ba1\b(?!\s*mini)"#, options: .regularExpression) != nil
         }
     }
 }

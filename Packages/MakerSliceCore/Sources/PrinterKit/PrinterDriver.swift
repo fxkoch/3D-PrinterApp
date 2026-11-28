@@ -129,6 +129,8 @@ public protocol PrinterDriver: AnyObject, Sendable {
     /// ACE: pulls the filament of `slot` back into the box.
     func retractSlot(_ slot: Int) async throws
     func setLight(_ on: Bool) async throws
+    /// False when the printer has no light the app can switch (Bambu A1).
+    var hasLight: Bool { get }
     /// How the speed of a running print can be changed on this printer.
     var speedControl: SpeedControl { get }
     /// Speed level of the maker: 1 silent, 2 standard, 3 sport.
@@ -199,6 +201,8 @@ extension PrinterDriver {
     public var filamentControl: FilamentControlSupport {
         FilamentControlSupport(note: "Dieser Drucker lässt sich vom Handy aus nicht beim Filament bedienen.")
     }
+
+    public var hasLight: Bool { true }
 
     public var speedControl: SpeedControl { .none }
     public func setSpeedMode(_ mode: Int) async throws { throw PrinterError.unsupported("Dieser Drucker lässt das Tempo nicht vom Handy aus ändern.") }

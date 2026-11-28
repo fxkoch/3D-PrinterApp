@@ -424,6 +424,12 @@ public enum PrintAdvisor {
                 detail: "ABS/ASA/PC/PA verziehen sich bei Zugluft. Abdeckung geschlossen halten und Raum nicht lüften.",
                 icon: "thermometer.medium", severity: .info))
         }
+        if warpProne, !s.machine.enclosed {
+            result.append(Recommendation(
+                id: "open-printer", title: "\(s.printer.shortName) ist offen",
+                detail: "ABS, ASA, PC und PA brauchen warme, ruhige Luft. Am offenen \(s.printer.shortName) verziehen sie sich und lösen sich vom Bett, außerdem riechen sie stark. Besser PLA, PETG oder TPU – oder den Drucker in eine Einhausung stellen, Rand (Brim) verwenden und den Raum nicht lüften.",
+                icon: "exclamationmark.triangle", severity: .warning))
+        }
 
         // Multi-material on the Kobra.
         if usedTools.count > 1, s.machine.multiMaterial == .filamentSwitcher, !s.usesPrimeTower {
@@ -649,6 +655,11 @@ public enum PrintAdvisor {
                 result.append(Recommendation(
                     id: "kobra-tpu", title: "TPU nicht über die ACE Pro",
                     detail: "Die ACE Pro kann weiches TPU nicht zuverlässig fördern und es kann sich im Schlauch verklemmen. TPU über den externen Spulenhalter direkt in den Druckkopf führen" + (tools.count > 1 ? " – und nicht mit Farbwechseln kombinieren." : "."),
+                    icon: "exclamationmark.triangle", severity: .warning))
+            case .bambuA1:
+                result.append(Recommendation(
+                    id: "a1-tpu", title: "TPU am A1",
+                    detail: "Weiches TPU nicht über das AMS lite führen (nur „TPU for AMS“ geht dort), sondern von der Spule am Rahmen direkt zum Druckkopf. Langsam drucken (max. ca. 3,5 mm³/s), Trockenbox empfohlen." + (tools.count > 1 ? " Nicht mit Farbwechseln kombinieren." : ""),
                     icon: "exclamationmark.triangle", severity: .warning))
             case .bambuP1S:
                 result.append(Recommendation(
