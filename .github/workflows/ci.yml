@@ -56,6 +56,39 @@ jobs:
         if: failure()
         run: tail -60 $RUNNER_TEMP/u1/moonraker.log $RUNNER_TEMP/u1/u1sim.log $RUNNER_TEMP/kobra.log || true
 
+  android:
+    name: Android app (build + tests against virtual printers)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Android SDK platform
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "build-tools;36.0.0" > /dev/null
+      - name: Start virtual printers (U1 with multiACE, Kobra S1, Bambu P1S and A1)
+        run: |
+          nohup python3 tools/virtualprinters/u1_multiace_sim.py > $RUNNER_TEMP/u1ace.log 2>&1 &
+          nohup python3 tools/virtualprinters/kobra_s1_sim.py --speed 30 --duration 1800 > $RUNNER_TEMP/kobra.log 2>&1 &
+          (cd tools/virtualprinters && nohup python3 bambu_p1s_sim.py --speed 30 --duration 1800 > $RUNNER_TEMP/p1s.log 2>&1 &)
+          (cd tools/virtualprinters && nohup python3 bambu_p1s_sim.py --model a1 --mqtt-port 28883 --ftps-port 28990 --http-port 28884 --speed 30 --duration 1800 > $RUNNER_TEMP/a1.log 2>&1 &)
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:18910/info >/dev/null && curl -sf http://127.0.0.1:28884/sim/state >/dev/null && break; sleep 1; done
+      - name: Unit tests and virtual printer tests
+        working-directory: android
+        env:
+          U1_SIM: "1"
+          KOBRA_HOST: 127.0.0.1
+          BAMBU_SIM: "1"
+          BAMBU_A1_SIM: "1"
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Simulator logs
+        if: failure()
+        run: tail -40 $RUNNER_TEMP/u1ace.log $RUNNER_TEMP/kobra.log $RUNNER_TEMP/p1s.log $RUNNER_TEMP/a1.log || true
+
   ios-build:
     name: iOS app build
     if: >-

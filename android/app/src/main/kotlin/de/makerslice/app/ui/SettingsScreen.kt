@@ -1,0 +1,97 @@
+package de.makerslice.app.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.makerslice.app.model.PrinterManager
+import de.makerslice.app.printer.PrinterEvent
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit) {
+    val context = LocalContext.current
+    val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+    Scaffold(topBar = { TopAppBar(title = { Text("Einstellungen") }) }) { padding ->
+        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Panel("Protokoll") {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = openLog).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Meldungen der Drucker und der App", Modifier.weight(1f))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                    }
+                }
+            }
+            item {
+                Panel("Fernzugriff (unterwegs)") {
+                    Text("Unterwegs erreicht die App deine Drucker über Tailscale: Tailscale-App aus dem Play Store installieren, mit demselben Konto anmelden wie zu Hause und einschalten. Gibt eine Brücke zu Hause (z. B. Tailscale auf dem U1) das Heimnetz frei, ändert sich in MakerSlice nichts – die Drucker behalten ihre Adressen.",
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            item {
+                Panel("Diese Version") {
+                    Text("MakerSlice für Android $version", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Stufe 1: Drucker anzeigen und steuern, Kamera, fertige Druckdateien senden. Bibliothek und Slicen folgen.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LogScreen(manager: PrinterManager, back: () -> Unit) {
+    val events by manager.events.collectAsStateWithLifecycle()
+    Scaffold(topBar = {
+        TopAppBar(title = { Text("Protokoll") }, navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Zurück") } })
+    }) { padding ->
+        if (events.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(padding).padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Noch keine Meldungen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
+                items(events) { e ->
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        Text("${Format.time(e.time)} · ${e.source}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(e.message, color = when (e.level) {
+                            PrinterEvent.Level.Error -> MaterialTheme.colorScheme.error
+                            PrinterEvent.Level.Warning -> Color(0xFFB7791F)
+                            PrinterEvent.Level.Info -> MaterialTheme.colorScheme.onSurface
+                        })
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
