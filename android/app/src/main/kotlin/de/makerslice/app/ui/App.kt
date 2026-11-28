@@ -29,8 +29,13 @@ import de.makerslice.app.model.PrinterManager
 
 /** Bottom tabs and the screens behind them. */
 @Composable
-fun MakerSliceRoot(manager: PrinterManager) {
+fun MakerSliceRoot(manager: PrinterManager, openPrinter: String? = null, opened: () -> Unit = {}) {
     val nav = rememberNavController()
+    LaunchedEffect(openPrinter) {
+        val id = openPrinter ?: return@LaunchedEffect
+        if (manager.printer(id) != null) nav.navigate("printer/$id") { launchSingleTop = true }
+        opened()
+    }
     val snackbar = remember { SnackbarHostState() }
     val failure by manager.failure.collectAsStateWithLifecycle()
     LaunchedEffect(failure) {

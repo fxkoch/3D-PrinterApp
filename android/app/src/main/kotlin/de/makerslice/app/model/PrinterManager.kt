@@ -37,7 +37,10 @@ enum class Route(val label: String?) {
 
 /** The configured printers, their drivers and live status (one instance for the whole app). */
 class PrinterManager(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("makerslice", Context.MODE_PRIVATE)
+    /** True while the app is on screen (it polls itself then; the background check skips). */
+    @Volatile var inForeground = false
     val bambu = BambuAccountStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -229,6 +232,15 @@ class PrinterManager(context: Context) {
         _statuses.update { it + (p.id to new) }
         if (_errors.value[p.id] != null) log(PrinterEvent.Level.Info, "Verbindung wiederhergestellt", p.name)
         _errors.update { it - p.id }
+        // Notification: the last known state is kept across app starts, so the background check sees changes too.
+        val known = synchronized(prefs) {
+            val last = prefs.getString("state-${p.id}", null)?.let(PrinterStatus.JobState::from)
+            if (new.state != PrinterStatus.JobState.Unknown && last != new.state) prefs.edit().putString("state-${p.id}", new.state.raw).apply()
+            last
+        }
+        if (new.state != PrinterStatus.JobState.Unknown) {
+            Notifier.message(known, new, new.fileName ?: old?.fileName)?.let { (title, text) -> Notifier.post(appContext, p, title, text) }
+        }
         if (old != null && old.state != new.state) {
             when (new.state) {
                 PrinterStatus.JobState.Error -> log(PrinterEvent.Level.Error, "Druckfehler" + (new.stateMessage?.let { ": $it" } ?: ""), p.name)
