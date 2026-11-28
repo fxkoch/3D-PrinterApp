@@ -50,7 +50,7 @@ fun PrintersScreen(manager: PrinterManager, open: (String) -> Unit, add: () -> U
     val printers by manager.printers.collectAsStateWithLifecycle()
     val statuses by manager.statuses.collectAsStateWithLifecycle()
     val errors by manager.errors.collectAsStateWithLifecycle()
-    val remote by manager.remote.collectAsStateWithLifecycle()
+    val routes by manager.routes.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Drucker") }) },
@@ -77,7 +77,7 @@ fun PrintersScreen(manager: PrinterManager, open: (String) -> Unit, add: () -> U
             LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(printers, key = { it.id }) { p ->
-                    PrinterRow(p, statuses[p.id], errors[p.id], p.id in remote) { open(p.id) }
+                    PrinterRow(p, statuses[p.id], errors[p.id], routes[p.id]?.label) { open(p.id) }
                 }
             }
         }
@@ -85,7 +85,7 @@ fun PrintersScreen(manager: PrinterManager, open: (String) -> Unit, add: () -> U
 }
 
 @Composable
-private fun PrinterRow(p: PrinterConnection, status: PrinterStatus?, error: String?, remote: Boolean, onClick: () -> Unit) {
+private fun PrinterRow(p: PrinterConnection, status: PrinterStatus?, error: String?, routeLabel: String?, onClick: () -> Unit) {
     val online = status != null && error == null
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick).testTag("printer-${p.name}")) {
         Column(Modifier.padding(16.dp)) {
@@ -94,7 +94,7 @@ private fun PrinterRow(p: PrinterConnection, status: PrinterStatus?, error: Stri
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(p.printerModel.displayName + if (remote) " · unterwegs" else "", style = MaterialTheme.typography.bodySmall,
+                    Text(p.printerModel.displayName + (routeLabel?.let { " · $it" } ?: ""), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(

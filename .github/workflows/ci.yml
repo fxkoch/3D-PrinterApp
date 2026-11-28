@@ -75,7 +75,7 @@ jobs:
           nohup python3 tools/virtualprinters/u1_multiace_sim.py > $RUNNER_TEMP/u1ace.log 2>&1 &
           nohup python3 tools/virtualprinters/kobra_s1_sim.py --speed 30 --duration 1800 > $RUNNER_TEMP/kobra.log 2>&1 &
           (cd tools/virtualprinters && nohup python3 bambu_p1s_sim.py --speed 30 --duration 1800 > $RUNNER_TEMP/p1s.log 2>&1 &)
-          (cd tools/virtualprinters && nohup python3 bambu_p1s_sim.py --model a1 --mqtt-port 28883 --ftps-port 28990 --http-port 28884 --speed 30 --duration 1800 > $RUNNER_TEMP/a1.log 2>&1 &)
+          (cd tools/virtualprinters && nohup python3 bambu_p1s_sim.py --model a1 --cloud --mqtt-port 28883 --ftps-port 28990 --http-port 28884 --speed 30 --duration 1800 > $RUNNER_TEMP/a1.log 2>&1 &)
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:18910/info >/dev/null && curl -sf http://127.0.0.1:28884/sim/state >/dev/null && break; sleep 1; done
       - name: Unit tests and virtual printer tests
         working-directory: android
@@ -84,6 +84,7 @@ jobs:
           KOBRA_HOST: 127.0.0.1
           BAMBU_SIM: "1"
           BAMBU_A1_SIM: "1"
+          BAMBU_CLOUD_SIM: "1"
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
       - name: Simulator logs
         if: failure()

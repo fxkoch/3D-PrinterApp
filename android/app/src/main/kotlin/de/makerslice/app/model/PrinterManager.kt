@@ -1,6 +1,10 @@
 package de.makerslice.app.model
 
 import android.content.Context
+import de.makerslice.app.printer.BambuCloud
+import de.makerslice.app.printer.BambuLanClient
+import de.makerslice.app.printer.ConnectionKind
+import de.makerslice.app.printer.NetworkScanner
 import de.makerslice.app.printer.PrinterConnection
 import de.makerslice.app.printer.PrinterDriver
 import de.makerslice.app.printer.PrinterEvent
@@ -22,9 +26,19 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
+/** How a printer is reached. */
+enum class Route(val label: String?) {
+    Home(null),
+    /** Its address on the way (VPN/Tailscale). */
+    Remote("unterwegs"),
+    /** The Bambu Cloud (status only). */
+    Cloud("über Bambu Cloud"),
+}
+
 /** The configured printers, their drivers and live status (one instance for the whole app). */
 class PrinterManager(context: Context) {
     private val prefs = context.getSharedPreferences("makerslice", Context.MODE_PRIVATE)
+    val bambu = BambuAccountStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _printers = MutableStateFlow(PrinterConnection.listFromJson(prefs.getString("printers", null)))
@@ -36,9 +50,9 @@ class PrinterManager(context: Context) {
     private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
     val errors: StateFlow<Map<String, String>> = _errors.asStateFlow()
 
-    /** Printers reached at their address on the way (VPN/Tailscale) instead of the home address. */
-    private val _remote = MutableStateFlow<Set<String>>(emptySet())
-    val remote: StateFlow<Set<String>> = _remote.asStateFlow()
+    /** How each printer was reached last (missing = home network). */
+    private val _routes = MutableStateFlow<Map<String, Route>>(emptyMap())
+    val routes: StateFlow<Map<String, Route>> = _routes.asStateFlow()
 
     private val _events = MutableStateFlow<List<PrinterEvent>>(emptyList())
     val events: StateFlow<List<PrinterEvent>> = _events.asStateFlow()
@@ -48,8 +62,7 @@ class PrinterManager(context: Context) {
     val failure: StateFlow<String?> = _failure.asStateFlow()
     fun clearFailure() { _failure.value = null }
 
-    private val homeDrivers = ConcurrentHashMap<String, PrinterDriver>()
-    private val remoteDrivers = ConcurrentHashMap<String, PrinterDriver>()
+    private val drivers = Route.entries.associateWith { ConcurrentHashMap<String, PrinterDriver>() }
     private val lastHomeTry = ConcurrentHashMap<String, Long>()
     private val lastEventFetch = ConcurrentHashMap<String, Long>()
     private var pollJob: Job? = null
@@ -84,23 +97,37 @@ class PrinterManager(context: Context) {
     }
 
     private fun forget(id: String) {
-        homeDrivers.remove(id)?.disconnect()
-        remoteDrivers.remove(id)?.disconnect()
+        drivers.values.forEach { it.remove(id)?.disconnect() }
         _statuses.update { it - id }
         _errors.update { it - id }
-        _remote.update { it - id }
+        _routes.update { it - id }
     }
 
     // MARK: Drivers
 
-    /** The driver for the way the printer was reached last. */
-    fun driver(p: PrinterConnection): PrinterDriver = driver(p, p.id in _remote.value && p.remote != null)
+    /** The ways a printer can be reached: its address at home, on the way, and – Bambu with an account – the cloud. */
+    fun availableRoutes(p: PrinterConnection): List<Route> = buildList {
+        if (p.host.isNotBlank()) add(Route.Home)
+        if (p.remote != null) add(Route.Remote)
+        val account = bambu.account.value
+        if (p.kind == ConnectionKind.BambuLAN && account != null && !account.expired && !p.serial.isNullOrBlank()) add(Route.Cloud)
+    }
 
-    private fun driver(p: PrinterConnection, remote: Boolean): PrinterDriver {
-        val map = if (remote) remoteDrivers else homeDrivers
-        val target = if (remote) p.remote ?: p else p
-        map[p.id]?.let { if (it.connection == target) return it else it.disconnect() }
-        return PrinterDriver.make(target).also { map[p.id] = it }
+    fun route(p: PrinterConnection): Route = _routes.value[p.id] ?: availableRoutes(p).firstOrNull() ?: Route.Home
+
+    /** The driver for the way the printer was reached last. */
+    fun driver(p: PrinterConnection): PrinterDriver = driver(p, route(p))
+
+    private fun driver(p: PrinterConnection, route: Route): PrinterDriver {
+        val map = drivers.getValue(route)
+        val account = bambu.account.value
+        val target = if (route == Route.Remote) p.remote ?: p else p
+        map[p.id]?.let { d ->
+            val sameCloud = route != Route.Cloud || (d as? BambuLanClient)?.cloud == account?.let(BambuCloud::broker)
+            if (d.connection == target && sameCloud) return d else d.disconnect()
+        }
+        val d = if (route == Route.Cloud && account != null) BambuLanClient(p, BambuCloud.broker(account)) else PrinterDriver.make(target)
+        return d.also { map[p.id] = it }
     }
 
     // MARK: Polling
@@ -122,10 +149,15 @@ class PrinterManager(context: Context) {
     }
 
     fun disconnectAll() {
-        homeDrivers.values.forEach { it.disconnect() }
-        remoteDrivers.values.forEach { it.disconnect() }
-        homeDrivers.clear()
-        remoteDrivers.clear()
+        drivers.values.forEach { map -> map.values.forEach { it.disconnect() }; map.clear() }
+    }
+
+    /** After logging in or out of the Bambu account: connect anew. */
+    fun accountChanged() {
+        drivers.getValue(Route.Cloud).values.forEach { it.disconnect() }
+        drivers.getValue(Route.Cloud).clear()
+        _routes.update { routes -> routes.filterValues { it != Route.Cloud } }
+        restartPolling()
     }
 
     private fun restartPolling() {
@@ -138,35 +170,50 @@ class PrinterManager(context: Context) {
         _printers.value.map { p -> scope.async { refresh(p) } }.awaitAll()
     }
 
-    /** Asks the printer for its status – home address first, the address on the way when that fails. */
+    /**
+     * Asks the printer for its status: home address first, then the address on the way, then (Bambu) the cloud. The way
+     * that worked is kept; while away the home address is tried again once a minute (a quick knock first, so a missing
+     * home network does not cost a full timeout).
+     */
     suspend fun refresh(p: PrinterConnection) {
-        val wasRemote = p.id in _remote.value
-        val now = System.currentTimeMillis()
-        // On the way: try the home address again once a minute.
-        val order = when {
-            p.remote == null -> listOf(false)
-            wasRemote && now - (lastHomeTry[p.id] ?: 0) < 60_000 -> listOf(true, false)
-            else -> listOf(false, true)
+        val available = availableRoutes(p)
+        if (available.isEmpty()) {
+            failed(p, Exception(if (p.kind == ConnectionKind.BambuLAN) "Keine Adresse – im Heimnetz die IP eintragen oder unter Einstellungen beim Bambu-Konto anmelden." else "Keine Adresse eingetragen."))
+            return
         }
+        val last = _routes.value[p.id] ?: Route.Home
+        val now = System.currentTimeMillis()
+        val order = if (last != Route.Home && last in available && now - (lastHomeTry[p.id] ?: 0) < 60_000) {
+            listOf(last) + (available - last)
+        } else available
         var lastError: Exception? = null
-        for ((i, remote) in order.withIndex()) {
-            if (!remote && wasRemote) lastHomeTry[p.id] = now
-            val d = driver(p, remote)
+        for (route in order) {
+            if (route == Route.Home && last != Route.Home) {
+                lastHomeTry[p.id] = now
+                val port = p.explicitPort ?: when (p.kind) { ConnectionKind.Moonraker -> 7125; ConnectionKind.AnycubicLAN -> 18910; ConnectionKind.BambuLAN -> 8883 }
+                if (!withContext(Dispatchers.IO) { NetworkScanner.tcpOpen(p.hostOnly, port, 1500) }) continue
+            }
+            val d = driver(p, route)
             try {
                 val status = withContext(Dispatchers.IO) { withTimeoutOrNull(20_000) { d.status() } }
                     ?: throw de.makerslice.app.printer.UnreachableException("Zeitüberschreitung")
-                if (remote != wasRemote) {
-                    log(PrinterEvent.Level.Info, if (remote) "Verbunden über die Adresse unterwegs (${p.remoteAddress})" else "Wieder im Heimnetz verbunden", p.name)
-                    _remote.update { if (remote) it + p.id else it - p.id }
+                if (route != last) {
+                    log(PrinterEvent.Level.Info, when (route) {
+                        Route.Remote -> "Verbunden über die Adresse unterwegs (${p.remoteAddress})"
+                        Route.Cloud -> "Verbunden über die Bambu Cloud (nur Status)"
+                        Route.Home -> "Wieder im Heimnetz verbunden"
+                    }, p.name)
+                    _routes.update { if (route == Route.Home) it - p.id else it + (p.id to route) }
                 }
-                if (i > 0) (if (remote) homeDrivers else remoteDrivers).remove(p.id)?.disconnect()
+                // The ways that did not work are closed (a live MQTT connection would keep retrying).
+                Route.entries.filter { it != route }.forEach { drivers.getValue(it).remove(p.id)?.disconnect() }
                 received(p, status, d)
                 return
             } catch (e: Exception) {
                 lastError = e
             }
         }
-        lastError?.let { failed(p, it) }
+        failed(p, lastError ?: Exception("Im Heimnetz nicht erreichbar"))
     }
 
     private fun failed(p: PrinterConnection, e: Exception) {
@@ -230,11 +277,12 @@ class PrinterManager(context: Context) {
         fun get(context: Context): PrinterManager =
             instance ?: synchronized(this) { instance ?: PrinterManager(context.applicationContext).also { instance = it } }
 
-        /** UI tests: start from an empty app (no printers, no state). */
+        /** UI tests: start from an empty app (no printers, no account, no state). */
         fun resetForTests(context: Context) = synchronized(this) {
             instance?.let { it.stopPolling(); it.disconnectAll() }
             instance = null
             context.getSharedPreferences("makerslice", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("bambu", Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
 }

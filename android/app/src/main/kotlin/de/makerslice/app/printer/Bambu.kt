@@ -264,8 +264,11 @@ class BambuFtps(private val host: String, private val port: Int = 990, private v
 /**
  * Bambu Lab printers (P1S, A1) in LAN mode: MQTT over TLS on 8883 (user "bblp", the access code as password), FTPS on
  * 990 for the print file. Protocol as documented by the community (OpenBambuAPI, bambulabs_api, ha-bambulab).
+ *
+ * With [cloud] the same MQTT messages go through the Bambu Cloud broker (account login instead of the access code).
+ * Current firmware ignores control commands of other apps there – the app then only shows the status.
  */
-class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver {
+class BambuLanClient(override val connection: PrinterConnection, val cloud: BambuCloud.Broker? = null) : PrinterDriver {
     /** Standard ports; other values only for the virtual printer. */
     var mqttPort = 8883
     var ftpsPort = 990
@@ -287,6 +290,9 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
 
     override val hasLight: Boolean get() = !isA1
 
+    /** Over the cloud the app shows the status only (see the class comment). */
+    override val readOnly: Boolean get() = cloud != null
+
     private fun log(level: PrinterEvent.Level, message: String) = synchronized(lock) {
         events.addLast(PrinterEvent(level = level, message = message, source = "Bambu Lab"))
         while (events.size > 300) events.removeFirst()
@@ -297,22 +303,27 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
     private suspend fun ensureConnected() = connectLock.withLock {
         if (session?.isOpen == true) return@withLock
         if (serial.isEmpty()) throw PrinterException("Bitte die Seriennummer des Druckers eintragen (steht auf dem Typenschild).")
-        if (accessCode.isEmpty()) throw PrinterException("Bitte den Zugangscode eintragen (Drucker: Einstellungen → WLAN / LAN-Modus).")
-        val s = MqttSession(connection.hostOnly, mqttPort, ::handleMessage) { reason ->
+        if (cloud == null && accessCode.isEmpty()) throw PrinterException("Bitte den Zugangscode eintragen (Drucker: Einstellungen → WLAN / LAN-Modus).")
+        val s = MqttSession(cloud?.host ?: connection.hostOnly, cloud?.port ?: mqttPort, verifyCertificate = cloud?.verifyCertificate ?: false,
+            onPublish = ::handleMessage) { reason ->
             waiters.values.forEach { it.completeExceptionally(UnreachableException(reason ?: "Verbindung getrennt")) }
             waiters.clear()
             log(PrinterEvent.Level.Warning, "Verbindung zum Drucker getrennt" + (reason?.let { ": $it" } ?: ""))
         }
         try {
-            s.open("makerslice-" + UUID.randomUUID().toString().take(8), "bblp", accessCode) { code ->
-                if (code == 4 || code == 5) "Zugangscode falsch." else "MQTT-Code $code"
+            s.open("makerslice-" + UUID.randomUUID().toString().take(8), cloud?.username ?: "bblp", cloud?.password ?: accessCode) { code ->
+                when {
+                    cloud != null && (code == 4 || code == 5) -> "Die Anmeldung beim Bambu-Konto ist abgelaufen. Unter Einstellungen → Bambu-Konto neu anmelden."
+                    code == 4 || code == 5 -> "Zugangscode falsch."
+                    else -> "MQTT-Code $code"
+                }
             }
         } catch (e: UnreachableException) {
-            throw UnreachableException("Keine Antwort vom Drucker – LAN-Modus an? Gleiches WLAN?")
+            throw UnreachableException(if (cloud != null) "Keine Verbindung zur Bambu Cloud" else "Keine Antwort vom Drucker – LAN-Modus an? Gleiches WLAN?")
         }
         session = s
         s.subscribe("device/$serial/report")
-        log(PrinterEvent.Level.Info, "Verbunden mit dem Drucker (LAN-Modus)")
+        log(PrinterEvent.Level.Info, if (cloud != null) "Verbunden über die Bambu Cloud (nur Status)" else "Verbunden mit dem Drucker (LAN-Modus)")
         pushAll()
     }
 
@@ -327,7 +338,7 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
             synchronized(lock) {
                 val before = cached.state
                 var s = cached.applyBambu(print)
-                if (isA1) s = s.copy(lightOn = null, filamentBox = s.filamentBox?.copy(humidity = null))
+                if (isA1) s = s.copy(lightOn = null, chamber = null, filamentBox = s.filamentBox?.copy(humidity = null))
                 cached = s
                 if (print.has("gcode_state")) gotReport = true
                 if (before != s.state && before != PrinterStatus.JobState.Unknown) {
@@ -361,11 +372,11 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
         withContext(Dispatchers.IO) { publish(JSONObject().put("print", body)) }
         val (result, reason) = withTimeoutOrNull(10_000) { waiter.await() } ?: run {
             waiters.remove(seq)
-            throw UnreachableException("Keine Bestätigung vom Drucker")
+            throw PrinterException("Der Drucker hat den Befehl nicht bestätigt. $AUTHORIZATION_HINT")
         }
         if (result != "success") {
             log(PrinterEvent.Level.Error, "$command abgelehnt: $reason")
-            throw RejectedException(0, "Befehl $command abgelehnt" + if (reason.isEmpty()) "" else " ($reason)")
+            throw RejectedException(0, "Befehl $command abgelehnt" + (if (reason.isEmpty()) "" else " ($reason)") + ". $AUTHORIZATION_HINT")
         }
     }
 
@@ -377,6 +388,7 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
     }
 
     override suspend fun upload(data: ByteArray, fileName: String, startPrint: Boolean) = withContext(Dispatchers.IO) {
+        if (cloud != null) throw UnsupportedException("Über die Bambu Cloud kann die App keine Dateien senden – das geht nur im Heimnetz (LAN-Modus mit Entwicklermodus) oder mit Bambu Handy / Bambu Studio.")
         val is3mf = fileName.lowercase().endsWith(".3mf")
         val base = fileName.removeSuffix(".3mf").removeSuffix(".3MF").removeSuffix(".gcode").removeSuffix(".GCODE")
         val safe = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -442,5 +454,10 @@ class BambuLanClient(override val connection: PrinterConnection) : PrinterDriver
     override fun disconnect() {
         session?.close()
         session = null
+    }
+
+    companion object {
+        /** Why a Bambu printer may ignore the app (firmware with "authorization control", 2025). */
+        const val AUTHORIZATION_HINT = "Bambu-Drucker mit aktueller Firmware nehmen Befehle anderer Apps nur im LAN-Modus mit eingeschaltetem Entwicklermodus an (Drucker: Einstellungen → WLAN → LAN-Modus, dann „Entwicklermodus“)."
     }
 }

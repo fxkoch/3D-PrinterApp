@@ -16,6 +16,9 @@ interface PrinterDriver {
     suspend fun setBedTemperature(t: Int)
     suspend fun setToolTemperature(tool: Int, t: Int)
 
+    /** True when the app can only show the status (Bambu printer reached over the cloud). */
+    val readOnly: Boolean get() = false
+
     /** False when the printer has no light the app can switch (Bambu A1). */
     val hasLight: Boolean get() = true
     suspend fun setLight(on: Boolean)

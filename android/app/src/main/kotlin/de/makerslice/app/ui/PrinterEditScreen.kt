@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.makerslice.app.model.PrinterManager
 import de.makerslice.app.printer.BambuModel
 import de.makerslice.app.printer.ConnectionKind
@@ -98,6 +99,9 @@ fun PrinterEditScreen(manager: PrinterManager, id: String?, done: (removed: Bool
     var progress by remember { mutableDoubleStateOf(0.0) }
     var found by remember { mutableStateOf<List<DiscoveredPrinter>>(emptyList()) }
     var askRemove by remember { mutableStateOf(false) }
+    val account by manager.bambu.account.collectAsStateWithLifecycle()
+    // With a Bambu account the address may stay empty: the app then shows the status over the cloud.
+    val canSave = host.isNotBlank() || (kind == ConnectionKind.BambuLAN && account != null && serial.isNotBlank())
 
     fun choose(m: PrinterModel) {
         if (name.isEmpty() || PrinterModel.entries.any { it.displayName == name }) name = m.displayName
@@ -135,7 +139,7 @@ fun PrinterEditScreen(manager: PrinterManager, id: String?, done: (removed: Bool
                     TextButton(onClick = {
                         if (existing == null) manager.add(connection()) else manager.update(connection())
                         done(false)
-                    }, enabled = host.isNotBlank(), modifier = Modifier.testTag("savePrinter")) { Text("Sichern") }
+                    }, enabled = canSave, modifier = Modifier.testTag("savePrinter")) { Text("Sichern") }
                 },
             )
         },
@@ -231,6 +235,12 @@ fun PrinterEditScreen(manager: PrinterManager, id: String?, done: (removed: Bool
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(footer(model, kind), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (kind == ConnectionKind.BambuLAN) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(if (account != null) "Mit deinem Bambu-Konto darf die IP-Adresse leer bleiben: Dann zeigt die App den Status über die Bambu Cloud (ohne Steuerung)."
+                            else "Tipp: Unter Einstellungen → Bambu-Konto lassen sich die Drucker eines Kontos mit Seriennummer und Zugangscode übernehmen.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             item {

@@ -13,6 +13,13 @@ The print is simulated (progress, layers, temperatures move over time; pause/res
 Metadata/slice_info.config must be this printer's (C12 P1S, N2S A1) – a real printer refuses other files.
 GET /sim/state (HTTP) lists everything the simulator received, for tests.
 
+With --cloud it also plays the Bambu Cloud (for the app's account login, without a real account):
+  * HTTP on the state port: POST /v1/user-service/user/login, /v1/user-service/user/sendemail/code,
+    GET /v1/design-user-service/my/preference, /v1/iot-service/api/user/bind
+      test@makerslice.invalid / geheim → token at once;  code@makerslice.invalid → e-mail code 123456
+  * MQTT login u_<uid> with the token. Like current firmware ("authorization control") a cloud client may read the
+    status, but control commands from it are ignored (no answer).
+
 Defaults avoid privileged ports so no root is needed:
     python3 tools/virtualprinters/bambu_p1s_sim.py --mqtt-port 18883 --ftps-port 18990 --http-port 18884 --speed 30
     python3 tools/virtualprinters/bambu_p1s_sim.py --model a1 --mqtt-port 28883 --ftps-port 28990 --http-port 28884
@@ -45,6 +52,11 @@ MODELS = {
 }
 MODEL = MODELS["p1s"]
 SERIAL = MODEL["serial"]
+CLOUD = False
+CLOUD_UID = 1234567
+CLOUD_TOKEN = "sim-cloud-token"
+CLOUD_ACCOUNTS = {"test@makerslice.invalid": "geheim"}
+CLOUD_CODE_ACCOUNT, CLOUD_CODE = "code@makerslice.invalid", "123456"
 
 
 class Printer:
@@ -197,6 +209,7 @@ class Broker:
 
     async def serve_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         filters: list[str] = []
+        cloud_client = False
         entry = (writer, filters)
         try:
             while True:
@@ -223,7 +236,8 @@ class Broker:
                         user, pos = read_str(pos)
                     if flags & 0x40:
                         pw, pos = read_str(pos)
-                    ok = user == "bblp" and pw == ACCESS_CODE
+                    cloud_client = CLOUD and user == f"u_{CLOUD_UID}"
+                    ok = (user == "bblp" and pw == ACCESS_CODE) or (cloud_client and pw == CLOUD_TOKEN)
                     writer.write(bytes([0x20, 2, 0, 0 if ok else 5]))
                     if not ok:
                         await writer.drain()
@@ -245,7 +259,11 @@ class Broker:
                     except ValueError:
                         msg = None
                     if msg and topic == f"device/{SERIAL}/request":
-                        threading.Thread(target=self.printer.handle, args=(msg,), daemon=True).start()
+                        # Current firmware: from the cloud only status requests are answered.
+                        if cloud_client and not ("pushing" in msg or "info" in msg):
+                            self.printer.received.append({"ignored_from_cloud": msg})
+                        else:
+                            threading.Thread(target=self.printer.handle, args=(msg,), daemon=True).start()
                 elif ptype == 12:
                     writer.write(bytes([0xD0, 0]))
                 elif ptype == 14:
@@ -334,7 +352,53 @@ def make_http_handler(printer: Printer):
         def log_message(self, *a):
             pass
 
+        def reply(self, code: int, obj: dict) -> None:
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def authorized(self) -> bool:
+            return self.headers.get("Authorization") == f"Bearer {CLOUD_TOKEN}"
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                body = {}
+            if not CLOUD:
+                return self.reply(404, {})
+            if self.path == "/v1/user-service/user/login":
+                account, password, code = body.get("account"), body.get("password"), body.get("code")
+                if code and account == CLOUD_CODE_ACCOUNT:
+                    if code == CLOUD_CODE:
+                        return self.reply(200, {"accessToken": CLOUD_TOKEN, "refreshToken": CLOUD_TOKEN, "expiresIn": 7776000, "loginType": ""})
+                    return self.reply(400, {"code": 2, "error": "Incorrect verification code."})
+                if account == CLOUD_CODE_ACCOUNT:
+                    return self.reply(200, {"accessToken": "", "loginType": "verifyCode"})
+                if CLOUD_ACCOUNTS.get(account) == password:
+                    return self.reply(200, {"accessToken": CLOUD_TOKEN, "refreshToken": CLOUD_TOKEN, "expiresIn": 7776000, "loginType": ""})
+                return self.reply(400, {"code": 1, "error": "Incorrect account or password."})
+            if self.path == "/v1/user-service/user/sendemail/code":
+                printer.received.append({"cloud_code_sent_to": body.get("email")})
+                return self.reply(200, {})
+            return self.reply(404, {})
+
         def do_GET(self):
+            if CLOUD and self.path.startswith("/v1/"):
+                if not self.authorized():
+                    return self.reply(401, {"code": 401, "error": "Unauthorized"})
+                if self.path.startswith("/v1/design-user-service/my/preference"):
+                    return self.reply(200, {"uid": CLOUD_UID, "name": "Sim"})
+                if self.path.startswith("/v1/iot-service/api/user/bind"):
+                    return self.reply(200, {"message": "success", "code": None, "error": None, "devices": [{
+                        "dev_id": SERIAL, "name": f"{MODEL['name']} bei Freunden", "online": True,
+                        "print_status": "RUNNING" if printer.state == "RUNNING" else "IDLE",
+                        "dev_model_name": MODEL["model_id"], "dev_product_name": MODEL["name"], "dev_access_code": ACCESS_CODE}]})
+                return self.reply(404, {})
             if self.path.startswith("/sim/state"):
                 body = json.dumps({"state": printer.state, "progress": printer.progress, "received": printer.received,
                                    "uploads": printer.uploads, "light": printer.light}).encode()
@@ -382,8 +446,10 @@ def main() -> None:
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--duration", type=float, default=600.0)
     ap.add_argument("--model", choices=sorted(MODELS), default="p1s")
+    ap.add_argument("--cloud", action="store_true", help="also act as the Bambu Cloud (account login, cloud MQTT)")
     args = ap.parse_args()
-    global MODEL, SERIAL
+    global MODEL, SERIAL, CLOUD
+    CLOUD = args.cloud
     MODEL = MODELS[args.model]
     SERIAL = MODEL["serial"]
     try:

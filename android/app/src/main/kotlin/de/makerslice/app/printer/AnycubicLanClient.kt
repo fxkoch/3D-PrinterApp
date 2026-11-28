@@ -42,7 +42,7 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
         if (session?.isOpen == true) return@withLock
         val creds = AnycubicHandshake.perform(connection.hostOnly)
         credentials = creds
-        val s = MqttSession(creds.host, creds.port, ::handleMessage) { reason ->
+        val s = MqttSession(creds.host, creds.port, onPublish = ::handleMessage) { reason ->
             failWaiters(reason ?: "Verbindung getrennt")
             log(PrinterEvent.Level.Warning, "Verbindung zum Drucker getrennt" + (reason?.let { ": $it" } ?: ""))
         }

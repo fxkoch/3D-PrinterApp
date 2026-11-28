@@ -11,6 +11,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -34,14 +35,22 @@ object PrinterTls {
 
     val factory: SSLSocketFactory get() = context.socketFactory
 
-    /** Opens a TLS connection; [sessionPeerPort] lets a data connection reuse the session of another port (FTPS). */
-    fun connect(host: String, port: Int, timeoutMs: Int = 8000, sessionPeerPort: Int = port): SSLSocket {
+    /**
+     * Opens a TLS connection; [sessionPeerPort] lets a data connection reuse the session of another port (FTPS).
+     * [verify]: check the certificate and host name like a browser (the Bambu Cloud – the printers themselves cannot be checked).
+     */
+    fun connect(host: String, port: Int, timeoutMs: Int = 8000, sessionPeerPort: Int = port, verify: Boolean = false): SSLSocket {
         val plain = Socket()
         try {
             plain.connect(InetSocketAddress(host, port), timeoutMs)
             plain.soTimeout = timeoutMs
-            val tls = factory.createSocket(plain, host, sessionPeerPort, true) as SSLSocket
+            val f = if (verify) SSLSocketFactory.getDefault() as SSLSocketFactory else factory
+            val tls = f.createSocket(plain, host, sessionPeerPort, true) as SSLSocket
             tls.startHandshake()
+            if (verify && !HttpsURLConnection.getDefaultHostnameVerifier().verify(host, tls.session)) {
+                tls.close()
+                throw UnreachableException("Zertifikat passt nicht zu $host")
+            }
             return tls
         } catch (e: Exception) {
             runCatching { plain.close() }
@@ -160,6 +169,7 @@ object MqttCodec {
 class MqttSession(
     private val host: String,
     private val port: Int,
+    private val verifyCertificate: Boolean = false,
     private val onPublish: (topic: String, payload: ByteArray) -> Unit,
     private val onClosed: (reason: String?) -> Unit,
 ) {
@@ -175,7 +185,7 @@ class MqttSession(
     suspend fun open(clientId: String, username: String?, password: String?, rejected: (Int) -> String) {
         val connAck = CompletableDeferred<Int>()
         withContext(Dispatchers.IO) {
-            val s = PrinterTls.connect(host, port, timeoutMs = 10_000)
+            val s = PrinterTls.connect(host, port, timeoutMs = 10_000, verify = verifyCertificate)
             s.soTimeout = 0
             socket = s
             output = s.outputStream

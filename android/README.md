@@ -24,6 +24,15 @@ aus `Packages/MakerSliceCore/Sources/PrinterKit` übertragen.
   - U1: gespeicherte Dateien starten.
   - Eine Bambu-Datei für das andere Modell wird abgelehnt.
 
+## Bambu-Konto (Version 0.2)
+
+- **Anmeldung:** mit E-Mail und Passwort, mit einem Code per E-Mail (Konten über Google oder Apple) oder mit einem Zwei-Faktor-Code. Gespeichert wird nur das Token, verschlüsselt mit einem Schlüssel aus dem Android-Keystore.
+- **Drucker übernehmen:** Die Drucker des Kontos lassen sich mit einem Tipp übernehmen, mit Seriennummer und Zugangscode.
+- **Reihenfolge der Verbindung:** zuerst das Heimnetz, dann die Adresse unterwegs, dann die Bambu Cloud.
+- **Was über die Cloud geht:** nur der Status. Eine aktuelle Firmware („Authorization Control“, A1 ab 01.05, P1S ab 01.08.02) ignoriert Steuerbefehle anderer Apps über die Cloud.
+- **Steuern und Drucken:** nur im Heimnetz mit LAN-Modus und Entwicklermodus.
+- **Testgegenstelle:** `bambu_p1s_sim.py --cloud` spielt die Cloud und ignoriert Befehle aus der Cloud wie die Firmware.
+
 Danach folgen die Bibliothek, das Slicen mit dem Swift-Kern (Swift SDK für Android) und die 3D-Ansicht.
 
 ## Bauen
@@ -43,7 +52,7 @@ Signiert wird mit `~/.android/makerslice-release.jks`. Die Zugangsdaten stehen i
 
 ```
 cd android
-U1_SIM=1 KOBRA_HOST=127.0.0.1 BAMBU_SIM=1 BAMBU_A1_SIM=1 ./gradlew :app:testDebugUnitTest
+U1_SIM=1 KOBRA_HOST=127.0.0.1 BAMBU_SIM=1 BAMBU_A1_SIM=1 BAMBU_CLOUD_SIM=1 ./gradlew :app:testDebugUnitTest   # A1-Simulator mit --cloud
 ./gradlew :app:connectedDebugAndroidTest     # Emulator; Kobra-Simulator mit --host 10.0.2.2
 ```
 

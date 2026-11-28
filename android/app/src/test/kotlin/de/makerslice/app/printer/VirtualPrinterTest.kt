@@ -134,6 +134,7 @@ class VirtualPrinterTest {
             val s = d.status()
             assertNull("no chamber light", s.lightOn)
             assertNull("AMS lite has no humidity sensor", s.filamentBox?.humidity)
+            assertNull("the A1 has no chamber sensor", s.chamber)
             assertFalse(d.hasLight)
             try {
                 d.upload(gcode("Bambu Lab P1S"), "p1s.gcode", startPrint = false)

@@ -84,7 +84,10 @@ fun MakerSliceRoot(manager: PrinterManager) {
                     if (removed) nav.popBackStack("printers", inclusive = false) else nav.popBackStack()
                 })
             }
-            composable("settings") { SettingsScreen(manager, openLog = { nav.navigate("log") }) }
+            composable("settings") { SettingsScreen(manager, openLog = { nav.navigate("log") }, openBambu = { nav.navigate("bambu") }) }
+            composable("bambu") { BambuAccountScreen(manager, back = { nav.popBackStack() }, openPrinters = {
+                nav.navigate("printers") { popUpTo(nav.graph.findStartDestination().id); launchSingleTop = true }
+            }) }
             composable("log") { LogScreen(manager, back = { nav.popBackStack() }) }
         }
     }

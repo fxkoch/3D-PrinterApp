@@ -20,8 +20,8 @@ android {
         applicationId = "de.makerslice.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -55,7 +55,7 @@ android {
     testOptions {
         unitTests.all { test ->
             // Virtual printer tests read these (tools/virtualprinters); without them they are skipped.
-            listOf("BAMBU_SIM", "BAMBU_A1_SIM", "KOBRA_HOST", "U1_SIM").forEach { key ->
+            listOf("BAMBU_SIM", "BAMBU_A1_SIM", "BAMBU_CLOUD_SIM", "KOBRA_HOST", "U1_SIM").forEach { key ->
                 System.getenv(key)?.let { test.environment(key, it) }
             }
         }

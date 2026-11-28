@@ -91,11 +91,13 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
     val printers by manager.printers.collectAsStateWithLifecycle()
     val statuses by manager.statuses.collectAsStateWithLifecycle()
     val errors by manager.errors.collectAsStateWithLifecycle()
-    val remote by manager.remote.collectAsStateWithLifecycle()
+    val routes by manager.routes.collectAsStateWithLifecycle()
     val printer = printers.firstOrNull { it.id == id } ?: return
     val status = statuses[id]
     val error = errors[id]
-    val driver = remember(printer, id in remote) { manager.driver(printer) }
+    val route = routes[id]
+    val driver = remember(printer, route) { manager.driver(printer) }
+    val readOnly = driver.readOnly
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var heater by remember { mutableStateOf<Pair<String, Int?>?>(null) }   // label, tool index (null = bed)
     var busy by remember { mutableStateOf<String?>(null) }
@@ -150,7 +152,7 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
                 }
                 else -> {
                     val s = status!!
-                    item { JobPanel(printer, s, id in remote, busy, onPause = {
+                    item { JobPanel(printer, s, route?.label, busy, readOnly, onPause = {
                         confirm = Confirm("Druck pausieren?", "Der Drucker hält an und parkt den Druckkopf.", "Pausieren") { run("Pausieren") { it.pause() } }
                     }, onResume = {
                         confirm = Confirm("Druck fortsetzen?", "Der Drucker heizt bei Bedarf wieder auf und druckt weiter.", "Fortsetzen") { run("Fortsetzen") { it.resume() } }
@@ -159,19 +161,24 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
                             run("Abbrechen") { it.cancel() }
                         }
                     }) }
-                    item { CameraPanel(printer, driver, s) }
+                    if (readOnly) item {
+                        Panel("Über die Bambu Cloud") {
+                            Text("Die App zeigt den Status über dein Bambu-Konto – von überall, ohne Heimnetz. Steuern (Pausieren, Abbrechen, Temperaturen) und Drucke starten lassen aktuelle Bambu-Firmwares für andere Apps nur im Heimnetz zu, mit LAN-Modus und eingeschaltetem Entwicklermodus. Unterwegs dafür Bambu Handy nutzen.",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cloudInfo"))
+                        }
+                    }
+                    if (!readOnly) item { CameraPanel(printer, driver, s) }
                     item {
                         Panel("Temperaturen") {
                             s.tools.forEachIndexed { i, t ->
-                                HeaterRow(if (s.tools.size > 1) "Düse ${i + 1}" else "Düse", t, active = s.activeTool == i && s.tools.size > 1) {
-                                    heater = (if (s.tools.size > 1) "Düse ${i + 1}" else "Düse") to i
-                                }
+                                HeaterRow(if (s.tools.size > 1) "Düse ${i + 1}" else "Düse", t, active = s.activeTool == i && s.tools.size > 1,
+                                    onSet = if (readOnly) null else ({ heater = (if (s.tools.size > 1) "Düse ${i + 1}" else "Düse") to i }))
                             }
-                            HeaterRow("Bett", s.bed) { heater = "Bett" to null }
+                            HeaterRow("Bett", s.bed, onSet = if (readOnly) null else ({ heater = "Bett" to null }))
                             s.chamber?.let { HeaterRow("Kammer", it, onSet = null) }
                         }
                     }
-                    if (s.isActive && driver.speedControl != SpeedControl.None) item { SpeedPanel(driver, s) { name, a -> run(name, a) } }
+                    if (!readOnly && s.isActive && driver.speedControl != SpeedControl.None) item { SpeedPanel(driver, s) { name, a -> run(name, a) } }
                     if (driver.hasLight) item {
                         Card(Modifier.fillMaxWidth()) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -181,7 +188,7 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
                         }
                     }
                     if (s.filaments.isNotEmpty()) item { FilamentPanel(printer, s) }
-                    item {
+                    if (!readOnly) item {
                         FilesPanel(printer, driver, s, onPick = { picker.launch(arrayOf("*/*")) }, onStart = { file ->
                             confirm = Confirm("„${file.path.substringAfterLast('/')}“ drucken?",
                                 "Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?", "Drucken") {
@@ -262,13 +269,13 @@ fun Panel(title: String, modifier: Modifier = Modifier, content: @Composable () 
 }
 
 @Composable
-private fun JobPanel(p: PrinterConnection, s: PrinterStatus, remote: Boolean, busy: String?, onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit) {
+private fun JobPanel(p: PrinterConnection, s: PrinterStatus, routeLabel: String?, busy: String?, readOnly: Boolean, onPause: () -> Unit, onResume: () -> Unit, onCancel: () -> Unit) {
     Panel("Status") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(12.dp).background(s.state.color, CircleShape))
             Spacer(Modifier.width(8.dp))
             Text(s.state.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (remote) Text("unterwegs", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            routeLabel?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
         }
         s.stateMessage?.let {
             Spacer(Modifier.height(4.dp))
@@ -290,7 +297,7 @@ private fun JobPanel(p: PrinterConnection, s: PrinterStatus, remote: Boolean, bu
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (s.isActive) {
+        if (s.isActive && !readOnly) {
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.state == PrinterStatus.JobState.Paused) {

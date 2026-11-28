@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.makerslice.app.model.PrinterManager
@@ -36,8 +37,9 @@ import de.makerslice.app.printer.PrinterEvent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit) {
+fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit, openBambu: () -> Unit) {
     val context = LocalContext.current
+    val account by manager.bambu.account.collectAsStateWithLifecycle()
     val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
     Scaffold(topBar = { TopAppBar(title = { Text("Einstellungen") }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -45,6 +47,19 @@ fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit) {
                 Panel("Protokoll") {
                     Row(Modifier.fillMaxWidth().clickable(onClick = openLog).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Meldungen der Drucker und der App", Modifier.weight(1f))
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                    }
+                }
+            }
+            item {
+                Panel("Bambu-Konto") {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = openBambu).padding(vertical = 4.dp).testTag("bambuAccount"), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(account?.let { "Angemeldet: ${it.email}" } ?: "Anmelden")
+                            Text(if (account == null) "Bambu-Drucker aus dem Konto übernehmen und ihren Status von überall sehen."
+                                else if (account!!.expired) "Anmeldung abgelaufen – bitte neu anmelden." else "Drucker des Kontos, Abmelden",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
                     }
                 }
@@ -59,7 +74,7 @@ fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit) {
                 Panel("Diese Version") {
                     Text("MakerSlice für Android $version", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(6.dp))
-                    Text("Stufe 1: Drucker anzeigen und steuern, Kamera, fertige Druckdateien senden. Bibliothek und Slicen folgen.",
+                    Text("Drucker anzeigen und steuern, Kamera, fertige Druckdateien senden, Bambu-Konto mit Status über die Cloud. Bibliothek und Slicen folgen.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

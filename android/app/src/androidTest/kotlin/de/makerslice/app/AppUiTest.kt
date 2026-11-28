@@ -43,7 +43,10 @@ class AppUiTest {
         scenario = ActivityScenario.launch(MainActivity::class.java)
     }
 
-    @After fun stop() { scenario?.close() }
+    @After fun stop() {
+        scenario?.close()
+        de.makerslice.app.printer.BambuCloud.testEndpoint = null
+    }
 
     /** The real screen (also video surfaces, which a Compose capture leaves black). */
     private fun shot(name: String) {
@@ -97,6 +100,27 @@ class AppUiTest {
         compose.onNodeWithText("Kamera anzeigen").performClick()
         idle(8_000)
         shot("06-kobra-details")
+    }
+
+    /** bambu_p1s_sim.py --model a1 --cloud --bind 0.0.0.0 (ports 28883/28884) plays the Bambu Cloud. */
+    @Test fun theBambuAccountAddsThePrinterAndShowsItsStatusOverTheCloud() {
+        de.makerslice.app.printer.BambuCloud.testEndpoint = de.makerslice.app.printer.BambuCloud.TestEndpoint("http://10.0.2.2:28884", "10.0.2.2", 28883)
+        compose.onNodeWithTag("tab-settings").performClick()
+        compose.onNodeWithTag("bambuAccount").performClick()
+        compose.onNodeWithTag("bambuEmail").performTextInput("test@makerslice.invalid")
+        compose.onNodeWithTag("bambuPassword").performTextInput("geheim")
+        compose.onNodeWithTag("bambuLogin").performClick()
+        compose.waitForText("A1 bei Freunden")
+        shot("08-bambu-konto")
+        compose.onNodeWithTag("addCloud-03900A000000001").performClick()
+        compose.waitForText("in der App")
+        compose.onNodeWithText("Zu den Druckern").performClick()
+        compose.waitForText("über Bambu Cloud", 40_000)
+        shot("09-liste-cloud")
+        compose.onNodeWithText("A1 bei Freunden").performClick()
+        compose.waitForText("Über die Bambu Cloud")
+        compose.waitForText("AMS lite")
+        shot("10-a1-cloud")
     }
 
     @Test fun anA1SerialSwitchesTheModel() {
