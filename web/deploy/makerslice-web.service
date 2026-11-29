@@ -1,0 +1,55 @@
+[Unit]
+Description=MakerSlice Web: Drucker-Zentrale (127.0.0.1:8095, im Tailnet über tailscale serve auf 443)
+Documentation=file:/opt/makerslice-web/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B -u /opt/makerslice-web/server/run.py
+Environment=MAKERSLICE_LISTEN=127.0.0.1:8095 MAKERSLICE_PUBLIC_ORIGIN=https://netzpi.taild99820.ts.net
+Environment=MAKERSLICE_SEED=snapmakerU1:moonraker:192.168.68.57 MAKERSLICE_RSS_LIMIT_MB=150 MAKERSLICE_MAX_UPLOAD_MB=512
+Restart=on-failure
+RestartSec=5
+Nice=5
+# Hinweis: Der Pi-Kernel hat kein memory-cgroup, MemoryMax greift dort nicht. Der Dienst misst seinen RSS selbst und
+# beendet sich über 150 MB (Code 75); systemd startet ihn dann neu.
+MemoryMax=150M
+# --- Rechte (Vorlage: netzpi-web.service). Kein root, eigener Benutzer ohne Capabilities. Druckerliste mit
+# Zugangscodes in /var/lib/private/makerslice-web (0700/0600), Upload-Zwischendateien auf der SD-Karte in
+# /var/cache/makerslice-web (nicht /tmp: das ist auf dem Pi ein tmpfs im RAM). Kein Zugriff auf /etc/netzpi.
+# PrivateUsers= und PrivatePIDs= gehen auf diesem Kernel nicht (Dienst startet sonst nicht).
+DynamicUser=yes
+StateDirectory=makerslice-web
+StateDirectoryMode=0700
+CacheDirectory=makerslice-web
+CacheDirectoryMode=0700
+InaccessiblePaths=/etc/netzpi -/opt/AdGuardHome -/var/lib/netzpi -/opt/netzpi -/run/dbus -/run/systemd/private
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

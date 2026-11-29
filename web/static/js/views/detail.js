@@ -1,0 +1,308 @@
+// Printer detail (DESIGN.md 3.2): head, offline panel, job + recovery card + controls, live button, temperatures,
+// material, device (+ speed panel 3.7), print files and sending (3.5), Bambu hint, link block.
+
+import { h, icon } from '../dom.js';
+import * as ui from '../ui.js';
+import * as fmt from '../format.js';
+import { store, prefs, modelById, loadFiles, changed } from '../store.js';
+import * as act from '../actions.js';
+import { pickAndSend, sendCard, isSending } from '../send.js';
+
+const CONTROL_STATES = ['printing', 'paused', 'error'];
+const expandedFiles = new Set();
+
+export function detailBody(printer) {
+  const st = store.states[printer.id];
+  const parts = [head(printer, st)];
+  if (!st || (st.connecting && !st.status && !st.error)) {
+    parts.push(ui.spinner('Verbinde …', 'pad'));
+    return h('div', { class: 'stack' }, parts);
+  }
+  const offline = !st.online && st.error;
+  if (offline || !st.status) {
+    parts.push(offlinePanel(printer, st));
+  } else {
+    parts.push(jobPanel(printer, st));
+    parts.push(ui.button('Live-Ansicht mit Kamera', { iconName: 'video', prominent: true, wide: true, onClick: () => { location.hash = `#/drucker/${printer.id}/live`; } }));
+    parts.push(temperaturePanel(printer, st));
+    parts.push(materialPanel(printer, st));
+    parts.push(devicePanel(printer, st));
+    parts.push(filesPanel(printer, st));
+  }
+  if (printer.kind === 'bambuLAN' && st.status?.needsAuthorization === true) {
+    parts.push(ui.panel('Bambu-Freigabe aktiv', 'lock', h('p', { class: 't-footnote secondary' },
+      'Dieser Drucker nimmt Befehle von MakerSlice erst an, wenn am Drucker der Entwicklermodus eingeschaltet ist (Einstellungen → WLAN → LAN-Modus, dann „Entwicklermodus“). Bis dahin zeigt die Seite den Status und schaltet das Licht.')));
+  }
+  parts.push(h('div', { class: 'linkblock' },
+    h('a', { class: 'linkrow', href: `#/drucker/${printer.id}/protokoll` }, icon('list-rect'), h('span', null, 'Protokoll & Fehler'), icon('chev-r', 'chev'))));
+  return h('div', { class: 'stack' }, parts);
+}
+
+function head(printer, st) {
+  const expert = prefs.expert;
+  const fw = st?.status?.firmware;
+  return h('div', { class: 'detail-head' },
+    h('div', null,
+      h('div', { class: 't-headline' }, printer.modelName),
+      expert && h('div', { class: 't-caption secondary' }, `${printer.host} · ${printer.kindName}`),
+      expert && fw && h('div', { class: 't-caption2 tertiary' }, `Firmware ${fw}`)),
+    st?.online ? ui.badge('Online', 'green') : ui.badge('Offline', 'secondary'));
+}
+
+function offlinePanel(printer, st) {
+  let hint = 'Prüfe, ob der Drucker eingeschaltet und im selben Netz wie netzpi ist.';
+  if (printer.kind === 'anycubicLAN') hint = 'Am Kobra S1: Einstellungen → Netzwerk → LAN-Modus einschalten. Der Drucker muss im selben Netz wie netzpi sein.';
+  if (printer.kind === 'bambuLAN') {
+    const short = modelById(printer.model)?.shortName ?? 'Drucker';
+    hint = `Am ${short}: Einstellungen → WLAN → LAN-Modus einschalten und prüfen, dass Seriennummer und Zugangscode (steht dort auch) stimmen. Der Drucker muss im selben Netz wie netzpi sein.`;
+  }
+  return ui.panel('Nicht erreichbar', 'wifi-excl',
+    st.error && h('p', { class: 't-callout secondary' }, st.error),
+    h('p', { class: 't-caption secondary' }, hint),
+    h('div', null, ui.button('Erneut versuchen', { onClick: () => act.refresh(printer) })));
+}
+
+// ---------- job ----------
+
+const VERDICT = { resume: ['green', 'play-circle'], checkFirst: ['orange', 'excl-circle'], discard: ['red', 'xmark-octagon'] };
+
+export function controls(printer, st) {
+  const s = st.status;
+  if (!CONTROL_STATES.includes(s.state) || s.isIdle) return null;
+  const busy = act.isBusy(printer.id);
+  const first = s.state === 'printing'
+    ? ui.button('Pause', { iconName: 'pause', wide: true, disabled: busy, onClick: () => act.command(printer, { command: 'pause' }) })
+    : s.state === 'paused'
+      ? ui.button('Fortsetzen', { iconName: 'play', wide: true, disabled: busy, onClick: () => act.command(printer, { command: 'resume' }) })
+      : null;
+  return h('div', { class: 'btn-row' }, first,
+    ui.button('Abbrechen', { iconName: 'stop', tone: 'destructive', wide: true, disabled: busy, onClick: () => act.confirmCancel(printer) }));
+}
+
+export function busyLine(printer) {
+  const name = act.busyName(printer.id);
+  return name ? h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${name} …`)) : null;
+}
+
+function recoveryCard(printer, s) {
+  const r = s.recovery;
+  const [tone, iconName] = VERDICT[r.verdict] ?? VERDICT.checkFirst;
+  const busy = act.isBusy(printer.id);
+  const buttons = [];
+  if (r.verdict !== 'discard' && s.state === 'paused') {
+    buttons.push(ui.button('Fortsetzen', { iconName: 'play', size: 'foot', disabled: busy, onClick: () => act.command(printer, { command: 'resume' }) }));
+  }
+  buttons.push(ui.button(r.verdict === 'discard' ? 'Jetzt abbrechen' : 'Abbrechen', {
+    iconName: 'stop', size: 'foot', tone: 'destructive', prominent: r.verdict === 'discard', disabled: busy,
+    onClick: () => act.confirmCancel(printer),
+  }));
+  return h('div', { class: `card tone-${tone}` },
+    h('div', { class: 'card-title t-headline' }, icon(iconName), h('span', null, r.title)),
+    (r.reasons ?? []).map((t) => h('p', { class: 't-footnote secondary' }, t)),
+    r.steps?.length ? h('ol', { class: 't-footnote' }, r.steps.map((t, i) => h('li', null, `${i + 1}. ${t}`))) : null,
+    h('div', { class: 'btn-wrap' }, buttons));
+}
+
+function jobPanel(printer, st) {
+  const s = st.status;
+  const tone = ui.toneFor(s.state);
+  const text = h('div', { class: 'job-text' },
+    ui.badge(s.stateText, tone),
+    s.fileName && h('div', { class: 't-subheadline clamp2' }, s.fileName),
+    s.totalLayers > 0 && h('div', { class: 'line t-caption secondary' }, icon('layers'), h('span', { class: 'num' }, `Schicht ${s.currentLayer ?? 0} / ${s.totalLayers}`)),
+    s.remainingSeconds != null && h('div', { class: 'line t-caption secondary' }, icon('clock'), h('span', { class: 'num' }, `noch ${fmt.duration(s.remainingSeconds)}`)),
+    s.stateMessage && h('div', { class: 't-caption c-orange' }, s.stateMessage));
+  const idleAfter = s.isIdle && (s.state === 'error' || s.state === 'cancelled');
+  return ui.panel('Auftrag', 'printer',
+    h('div', { class: 'job' }, ui.ring(s.progress, tone), text),
+    s.recovery && recoveryCard(printer, s),
+    idleAfter && h('div', { class: 'card tone-orange' }, h('div', { class: 't-footnote line' }, icon('info', 'c-orange'), ' ',
+      s.state === 'error' ? 'Der letzte Auftrag ist fehlgeschlagen.' : 'Der letzte Auftrag wurde abgebrochen.')),
+    controls(printer, st),
+    busyLine(printer));
+}
+
+// ---------- temperatures ----------
+
+function temperaturePanel(printer, st) {
+  const s = st.status;
+  const caps = st.capabilities ?? {};
+  const tools = s.tools ?? [];
+  const cells = tools.map((t, i) => ui.metric('flame', tools.length > 1 ? `Düse T${i + 1}` : 'Düse', fmt.tempPair(t)));
+  if (s.bed) cells.push(ui.metric('square-fill', 'Bett', fmt.tempPair(s.bed)));
+  if (s.chamber?.temperature != null) cells.push(ui.metric('cube', 'Kammer', fmt.temp(s.chamber.temperature)));
+  const busy = act.isBusy(printer.id);
+  const pur = s.purifier;
+  return ui.panel('Temperaturen', 'thermo',
+    h('div', { class: 'grid3' }, cells),
+    pur && [
+      ui.divider(),
+      h('div', { class: 'purifier-title' }, icon('wind'), h('span', null, `Haube: ${pur.mode}`)),
+      h('div', { class: 'grid3' },
+        ui.metric('fan', 'Filterlüfter', `${Math.trunc(pur.innerPercent ?? 0)} %`),
+        ui.metric('arrow-up-right-sq', 'Abluft', `${Math.trunc(pur.exhaustPercent ?? 0)} %`)),
+      pur.filterHours != null && h('p', { class: 't-caption secondary' }, `Filter: ${Math.round(pur.filterHours)} von 720 Betriebsstunden.`),
+    ],
+    caps.temperatures && h('div', { class: 'btn-wrap' },
+      ui.plain('Temperatur ändern', { iconName: 'flame', cls: 't-subheadline', disabled: busy, onClick: () => act.chooseHeater(printer) }),
+      prefs.expert && !s.isActive && ui.plain('Vorheizen', { iconName: 'flame', cls: 't-subheadline', disabled: busy, onClick: () => act.preheatMenu(printer) })));
+}
+
+// ---------- material ----------
+
+function materialTitle(printer, s) {
+  if (s.ace) return 'ACE Pro 2 (multiACE)';
+  if (printer.model === 'kobraS1') return 'ACE Pro';
+  if (printer.model === 'bambuP1S') return 'AMS';
+  if (printer.model === 'bambuA1') return 'AMS lite';
+  return 'Filament';
+}
+
+function materialPanel(printer, s0) {
+  const s = s0.status;
+  const fil = (s.filaments ?? []).slice(0, 4);
+  const content = [];
+  if (!fil.length) content.push(h('p', { class: 't-caption secondary' }, 'Der Drucker meldet kein Filament.'));
+  else {
+    content.push(h('div', { class: 'slots' }, fil.map((f, i) => {
+      const selected = s.activeTool === i || s.filamentBox?.activeSlot === i;
+      const label = !f.present ? 'leer' : (f.type || '?');
+      return h('div', { class: 'slot' },
+        ui.swatch(i + 1, { color: f.color, empty: !f.present, selected, label: `Slot ${i + 1}: ${f.displayName || label}` }),
+        h('span', { class: 'slot-label' }, label));
+    })));
+  }
+  const ace = s.ace;
+  if (ace) {
+    content.push(ui.divider());
+    content.push(h('p', { class: 't-caption secondary' }, ace.isMultiMode
+      ? 'Modus: Mehrfarbig – jeder Druckkopf bekommt sein Filament aus dem ACE.'
+      : 'Modus: Normal – der ACE wird nicht für den Druck genutzt.'));
+    (ace.headSlots ?? []).forEach((hs, k) => {
+      if (!hs || !hs.present) return;
+      content.push(h('p', { class: 't-caption2 secondary' }, `Kopf ${k + 1} ← Fach ${hs.index + 1}${hs.material ? ` (${hs.material})` : ''}`));
+    });
+    for (const u of ace.units ?? []) {
+      content.push(h('p', { class: 't-caption w600' }, u.connected ? `${u.model} – Slots` : `${u.model} – nicht verbunden`));
+      if (u.connected && u.slots?.length) {
+        content.push(h('div', { class: 'slots' }, u.slots.map((sl) => h('div', { class: 'slot' },
+          ui.swatch(sl.index + 1, { color: sl.color, empty: !sl.present, small: true }),
+          h('span', { class: 'slot-label' }, !sl.present ? 'leer' : (sl.material || 'Spule'))))));
+      }
+    }
+  }
+  const box = s.filamentBox;
+  if (box) {
+    content.push(ui.divider());
+    content.push(h('div', { class: 'grid3' },
+      ui.metric('humidity', 'Feuchte', box.humidity != null ? `${Math.round(box.humidity)} %` : null),
+      ui.metric('thermo', 'Box', box.temperature != null ? fmt.temp(box.temperature) : null),
+      ui.metric('sun', 'Trocknen', box.drying ? `${box.dryingRemainingMinutes ?? 0} min` : 'aus')));
+  }
+  return ui.panel(materialTitle(printer, s), 'hexgrid', content);
+}
+
+// ---------- device + speed ----------
+
+export function speedLabel(s) {
+  const modes = store.session.limits.speedModes;
+  if (s.speedMode != null && modes[s.speedMode]) return modes[s.speedMode];
+  if (s.speedPercent != null) return `${Math.round(s.speedPercent)} %`;
+  return null;
+}
+
+export function speedContent(printer, st) {
+  const s = st.status;
+  const caps = st.capabilities ?? {};
+  if (!s?.isActive || !caps.speed || caps.speed === 'none') return null;
+  const lim = store.session.limits;
+  const busy = act.isBusy(printer.id);
+  if (caps.speed === 'modes') {
+    const opts = [1, 2, 3].map((v) => ({ value: v, label: lim.speedModes[v] }));
+    return [
+      ui.segmented(opts, s.speedMode ?? 2, (v) => act.command(printer, { command: 'speedMode', mode: v }), { disabled: busy, label: 'Tempo' }),
+      h('p', { class: 't-footnote secondary' }, 'Leise druckt langsamer und mit weniger Lärm, der Druck dauert länger.'),
+    ];
+  }
+  const sp = lim.speedPercent;
+  const cur = Math.round(s.speedPercent ?? 100);
+  const set = (p) => act.command(printer, { command: 'speedPercent', percent: p });
+  return [
+    h('div', { class: 'btn-wrap' }, sp.presets.map((p) => ui.button(p.name, { size: 'sub', tone: p.percent === cur ? null : 'gray', disabled: busy, onClick: () => set(p.percent) }))),
+    h('div', { class: 'stepper-row' },
+      h('span', { class: 't-body num' }, `${cur} % der geplanten Geschwindigkeit`),
+      ui.stepper({
+        label: 'Tempo', minusDisabled: busy || cur <= sp.min, plusDisabled: busy || cur >= sp.max,
+        onMinus: () => set(Math.max(sp.min, Math.min(sp.max, cur - sp.step))),
+        onPlus: () => set(Math.min(sp.max, cur + sp.step)),
+      })),
+    cur > sp.warnAbove && [
+      h('p', { class: 't-footnote c-orange' }, icon('warn-fill'), ' ',
+        `${cur} % ist zu schnell: Der Extruder kommt nicht nach, zermahlt das Filament und der Druck wird lückenhaft. Das stammt meist aus Befehlen einer Kalibrierung im Druck.`),
+      h('div', null, ui.button('Auf 100 % stellen', { prominent: true, tone: 'warn', size: 'sub', disabled: busy, onClick: () => set(100) })),
+    ],
+    h('p', { class: 't-footnote secondary' }, 'Leise ist halbes Tempo: ruhigere Bewegungen, der Druck dauert etwa doppelt so lang. Lüfter bleiben unverändert.'),
+  ];
+}
+
+function devicePanel(printer, st) {
+  const s = st.status;
+  const caps = st.capabilities ?? {};
+  const content = [];
+  if (prefs.expert) {
+    const cells = [];
+    if (s.fanPercent != null) cells.push(ui.metric('fan', 'Bauteillüfter', `${Math.trunc(s.fanPercent)} %`));
+    if (s.auxFanPercent != null) cells.push(ui.metric('wind', 'Zusatzlüfter', `${Math.trunc(s.auxFanPercent)} %`));
+    const sl = speedLabel(s);
+    if (sl) cells.push(ui.metric('speedometer', 'Tempo', sl));
+    if (cells.length) content.push(h('div', { class: 'grid3' }, cells));
+  }
+  const speed = speedContent(printer, st);
+  if (speed) {
+    if (content.length) content.push(ui.divider());
+    content.push(h('div', { class: 'subtitle' }, icon('speedometer'), h('span', null, 'Tempo')), speed);
+  }
+  if (caps.light) {
+    if (content.length) content.push(ui.divider());
+    content.push(h('label', { class: 'row-toggle' }, icon('bulb'), h('span', null, 'Beleuchtung'),
+      ui.toggle({ checked: s.lightOn, disabled: act.isBusy(printer.id), label: 'Beleuchtung', onChange: (on) => act.command(printer, { command: 'light', on }) })));
+  }
+  return content.length ? ui.panel('Gerät', 'gear', content) : null;
+}
+
+// ---------- files ----------
+
+function filesPanel(printer, st) {
+  const caps = st.capabilities ?? {};
+  const hint = printer.kind === 'bambuLAN'
+    ? 'G-Code oder ein geslictes 3MF aus Bambu Studio/OrcaSlicer. Filament n aus dem Slicer kommt aus AMS-Slot n (ohne AMS: externe Spule).'
+    : 'Fertig geslicte G-Code-Datei oder ein geslictes 3MF-Projekt, z. B. aus OrcaSlicer oder Anycubic Slicer Next.';
+  const parts = [
+    sendCard(printer),
+    ui.button('Datei senden', { iconName: 'doc-up', prominent: true, wide: true, disabled: isSending(printer.id), onClick: () => pickAndSend(printer) }),
+    h('p', { class: 't-caption secondary' }, hint),
+  ];
+  if (caps.files) {
+    const f = store.files[printer.id];
+    if (!f || (Date.now() - f.at > 60000 && !f.loading)) queueMicrotask(() => loadFiles(printer.id));
+    parts.push(h('div', { class: 'subtitle' }, 'Auf dem Drucker'));
+    if (!f || (f.loading && !f.files.length && !f.error)) parts.push(ui.spinner(null, 'start'));
+    else if (f.error) parts.push(h('p', { class: 't-caption c-orange' }, `Dateiliste nicht lesbar: ${f.error}`));
+    else if (!f.files.length) parts.push(h('p', { class: 't-subheadline secondary' }, 'Keine Dateien.'));
+    else {
+      const limit = store.session.limits.filesShown;
+      const all = expandedFiles.has(printer.id);
+      const shown = all ? f.files : f.files.slice(0, limit);
+      const blocked = !!st.status?.isActive || act.isBusy(printer.id);
+      parts.push(h('div', { class: 'files' }, shown.map((file) => h('div', { class: 'file-row', 'data-key': file.path },
+        h('div', null,
+          h('div', { class: 't-subheadline clamp2' }, file.name),
+          h('div', { class: 't-caption secondary num' }, [file.size != null ? fmt.size(file.size) : null, file.modified ? fmt.fileDate(file.modified) : null].filter(Boolean).join(' · '))),
+        ui.button('Drucken', { size: 'sub', disabled: blocked, onClick: () => act.confirmStartFile(printer, file) })))));
+      if (!all && f.files.length > shown.length) {
+        parts.push(h('div', null, ui.plain(`Alle anzeigen (${f.total ?? f.files.length})`, { cls: 't-subheadline', onClick: () => { expandedFiles.add(printer.id); changed(); } })));
+      }
+    }
+  }
+  return ui.panel('Druckdateien', 'doc', parts);
+}

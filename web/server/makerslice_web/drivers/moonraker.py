@@ -1,0 +1,268 @@
+"""Moonraker (Snapmaker U1, Kobra S1 with Rinkhals), port 7125: /printer/objects/query, print control, M104/M140/M220,
+/server/files/list, streaming multipart upload, gcode_store, camera wake-up over the WebSocket. Port of MoonrakerClient.kt."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import zlib
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from urllib.parse import quote, urljoin
+
+import aiohttp
+
+from .. import constants
+from ..errors import PrinterError, UnreachableError
+from ..status import QUERY_OBJECTS, PrinterStatus, num
+from .base import Driver, Event, MultipartFile, Progress, http, read_body, wrap_network
+
+log = logging.getLogger("makerslice.moonraker")
+
+WAKE_INTERVAL = 5.0
+FRAME_INTERVAL = 1.0
+
+
+# "B:70.1 /70.0 C:37.2 /0.0 T0:23.2 /0.0 …" – M105 answers that other clients (touch screen, camera page) ask for
+# every few seconds. They would push every real console message out of the bounded log, so they are left out.
+TEMPERATURE_REPORT = re.compile(r"^(ok\s+)?([A-Z]\d*:\s*-?[\d.]+\s*/\s*-?[\d.]+\s*)+$")
+PARTIAL_RETRY = 0.3
+
+
+def complete_jpeg(data: bytes) -> bool:
+    """A whole JPEG ends with the EOI marker FF D9 (some encoders pad a few bytes after it)."""
+    return data[:2] == b"\xff\xd8" and b"\xff\xd9" in data[-16:]
+
+class MoonrakerDriver(Driver):
+    kind = "moonraker"
+    speed_control = "percent"
+    lists_files = True
+    camera_kind = "snapshot"
+
+    def __init__(self, conn) -> None:
+        super().__init__(conn)
+        port = conn.explicit_port or constants.KINDS["moonraker"]["defaultPort"]
+        self.base = f"http://{conn.host_only}:{port}"
+        self.ws_url = f"ws://{conn.host_only}:{port}/websocket"
+        self.firmware: str | None = None
+        self._console_seen = 0.0
+        self._snapshot_url: str | None = None
+
+    def _headers(self) -> dict:
+        return {"X-Api-Key": self.conn.secret} if self.conn.secret else {}
+
+    async def _request(self, method: str, path: str, *, timeout: float | None = None, **kw) -> dict:
+        t = aiohttp.ClientTimeout(total=None, connect=8, sock_connect=8, sock_read=timeout or 15)
+        try:
+            async with http().request(method, self.base + path, headers={**self._headers(), **kw.pop("headers", {})},
+                                      timeout=t, **kw) as r:
+                body = await r.read()
+        except Exception as e:  # noqa: BLE001
+            raise wrap_network(e) from e
+        try:
+            data = json.loads(body) if body else {}
+        except ValueError:
+            data = None
+        if not 200 <= r.status < 300:
+            message = None
+            if isinstance(data, dict) and isinstance(data.get("error"), dict):
+                message = data["error"].get("message")
+            raise PrinterError(f"Drucker meldet Fehler {r.status}: {message or f'HTTP {r.status}'}")
+        if not isinstance(data, dict):
+            raise PrinterError("Unerwartete Antwort vom Drucker.")
+        return data
+
+    async def _get(self, path: str, **kw) -> dict:
+        return await self._request("GET", path, **kw)
+
+    async def _post(self, path: str, **kw) -> dict:
+        return await self._request("POST", path, **kw)
+
+    # --- status ------------------------------------------------------------------------------------------------------
+    async def status(self) -> PrinterStatus:
+        q = "&".join(quote(o) for o in QUERY_OBJECTS)
+        data = await self._get("/printer/objects/query?" + q)
+        st = (data.get("result") or {}).get("status")
+        if not isinstance(st, dict):
+            raise PrinterError("Unerwartete Antwort vom Drucker.")
+        s = PrinterStatus().apply_moonraker(st)
+        if self.firmware is None:
+            try:
+                info = (await self._get("/printer/info")).get("result") or {}
+                self.firmware = info.get("software_version") or ""
+            except PrinterError:
+                self.firmware = ""
+        s.firmware = self.firmware or None
+        self.last_status = s
+        return s
+
+    # --- commands ----------------------------------------------------------------------------------------------------
+    async def pause(self) -> None:
+        await self._post("/printer/print/pause")
+
+    async def resume(self) -> None:
+        await self._post("/printer/print/resume")
+
+    async def cancel(self) -> None:
+        await self._post("/printer/print/cancel")
+
+    async def run_gcode(self, script: str, timeout: float = 10) -> None:
+        await self._post("/printer/gcode/script?script=" + quote(script, safe=""), timeout=timeout)
+
+    async def set_bed_temperature(self, t: int) -> None:
+        await self.run_gcode(f"M140 S{t}")
+
+    async def set_tool_temperature(self, tool: int, t: int) -> None:
+        await self.run_gcode(f"M104 T{tool} S{t}")
+
+    async def set_light(self, on: bool) -> None:
+        # Klipper has no standard light object; the U1 exposes its cavity LED.
+        await self.run_gcode("SET_LED LED=cavity_led WHITE=1" if on else "SET_LED LED=cavity_led WHITE=0")
+
+    async def set_speed_percent(self, percent: int) -> None:
+        lo, hi = constants.SPEED_PERCENT["min"], constants.SPEED_PERCENT["max"]
+        await self.run_gcode(f"M220 S{max(lo, min(hi, percent))}")
+
+    async def set_speed_mode(self, mode: int) -> None:
+        await self.set_speed_percent(constants.SPEED_PERCENT["presets"][max(1, min(3, mode)) - 1]["percent"])
+
+    # --- files -------------------------------------------------------------------------------------------------------
+    async def files(self) -> list[dict]:
+        data = await self._get("/server/files/list?root=gcodes")
+        items = data.get("result")
+        if not isinstance(items, list):
+            raise PrinterError("Unerwartete Antwort vom Drucker.")
+        out = []
+        for o in items:
+            if not isinstance(o, dict) or not isinstance(o.get("path"), str):
+                continue
+            out.append({"path": o["path"], "name": o["path"].rsplit("/", 1)[-1],
+                        "size": int(num(o.get("size")) or 0), "modified": num(o.get("modified")) or 0.0})
+        out.sort(key=lambda f: f["modified"], reverse=True)
+        return out
+
+    async def start_file(self, path: str) -> None:
+        await self._post("/printer/print/start?filename=" + quote(path, safe="/"))
+
+    async def upload(self, path: Path, name: str, start_print: bool, progress: Progress,
+                     starting: Callable[[], None]) -> None:
+        mp = MultipartFile([("root", "gcodes"), ("print", "true" if start_print else "false")], "file", name, path)
+
+        def report(sent: int, total: int) -> None:
+            progress(sent, total)
+            if start_print and sent >= total:
+                starting()
+        data = await self._post("/server/files/upload", data=mp.body(report), timeout=600,
+                                headers={"Content-Type": mp.content_type, "Content-Length": str(mp.length)})
+        result = data.get("result") if isinstance(data.get("result"), dict) else data
+        item = result.get("item")
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            # Moonraker confirms a stored file with item.path; anything else (e.g. an empty {"result": {}}) is no upload.
+            raise PrinterError("Der Drucker hat das Hochladen nicht bestätigt.")
+        if start_print and result.get("print_started") is False and not result.get("print_queued"):
+            raise PrinterError("Die Datei ist hochgeladen, aber der Drucker hat den Druck nicht gestartet. "
+                               "Druckt er schon oder meldet er einen Fehler?")
+
+    # --- console -----------------------------------------------------------------------------------------------------
+    async def recent_events(self) -> list[Event]:
+        data = await self._get("/server/gcode_store?count=100")
+        store = (data.get("result") or {}).get("gcode_store")
+        out = []
+        newest = self._console_seen
+        for item in store if isinstance(store, list) else []:
+            if not isinstance(item, dict) or item.get("type") != "response" or not isinstance(item.get("message"), str):
+                continue
+            t = num(item.get("time")) or 0.0
+            if t <= self._console_seen:
+                continue
+            newest = max(newest, t)
+            msg = item["message"]
+            level = "error" if msg.startswith("!!") else "warning" if "warn" in msg.lower() else "info"
+            text = msg.strip("!/ ").strip()
+            if text and not TEMPERATURE_REPORT.match(text):
+                out.append(Event(level, text, t))
+        self._console_seen = newest
+        return out
+
+    # --- camera ------------------------------------------------------------------------------------------------------
+    async def _camera_url(self) -> tuple[str, bool]:
+        """(snapshot URL, needs the U1 wake-up)."""
+        if self._snapshot_url is None:
+            snapshot = None
+            try:
+                cams = ((await self._get("/server/webcams/list")).get("result") or {}).get("webcams") or []
+                cam = next((c for c in cams if isinstance(c, dict) and c.get("enabled", True)), None)
+                snapshot = cam.get("snapshot_url") if cam else None
+            except PrinterError:
+                snapshot = None
+            if not snapshot or self.conn.model == "snapmakerU1":
+                self._snapshot_url = self.base + "/server/files/camera/monitor.jpg"
+            elif snapshot.startswith("http"):
+                self._snapshot_url = snapshot
+            else:
+                # Relative URLs are served by the web frontend on port 80.
+                self._snapshot_url = urljoin(f"http://{self.conn.host_only}/", snapshot)
+        return self._snapshot_url, self._snapshot_url.endswith("/server/files/camera/monitor.jpg")
+
+    async def wake_camera(self) -> None:
+        """camera.start_monitor over Moonraker's WebSocket – the U1 only writes pictures while asked every few seconds
+        (HTTP JSON-RPC rejects this method)."""
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "camera.start_monitor", "params": {"domain": "lan", "interval": 0}}
+        try:
+            async with http().ws_connect(self.ws_url, headers=self._headers(), timeout=aiohttp.ClientWSTimeout(ws_close=2),
+                                         heartbeat=None, max_msg_size=1024 * 1024, autoping=True) as ws:
+                await ws.send_str(json.dumps(msg))
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    try:
+                        m = await asyncio.wait_for(ws.receive(), deadline - time.monotonic())
+                    except asyncio.TimeoutError:
+                        break
+                    if m.type != aiohttp.WSMsgType.TEXT:
+                        break
+                    if '"id": 1' in m.data or '"id":1' in m.data:
+                        break
+        except Exception as e:  # noqa: BLE001
+            raise wrap_network(e) from e
+
+    async def camera_frames(self) -> AsyncIterator[bytes]:
+        url, wake = await self._camera_url()
+        last_wake = 0.0
+        last_crc = None
+        etag = None
+        partial = False
+        while True:
+            if partial:
+                partial = False
+                await asyncio.sleep(PARTIAL_RETRY)
+            started = time.monotonic()
+            if wake and started - last_wake >= WAKE_INTERVAL:
+                last_wake = started
+                try:
+                    await self.wake_camera()
+                except PrinterError as e:
+                    log.info("Kamera wecken fehlgeschlagen (%s): %s", self.conn.name, e)
+            headers = {**self._headers(), **({"If-None-Match": etag} if etag else {})}
+            try:
+                async with http().get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                    if r.status == 200:
+                        etag = r.headers.get("ETag")
+                        data = await read_body(r.content, constants.CAMERA_FRAME_LIMIT)
+                        if len(data) <= constants.CAMERA_FRAME_LIMIT and data[:2] == b"\xff\xd8":
+                            if not complete_jpeg(data):
+                                # The U1 was still writing monitor.jpg: drop the half picture, ask again shortly.
+                                etag, partial = None, True
+                                continue
+                            crc = zlib.crc32(data)
+                            if crc != last_crc:
+                                last_crc = crc
+                                yield data
+                    elif r.status not in (304, 404):
+                        raise UnreachableError(f"Kamera antwortet mit HTTP {r.status}")
+            except PrinterError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise wrap_network(e) from e
+            await asyncio.sleep(max(0.0, FRAME_INTERVAL - (time.monotonic() - started)))

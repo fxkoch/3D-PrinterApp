@@ -1,0 +1,570 @@
+"""PrinterHub: one driver per printer, polling (2 s with SSE clients, else 30 s), PrinterState with capabilities and
+busy, state-change log entries, commands with limits (API.md 4, 5, 6) and the routes /api/printers…"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import time
+from collections.abc import Callable
+
+from aiohttp import web
+
+from . import constants, drivers
+from .camera import Feed
+from .drivers.base import Driver
+from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
+from .eventlog import EventLog
+from .models import PrinterConnection, check_host, parse_input, require_id
+from .status import PrinterStatus
+from .store import PrinterStore
+
+log = logging.getLogger("makerslice.hub")
+
+FAST_POLL, SLOW_POLL = 2.0, 30.0
+POLL_TIMEOUT = 20.0
+CONSOLE_INTERVAL = 30.0
+EMIT_MIN_INTERVAL = 1.0
+COMMAND_TIMEOUT = 150.0
+UNREACHABLE_PREFIX = "Drucker nicht erreichbar: "
+
+NOT_PRINTING = "Nur während eines Drucks möglich."
+WHILE_PRINTING = "Während eines Drucks nicht möglich."
+
+
+def printer_not_found() -> ApiError:
+    return not_found("Drucker nicht gefunden.")
+
+
+class Runtime:
+    """Live side of one configured printer."""
+
+    def __init__(self, hub: PrinterHub, conn: PrinterConnection) -> None:
+        self.hub = hub
+        self.conn = conn
+        self.driver: Driver = drivers.make(conn)
+        self.status: PrinterStatus | None = None
+        self.online = False
+        self.error: str | None = None
+        self.updated_at: float | None = None
+        self.busy: str | None = None
+        self.had_success = False
+        self.poll_lock = asyncio.Lock()
+        self.command_lock = asyncio.Lock()
+        self.wake = asyncio.Event()
+        self.task: asyncio.Task | None = None
+        self.last_console = 0.0
+        self.camera = Feed(lambda: self.driver if self.hub.runtimes.get(self.conn.id) is self else None, conn.name)
+        self._last_emitted: str | None = None
+        self._last_emit_time = 0.0
+        self._emit_handle: asyncio.TimerHandle | None = None
+
+    # --- state -----------------------------------------------------------------------------------------------------
+    def state_json(self) -> dict:
+        return {
+            "id": self.conn.id,
+            "connecting": self.status is None and self.error is None,
+            "online": self.online,
+            "error": self.error,
+            "updatedAt": self.updated_at,
+            "busy": self.busy,
+            "capabilities": self.driver.capabilities(self.status),
+            "status": self.status.to_json() if self.status else None,
+        }
+
+    def emit(self) -> None:
+        """SSE `state` on every change, at most once per second per printer."""
+        if self._emit_handle is not None:
+            return
+        wait = EMIT_MIN_INTERVAL - (time.monotonic() - self._last_emit_time)
+        if wait > 0:
+            self._emit_handle = asyncio.get_running_loop().call_later(wait, self._emit_now)
+        else:
+            self._emit_now()
+
+    def _emit_now(self) -> None:
+        self._emit_handle = None
+        if self.hub.runtimes.get(self.conn.id) is not self:
+            return
+        state = self.state_json()
+        key = json.dumps({k: v for k, v in state.items() if k != "updatedAt"}, sort_keys=True, default=str)
+        if key == self._last_emitted:
+            return
+        self._last_emitted = key
+        self._last_emit_time = time.monotonic()
+        self.hub.broadcast("state", state)
+
+    # --- polling ---------------------------------------------------------------------------------------------------
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._loop())
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await self.poll()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 – a broken poll must not end the loop
+                log.exception("Abfrage %s fehlgeschlagen", self.conn.name)
+            self.wake.clear()
+            interval = FAST_POLL if self.hub.watchers() else SLOW_POLL
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.wake.wait(), interval)
+
+    async def poll(self) -> None:
+        async with self.poll_lock:
+            try:
+                new = await asyncio.wait_for(self.driver.status(), POLL_TIMEOUT)
+            except asyncio.CancelledError:
+                raise
+            except asyncio.TimeoutError:
+                self._failed(str(PrinterTimeout()))
+            except PrinterError as e:
+                self._failed(str(e))
+            except Exception as e:  # noqa: BLE001
+                log.warning("Status %s: %r", self.conn.name, e)
+                self._failed(f"{UNREACHABLE_PREFIX}{e}")
+            else:
+                self._received(new)
+            await self._collect_events()
+            self.emit()
+
+    def _failed(self, message: str) -> None:
+        if self.error is None:
+            reason = message.removeprefix(UNREACHABLE_PREFIX)
+            self.hub.log("warning", f"Nicht erreichbar: {reason}", self.conn)
+        self.error = message
+        self.online = False
+
+    def _received(self, new: PrinterStatus) -> None:
+        old = self.status
+        if self.error is not None and self.had_success:
+            self.hub.log("info", "Verbindung wiederhergestellt", self.conn)
+        self.error = None
+        self.online = True
+        self.had_success = True
+        self.status = new
+        self.updated_at = time.time()
+        if old is not None and old.state != new.state:
+            msg = {
+                "error": ("error", "Druckfehler" + (f": {new.stateMessage}" if new.stateMessage else "")),
+                "complete": ("info", f"Druck fertig: {new.fileName or ''}"),
+                "cancelled": ("warning", "Druck abgebrochen"),
+                "paused": ("warning", "Druck pausiert" + (f": {new.stateMessage}" if new.stateMessage else "")),
+                "printing": ("info", f"Druck läuft: {new.fileName or ''}"),
+            }.get(new.state)
+            if msg:
+                self.hub.log(msg[0], msg[1], self.conn, dedupe=True)
+
+    async def _collect_events(self) -> None:
+        """Moonraker console (every 30 s) and the MQTT drivers' own notes."""
+        if self.driver.kind == "moonraker":
+            if not self.online or time.monotonic() - self.last_console < CONSOLE_INTERVAL:
+                return
+            self.last_console = time.monotonic()
+            try:
+                events = await asyncio.wait_for(self.driver.recent_events(), 10)
+            except (PrinterError, asyncio.TimeoutError):
+                return
+            for e in events:
+                self.hub.eventlog.add(e.level, e.message, f"{self.conn.name} · Konsole", self.conn.id, e.time, merge=True)
+        else:
+            for e in self.driver.take_events():
+                self.hub.eventlog.add(e.level, e.message, self.conn.name, self.conn.id, e.time)
+
+    async def stop(self) -> None:
+        if self.task is not None:
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.task
+        if self._emit_handle is not None:
+            self._emit_handle.cancel()
+            self._emit_handle = None
+        await self.camera.stop()
+        with contextlib.suppress(Exception):
+            await self.driver.close()
+
+
+class PrinterHub:
+    def __init__(self, store: PrinterStore, eventlog: EventLog, *, allow_loopback: bool,
+                 broadcast: Callable[[str, dict], None], watchers: Callable[[], int]) -> None:
+        self.store = store
+        self.eventlog = eventlog
+        self.allow_loopback = allow_loopback
+        self.broadcast = broadcast
+        self.watchers = watchers
+        self.runtimes: dict[str, Runtime] = {}
+
+    def log(self, level: str, message: str, conn: PrinterConnection, dedupe: bool = False) -> None:
+        if dedupe:
+            # A command already noted the same ("Druck pausiert"): no second entry from the status change.
+            for e in reversed(self.eventlog.entries):
+                if e["printerId"] == conn.id:
+                    if e["message"] == message and time.time() - e["time"] < 60:
+                        return
+                    break
+        self.eventlog.add(level, message, conn.name, conn.id)
+
+    async def start(self) -> None:
+        for conn in self.store.printers:
+            self._add_runtime(conn)
+
+    def _add_runtime(self, conn: PrinterConnection) -> Runtime:
+        rt = Runtime(self, conn)
+        self.runtimes[conn.id] = rt
+        rt.start()
+        return rt
+
+    async def close(self) -> None:
+        for rt in list(self.runtimes.values()):
+            await rt.stop()
+        self.runtimes.clear()
+
+    def wake_all(self) -> None:
+        for rt in self.runtimes.values():
+            rt.wake.set()
+
+    def runtime(self, pid: str) -> Runtime:
+        rt = self.runtimes.get(require_id(pid))
+        if rt is None:
+            raise printer_not_found()
+        return rt
+
+    def printers_json(self) -> list[dict]:
+        return [p.to_api() for p in self.store.printers]
+
+    def states_json(self) -> dict:
+        return {pid: rt.state_json() for pid, rt in self.runtimes.items()}
+
+    # --- configuration ---------------------------------------------------------------------------------------------
+    async def add(self, body: dict) -> Runtime:
+        conn = parse_input(body)
+        await check_host(conn.host, allow_loopback=self.allow_loopback)
+        self.store.add(conn)
+        rt = self._add_runtime(conn)
+        self.eventlog.add("info", f"Drucker hinzugefügt: {conn.name}", "MakerSlice", conn.id)
+        self.broadcast("printers", {"printers": self.printers_json()})
+        return rt
+
+    async def update(self, pid: str, body: dict) -> Runtime:
+        old = self.runtime(pid)
+        conn = parse_input(body, old.conn)
+        await check_host(conn.host, allow_loopback=self.allow_loopback)
+        self.store.update(conn)
+        await old.stop()
+        rt = self._add_runtime(conn)
+        self.broadcast("printers", {"printers": self.printers_json()})
+        rt.emit()
+        return rt
+
+    async def remove(self, pid: str) -> None:
+        rt = self.runtime(pid)
+        self.store.remove(pid)
+        del self.runtimes[pid]
+        await rt.stop()
+        self.eventlog.add("info", f"Drucker entfernt: {rt.conn.name}", "MakerSlice", pid)
+        self.broadcast("printers", {"printers": self.printers_json()})
+
+    async def test(self, body: dict) -> dict:
+        existing = None
+        if isinstance(body, dict) and body.get("id") is not None:
+            existing = self.runtime(str(body["id"])).conn
+        conn = parse_input(body, existing)
+        await check_host(conn.host, allow_loopback=self.allow_loopback)
+        driver = drivers.make(conn)
+        try:
+            s = await asyncio.wait_for(driver.status(), POLL_TIMEOUT)
+        except asyncio.TimeoutError:
+            return {"ok": False, "message": str(PrinterTimeout())}
+        except PrinterError as e:
+            return {"ok": False, "message": str(e)}
+        finally:
+            with contextlib.suppress(Exception):
+                await driver.close()
+        text = constants.JOB_STATES.get(s.state, "Unbekannt")
+        message = f"Verbunden – Status: {text}" + (f", Firmware {s.firmware}" if s.firmware else "")
+        return {"ok": True, "state": s.state, "stateText": text, "firmware": s.firmware, "message": message}
+
+    async def refresh(self, pid: str) -> Runtime:
+        rt = self.runtime(pid)
+        await rt.poll()
+        return rt
+
+    # --- commands (API.md 5) ---------------------------------------------------------------------------------------
+    async def command(self, pid: str, body: dict) -> Runtime:
+        rt = self.runtime(pid)
+        if not isinstance(body, dict) or not isinstance(body.get("command"), str):
+            raise invalid("Ungültige Anfrage.", "command")
+        if rt.command_lock.locked():
+            raise ApiError(409, "command_running", "Es läuft schon ein Befehl für diesen Drucker.")
+        title, text, action = self._plan(rt, body)
+        async with rt.command_lock:
+            rt.busy = title
+            rt.emit()
+            try:
+                await asyncio.wait_for(action(rt.driver), COMMAND_TIMEOUT)
+            except (PrinterError, asyncio.TimeoutError) as e:
+                err = e if isinstance(e, PrinterError) else PrinterTimeout()
+                self.eventlog.add("error", f"{text} fehlgeschlagen: {err}", rt.conn.name, rt.conn.id)
+                raise err.api(f"{title} fehlgeschlagen") from None
+            finally:
+                rt.busy = None
+            self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
+        await rt.poll()
+        return rt
+
+    def _plan(self, rt: Runtime, body: dict) -> tuple[str, str, Callable]:
+        """Checks a command against API.md 5; returns (busy/title, log text, action)."""
+        cmd = body["command"]
+        known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
+                 "speedPercent", "startFile"}
+        if cmd not in known:
+            raise invalid("Unbekannter Befehl.", "command")
+        if cmd in ("cancel", "heatersOff", "startFile") and body.get("confirm") is not True:
+            raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+        if not rt.online or rt.status is None:
+            raise ApiError(502, "unreachable", rt.error or f"{UNREACHABLE_PREFIX}noch keine Verbindung")
+        s = rt.status
+        caps = rt.driver.capabilities(s)
+
+        def not_now(message: str) -> ApiError:
+            return ApiError(409, "not_allowed_now", message)
+
+        if cmd == "pause":
+            if s.state != "printing":
+                raise not_now(NOT_PRINTING)
+            return "Pausieren", "Druck pausiert", lambda d: d.pause()
+        if cmd == "resume":
+            if s.state != "paused":
+                raise not_now("Nur bei einem pausierten Druck möglich.")
+            return "Fortsetzen", "Druck fortgesetzt", lambda d: d.resume()
+        if cmd == "cancel":
+            if s.state not in ("printing", "paused", "error") or s.isIdle:
+                raise not_now(NOT_PRINTING)
+            return "Abbrechen", "Druck abgebrochen", lambda d: d.cancel()
+        if cmd == "setTemperature":
+            heater = body.get("heater")
+            target = body.get("target")
+            if heater not in ("bed", "tool"):
+                raise invalid("Ungültige Heizung.", "heater")
+            if not isinstance(target, int) or isinstance(target, bool):
+                raise invalid("Bitte eine ganze Zahl eintragen.", "target")
+            lim = constants.TEMPERATURE_LIMITS[heater]
+            lo = lim["minWhilePrinting"] if s.is_active else lim["min"]
+            if not lo <= target <= lim["max"]:
+                raise ApiError(422, "out_of_range", f"Erlaubt: {lo}–{lim['max']} °C.", field="target")
+            if heater == "bed":
+                return ("Bett heizen", f"Bett auf {target} °C" if target else "Bett aus",
+                        lambda d: d.set_bed_temperature(target))
+            tool = body.get("tool", s.activeTool or 0)
+            if not isinstance(tool, int) or isinstance(tool, bool) or not 0 <= tool < max(1, min(4, len(s.tools) or 1)):
+                raise invalid("Ungültige Düse.", "tool")
+            label = f"Düse T{tool + 1}" if len(s.tools) > 1 else "Düse"
+            return ("Düse heizen", f"{label} auf {target} °C" if target else f"{label} aus",
+                    lambda d: d.set_tool_temperature(tool, target))
+        if cmd == "heatersOff":
+            if s.is_active:
+                raise not_now(WHILE_PRINTING)
+            count = max(1, len(s.tools))
+
+            async def off(d: Driver) -> None:
+                await d.set_bed_temperature(0)
+                for t in range(count):
+                    await d.set_tool_temperature(t, 0)
+            return "Heizungen aus", "Heizungen aus", off
+        if cmd == "preheat":
+            preset = next((p for p in constants.PREHEAT if p["material"] == body.get("material")), None)
+            if preset is None:
+                raise invalid("Unbekanntes Material.", "material")
+            if s.is_active:
+                raise not_now(WHILE_PRINTING)
+            tools = [i for i, t in enumerate(s.tools) if t.target > 0] or [s.activeTool or 0]
+
+            async def heat(d: Driver) -> None:
+                for t in tools:
+                    await d.set_tool_temperature(t, preset["tool"])
+                await d.set_bed_temperature(preset["bed"])
+            return "Vorheizen", f"Vorheizen {preset['material']}", heat
+        if cmd == "light":
+            on = body.get("on")
+            if not isinstance(on, bool):
+                raise invalid("Ungültiger Wert.", "on")
+            if not caps["light"]:
+                raise ApiError(409, "unsupported", "Dieser Drucker meldet kein Licht, das sich schalten lässt.")
+            return "Licht schalten", "Licht an" if on else "Licht aus", lambda d: d.set_light(on)
+        if cmd == "speedMode":
+            mode = body.get("mode")
+            if not isinstance(mode, int) or isinstance(mode, bool) or not 1 <= mode <= 3:
+                raise invalid("Ungültige Tempo-Stufe.", "mode")
+            if caps["speed"] != "modes":
+                raise ApiError(409, "unsupported", "Dieser Drucker kennt keine Tempo-Stufen.")
+            if not s.is_active:
+                raise not_now(NOT_PRINTING)
+            return "Tempo ändern", f"Tempo {constants.SPEED_MODES[mode]}", lambda d: d.set_speed_mode(mode)
+        if cmd == "speedPercent":
+            percent = body.get("percent")
+            lim = constants.SPEED_PERCENT
+            if not isinstance(percent, int) or isinstance(percent, bool) or not lim["min"] <= percent <= lim["max"]:
+                raise ApiError(422, "out_of_range", f"Erlaubt: {lim['min']}–{lim['max']} %.", field="percent")
+            if caps["speed"] != "percent":
+                raise ApiError(409, "unsupported", "Dieser Drucker lässt das Tempo nur in Stufen ändern.")
+            if not s.is_active:
+                raise not_now(NOT_PRINTING)
+            return "Tempo ändern", f"Tempo {percent} %", lambda d: d.set_speed_percent(percent)
+        # startFile
+        path = body.get("path")
+        if not isinstance(path, str) or not path or len(path) > 255 or ".." in path.split("/") or path.startswith("/"):
+            raise invalid("Ungültige Datei.", "path")
+        if not caps["files"]:
+            raise ApiError(409, "unsupported", "Dieser Drucker startet keine gespeicherten Dateien über MakerSlice.")
+        if s.is_active:
+            raise not_now(WHILE_PRINTING)
+        return "Drucken", f"Druck gestartet: {path.rsplit('/', 1)[-1]}", lambda d: d.start_file(path)
+
+    async def files(self, pid: str) -> dict:
+        rt = self.runtime(pid)
+        if not rt.driver.lists_files:
+            raise ApiError(409, "unsupported", "Dieser Drucker zeigt seine Dateien nicht an.")
+        try:
+            files = await asyncio.wait_for(rt.driver.files(), POLL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise PrinterTimeout().api() from None
+        except PrinterError as e:
+            raise e.api() from None
+        return {"files": files[:constants.FILES_MAX_LISTED], "total": len(files)}
+
+
+# --- Routes -------------------------------------------------------------------------------------------------------------
+
+HUB = web.AppKey("hub", PrinterHub)
+
+
+async def _json(request: web.Request) -> dict:
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise invalid("Ungültige Anfrage.") from None
+    if not isinstance(body, dict):
+        raise invalid("Ungültige Anfrage.")
+    return body
+
+
+def _pair(rt: Runtime) -> dict:
+    return {"printer": rt.conn.to_api(), "state": rt.state_json()}
+
+
+async def list_printers(request: web.Request) -> web.Response:
+    hub = request.app[HUB]
+    return web.json_response({"printers": hub.printers_json(), "states": hub.states_json()})
+
+
+async def add_printer(request: web.Request) -> web.Response:
+    rt = await request.app[HUB].add(await _json(request))
+    return web.json_response(_pair(rt), status=201)
+
+
+async def get_printer(request: web.Request) -> web.Response:
+    return web.json_response(_pair(request.app[HUB].runtime(request.match_info["id"])))
+
+
+async def update_printer(request: web.Request) -> web.Response:
+    rt = await request.app[HUB].update(request.match_info["id"], await _json(request))
+    return web.json_response(_pair(rt))
+
+
+async def delete_printer(request: web.Request) -> web.Response:
+    await request.app[HUB].remove(request.match_info["id"])
+    return web.Response(status=204)
+
+
+async def test_printer(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[HUB].test(await _json(request)))
+
+
+async def refresh_printer(request: web.Request) -> web.Response:
+    rt = await request.app[HUB].refresh(request.match_info["id"])
+    return web.json_response({"state": rt.state_json()})
+
+
+async def printer_state(request: web.Request) -> web.Response:
+    return web.json_response({"state": request.app[HUB].runtime(request.match_info["id"]).state_json()})
+
+
+async def printer_command(request: web.Request) -> web.Response:
+    rt = await request.app[HUB].command(request.match_info["id"], await _json(request))
+    return web.json_response({"ok": True, "state": rt.state_json()})
+
+
+async def printer_files(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[HUB].files(request.match_info["id"]))
+
+
+async def camera_jpg(request: web.Request) -> web.Response:
+    rt = request.app[HUB].runtime(request.match_info["id"])
+    if rt.driver.capabilities(rt.status)["camera"] != "snapshot":
+        raise ApiError(409, "unsupported", "Dieser Drucker liefert keine Einzelbilder.")
+    feed = rt.camera
+    feed.touch()
+    kind, jpeg = feed.picture()
+    if kind == "wait":
+        return web.Response(status=204)
+    if kind == "unavailable" or jpeg is None:
+        raise ApiError(503, "camera_unavailable", feed.error or
+                       "Die Kamera liefert kein Bild. Läuft der Drucker und ist er erreichbar?")
+    etag = f'"{feed.seq}"'
+    headers = {"ETag": etag, "X-Frame-Time": f"{feed.frame_time:.3f}"}
+    if request.headers.get("If-None-Match") == etag:
+        return web.Response(status=304, headers=headers)
+    return web.Response(body=jpeg, content_type="image/jpeg", headers=headers)
+
+
+FLV_VIEWERS = web.AppKey("flv_viewers", set)
+
+
+async def camera_flv(request: web.Request) -> web.StreamResponse:
+    rt = request.app[HUB].runtime(request.match_info["id"])
+    if rt.driver.capabilities(rt.status)["camera"] != "flv" or not hasattr(rt.driver, "flv_stream"):
+        raise ApiError(409, "unsupported", "Dieser Drucker liefert keinen Videostrom.")
+    viewers = request.app[FLV_VIEWERS]
+    if rt.conn.id in viewers:
+        raise ApiError(409, "unsupported", "Die Kamera wird schon angezeigt.")
+    viewers.add(rt.conn.id)
+    resp: web.StreamResponse | None = None
+    try:
+        async with contextlib.aclosing(rt.driver.flv_stream()) as stream:
+            async for chunk in stream:
+                if resp is None:
+                    resp = web.StreamResponse(headers={"Content-Type": "video/x-flv", "Cache-Control": "no-store"})
+                    await resp.prepare(request)
+                await resp.write(chunk)
+    except PrinterError as e:
+        if resp is None:
+            raise ApiError(503, "camera_unavailable", str(e)) from None
+    except (ConnectionResetError, RuntimeError):
+        pass
+    finally:
+        viewers.discard(rt.conn.id)
+    if resp is None:
+        raise ApiError(503, "camera_unavailable", "Die Kamera liefert kein Bild. Läuft der Drucker und ist er erreichbar?")
+    return resp
+
+
+def setup(app: web.Application) -> None:
+    app[FLV_VIEWERS] = set()
+    r = app.router
+    r.add_get("/api/printers", list_printers)
+    r.add_post("/api/printers", add_printer)
+    r.add_post("/api/printers/test", test_printer)
+    r.add_get("/api/printers/{id}", get_printer)
+    r.add_put("/api/printers/{id}", update_printer)
+    r.add_delete("/api/printers/{id}", delete_printer)
+    r.add_post("/api/printers/{id}/refresh", refresh_printer)
+    r.add_get("/api/printers/{id}/state", printer_state)
+    r.add_post("/api/printers/{id}/command", printer_command)
+    r.add_get("/api/printers/{id}/files", printer_files)
+    r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)
+    r.add_get("/api/printers/{id}/camera.flv", camera_flv)
+
+
+__all__ = ["HUB", "PrinterHub", "Runtime", "UnreachableError", "setup"]

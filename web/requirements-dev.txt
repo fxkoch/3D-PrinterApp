@@ -1,0 +1,3 @@
+# Same version as Debian 13 (trixie) on netzpi: python3-aiohttp 3.11.16.
+# Only for tests on the Mac (venv); on the Pi the apt package is used. MQTT is a small own client (no paho-mqtt).
+aiohttp==3.11.16
