@@ -60,7 +60,7 @@ object BambuPackage {
                 ?: value("total filament used [g]")?.let { info = info.copy(grams = it.toDoubleOrNull() ?: info.grams) }
                 ?: value("filament_type")?.takeIf { info.types.isEmpty() }?.let { info = info.copy(types = it.split(";")) }
                 ?: value("filament_colour")?.takeIf { info.colors.isEmpty() }?.let { info = info.copy(colors = it.split(";")) }
-                ?: value("printer_model")?.takeIf { info.printerModel == null }?.let { info = info.copy(printerModel = it.trim()) }
+                ?: value("printer_model")?.takeIf { info.printerModel == null && it.isNotBlank() }?.let { info = info.copy(printerModel = it.trim()) }
                 ?: value("filament used [g]")?.takeIf { info.gramsPerSlot.isEmpty() }?.let { v ->
                     info = info.copy(gramsPerSlot = v.split(",").mapNotNull { it.trim().toDoubleOrNull() })
                 }

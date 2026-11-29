@@ -386,7 +386,9 @@ private fun TemperatureDialog(label: String, bed: Boolean, printing: Boolean, on
             }
         },
         confirmButton = {
-            TextButton(onClick = { value?.let(onSet) }, enabled = value != null && value in (if (printing) 150 else 0)..max) {
+            // While printing nothing may be switched off: bed at least 30 °C, nozzle at least 150 °C.
+            val min = when { !printing -> 0; bed -> 30; else -> 150 }
+            TextButton(onClick = { value?.let(onSet) }, enabled = value != null && value in min..max) {
                 Text(if (value == 0) "Ausschalten" else "Heizen")
             }
         },
@@ -465,7 +467,7 @@ private fun FilesPanel(p: PrinterConnection, driver: PrinterDriver, s: PrinterSt
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            if (p.printerModel.isBambu) "G-Code oder eine in Bambu Studio „gesliced exportierte“ .gcode.3mf. Im AMS wird Slot 1 genutzt."
+            if (p.printerModel.isBambu) "G-Code oder eine in Bambu Studio „gesliced exportierte“ .gcode.3mf. Filament n aus dem Slicer kommt aus AMS-Slot n (ohne AMS: externe Spule)."
             else "Fertig geslicte G-Code-Datei, z. B. aus OrcaSlicer oder Anycubic Slicer Next.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -15,7 +15,7 @@ import java.nio.ByteOrder
  * the community (OpenBambuAPI, ha-bambulab). Only in the home network or through a VPN into it – Bambu gives other apps
  * no camera over the cloud. Works also when the printer is not in LAN-only mode.
  */
-class BambuCamera(private val host: String, private val accessCode: String, private val port: Int = 6000) {
+data class BambuCamera(private val host: String, private val accessCode: String, private val port: Int = 6000) {
     /** Login packet: 16-byte header (0x40, 0x3000, 0, 0) and user name and access code, 32 bytes each. */
     fun authPacket(): ByteArray {
         val b = ByteBuffer.allocate(80).order(ByteOrder.LITTLE_ENDIAN)

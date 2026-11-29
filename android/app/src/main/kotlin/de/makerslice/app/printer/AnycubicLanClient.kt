@@ -294,7 +294,9 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
 
     /** Stops the camera only over a connection that is still open (never reconnects a driver that was let go). */
     fun stopCameraIfConnected() {
-        if (session?.isOpen == true) publish("video", "stopCapture")
+        if (session?.isOpen != true) return
+        // Called when the camera view closes (main thread): the socket write goes to a background thread.
+        kotlin.concurrent.thread(isDaemon = true) { publish("video", "stopCapture") }
     }
 
     override suspend fun recentEvents(): List<PrinterEvent> = synchronized(lock) { events.toList() }

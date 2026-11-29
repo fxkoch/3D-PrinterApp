@@ -39,8 +39,24 @@ enum class Route(val label: String?) {
 class PrinterManager(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("makerslice", Context.MODE_PRIVATE)
-    /** True while the app is on screen (it polls itself then; the background check skips). */
-    @Volatile var inForeground = false
+    /** True while a screen of the app is visible (it polls itself then; the background check skips). */
+    val inForeground: Boolean get() = startedScreens.get() > 0
+    private val startedScreens = java.util.concurrent.atomic.AtomicInteger()
+
+    /** A screen came to the front: poll. Counted, so a second screen (notification tap) does not stop the first one's polling. */
+    fun screenStarted() {
+        startedScreens.incrementAndGet()
+        startPolling()
+    }
+
+    /** A screen went to the background: when none is left, stop polling and close the connections. */
+    fun screenStopped() {
+        if (startedScreens.decrementAndGet() <= 0) {
+            startedScreens.set(0)
+            stopPolling()
+            disconnectAll()
+        }
+    }
     val bambu = BambuAccountStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

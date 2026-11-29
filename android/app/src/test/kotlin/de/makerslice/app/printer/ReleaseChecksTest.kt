@@ -21,6 +21,10 @@ class ReleaseChecksTest {
         PrintFileCheck.check(gcode("Anycubic Kobra S1"), "a.gcode", PrinterModel.KobraS1)
         PrintFileCheck.check(gcode("Bambu Lab A1"), "a.gcode", PrinterModel.BambuA1)
         PrintFileCheck.check(gcode(null), "a.gcode", PrinterModel.BambuA1)   // no header: cannot tell, is sent
+        // Custom printer profiles write the key without a name: cannot tell either, is sent.
+        PrintFileCheck.check("; printer_model = \nG28\n".toByteArray(), "a.gcode", PrinterModel.SnapmakerU1)
+        assertNull(BambuPackage.info("; printer_model = \nG28\n".toByteArray()).printerModel)
+        assertEquals(BambuCamera("h", "1", 6000), BambuCamera("h", "1", 6000))   // same camera: no reconnect on recomposition
         for ((model, target) in listOf("Original Prusa MK4" to PrinterModel.BambuA1, "Bambu Lab P1S" to PrinterModel.SnapmakerU1,
                 "Bambu Lab A1 mini" to PrinterModel.BambuA1, "Snapmaker U1" to PrinterModel.KobraS1)) {
             try {

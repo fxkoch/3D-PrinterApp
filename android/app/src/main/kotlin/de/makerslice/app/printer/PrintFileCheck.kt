@@ -13,7 +13,8 @@ object PrintFileCheck {
             if (!target.isBambu) throw UnsupportedException("„$fileName“ ist ein 3MF-Projekt, kein G-Code. Bitte im Slicer für den ${target.displayName} slicen und als G-Code exportieren.")
             return
         }
-        val model = BambuPackage.info(data).printerModel ?: return
+        // Custom printer profiles write "; printer_model = " without a name: then there is nothing to check.
+        val model = BambuPackage.info(data).printerModel?.takeIf { it.isNotBlank() } ?: return
         if (!matches(model, target)) {
             throw UnsupportedException("Die Datei wurde für „$model“ gesliced, nicht für den ${target.displayName}. Bitte für diesen Drucker neu slicen – sonst stimmen Startablauf und Bauraum nicht.")
         }

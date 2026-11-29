@@ -19,6 +19,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
 import de.makerslice.app.model.PrinterManager
 import org.junit.After
 import org.junit.Before
@@ -35,6 +36,8 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class AppUiTest {
     @get:Rule val compose = createEmptyComposeRule()
+    /** Notifications allowed up front: the app asks once a printer exists, and the system dialog would cover it. */
+    @get:Rule val notifications: GrantPermissionRule = GrantPermissionRule.grant(android.Manifest.permission.POST_NOTIFICATIONS)
     private var scenario: ActivityScenario<MainActivity>? = null
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
