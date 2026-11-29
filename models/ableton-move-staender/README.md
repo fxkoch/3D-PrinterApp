@@ -1,48 +1,54 @@
 # Ständer für den Ableton Move
 
-Der Ständer ist für kräftiges Spielen gebaut. Er neigt den Ableton Move (313,5 × 146,3 × 34 mm) um 20° zum Spieler hin.
+Der Ständer ist für kräftiges Spielen gebaut und wird in einem Druck aus PETG hergestellt. Er neigt den Move um 20° zum Spieler hin.
 
-- **Halter:** Zwei Halter tragen die Enden des Geräts.
-- **Mittelstütze:** Sie trägt die Mitte. Schläge auf die Pads gehen direkt in den Tisch, der Move federt nicht.
-- **Querstege:** Zwei Stege unter dem Gerät verbinden alles fest über Schwalbenschwänze. Nichts kann auseinanderrutschen oder sich verdrehen.
-- **Halt für das Gerät:** Vorne liegt der Move an einem Anschlag an, der rechtwinklig zur Auflage steht (10 mm). Außen sitzen Führungen (8 mm), mit 0,5 mm Luft je Seite. Bei 20° drückt das Gerät von selbst nach vorne an den Anschlag. Schläge auf die Pads drücken es in die Auflage, nicht nach hinten.
-- **Halt auf dem Tisch:** Unten sind Mulden für selbstklebende Gummifüße (Ø 12 mm, 8 Stück).
-- **Frei bleiben:** Pads, Regler und die ganze Rückseite. Nahe den Enden sitzen der Einschalter (ca. 11 mm vom Rand, Unterkante nur ca. 6 mm über dem Boden), Kopfhörer- und Audio-Eingang (ca. 26 und 39 mm) und am anderen Ende die USB-Buchsen (ca. 38 und 65 mm). Deshalb hat der Ständer hinten keinen Anschlag. Die Stecker zeigen nach hinten oben und stoßen nirgends an.
+- **Schienen mit Klemmlippe:** Zwei Schienen umgreifen die Enden des Move von unten und von der Seite. Eine 4 mm schmale Lippe greift über die Oberkante; an den äußersten 4 mm liegen keine Bedienelemente.
+- **Fester Rahmen:** Zwei Querstege mit Schwalbenschwanz verbinden die Schienen. Eine Mittelstütze trägt die Mitte, damit Schläge auf die Pads direkt in den Tisch gehen.
+- **Einschieben:** Der Move wird von hinten eingeschoben, bis er vorne an den Anschlägen liegt. Danach kann er weder nach oben noch zur Seite, und die Neigung drückt ihn nach vorne.
+- **Frei bleiben:**
+  - Pads, Regler, Jog-Rad und Display.
+  - Die hintere Kante mit den Anschlüssen, also die Seite mit den Drehreglern: USB links, Einschalter und Klinken rechts.
+- **Halt auf dem Tisch:** Unten sind Mulden für selbstklebende Gummifüße (Ø 12 mm, 6 Stück).
 
-| Datei | Inhalt | Drucken |
-|---|---|---|
-| `druckplatte_halter.stl` | Beide Halter | 1× |
-| `druckplatte_stege.stl` | Beide Querstege, diagonal (passen auch auf 250/256-mm-Drucker) | 1× |
-| `mittelstuetze.stl` | Mittelstütze | 1× |
-| `halter_links.stl`, `halter_rechts.stl`, `steg.stl` | Einzeln | nach Bedarf |
-| `ableton_move_staender.scad` | OpenSCAD-Quelle: Neigung, Anschläge, Passung | – |
-| `ansicht.png`, `unten.png`, `seite.png` | Vorschau | – |
+![Ansicht](ansicht.png)
 
-## Drucken
+## 1. Passprobe drucken (ca. 30 min, 5 g)
 
-- **Lage:** Alles druckt ohne Stützen, und die Teile liegen schon richtig: Halter und Mittelstütze auf der Seite, die Stege flach.
-- **Material:** Für hartes Spielen PETG nehmen, mit 4 Wänden, 30 % Füllung und 0,2 mm Schichthöhe. PETG ist zäher als PLA und bricht nicht so leicht.
-- **Aufwand:** Auf dem U1 mit OrcaSlicer und Snapmaker PETG:
+Die Höhe des Gehäuses (ohne Regler, Unterseite bis Oberkante am Rand) habe ich aus Ableton's Maßzeichnung auf etwa 19 mm (±1 mm) gelesen. Davon hängt ab, ob die Lippe stramm sitzt.
 
-  | Teil | Zeit | Material |
-  |---|---|---|
-  | Halter | 5 h 51 min | 178 g |
-  | Stege | 2 h 06 min | 69 g |
-  | Mittelstütze | 1 h 57 min | 58 g |
-  | **Zusammen** | **rund 10 h** | **305 g** |
+1. `passprobe.stl` drucken. Sie ist ein 15 mm langes Stück der Schiene.
+2. Die Probe seitlich auf das Ende des Move schieben, mit der Lippe über dem Rand.
+3. Den Sitz prüfen:
 
-- **Größe:** Ein Steg ist 266,5 mm lang. Auf dem U1 passt er gerade, auf P1S, A1 und Kobra S1 muss er diagonal liegen, wie in `druckplatte_stege.stl`.
+| Sitz | Was tun |
+|---|---|
+| Stramm, aber ohne Gewalt | Passt. |
+| Wackelt nach oben und unten | In der `.scad`-Datei `koerper_h` um 0,5 mm verkleinern. |
+| Geht nicht drauf | `koerper_h` um 0,5 mm vergrößern. |
 
-## Zusammenbauen
+Nach einer Änderung neu exportieren: `teil = "alles"`, F6, STL-Export. Am besten vorher mit dem Messschieber nachmessen.
 
-1. Je 2 Gummifüße in die Mulden der Halter und der Mittelstütze kleben.
+## 2. Alles in einem Druck
+
+| Datei | Inhalt |
+|---|---|
+| `druckplatte_alles.stl` | Zwei Schienen, zwei Querstege und die Mittelstütze, auf einer Platte (266 × 200 mm) für den U1 |
+| `schiene_links.stl`, `schiene_rechts.stl`, `steg.stl`, `mittelstuetze.stl` | Einzeln, für kleinere Drucker auf mehrere Platten |
+| `ableton_move_staender.scad` | OpenSCAD-Quelle |
+
+- **Einstellungen:** PETG, 0,2 mm Schichthöhe, 4 Wände, 30 % Füllung, ohne Stützen. Alle Teile liegen schon richtig: Schienen und Mittelstütze auf der Seite, die Stege flach.
+- **Aufwand:** Auf dem U1 mit OrcaSlicer und Snapmaker PETG rund 10 h 25 min und 319 g.
+- **Andere Drucker:** Die Platte braucht 270 × 270 mm. Auf P1S, A1 oder Kobra S1 die Einzelteile auf zwei Platten verteilen, die Stege dabei diagonal legen.
+
+## 3. Zusammenbauen
+
+1. Je 2 Gummifüße in die Mulden der Schienen und der Mittelstütze kleben.
 2. Beide Stege parallel auf den Tisch legen, mit etwa 11 cm Abstand.
-3. Die Halter mit den Führungen nach außen von oben auf die Stegenden setzen. Die Schwalbenschwänze rutschen in die Aufnahmen.
-4. Die Mittelstütze über die Stege stellen. Die Stege laufen durch ihre Kerben. Sie lässt sich entlang der Stege verschieben: Am besten dort hinstellen, wo die Unterseite des Move glatt ist, also nicht auf einen Gummifuß oder ein Lautsprechergitter.
-5. Ein Gummi- oder Filzpad (1–2 mm) oben auf die Mittelstütze kleben. Sie ist dafür 1 mm tiefer als die Auflage.
-6. Den Move einlegen, mit der Vorderkante an die Anschläge.
+3. Die Schienen mit den Wänden nach außen von oben auf die Stegenden setzen. Die Schwalbenschwänze rutschen in die Aufnahmen.
+4. Die Mittelstütze über die Stege stellen und ein 1–2 mm Gummi- oder Filzpad oben aufkleben. Die Stütze lässt sich entlang der Stege dorthin schieben, wo die Unterseite des Move glatt ist.
+5. Den Move von hinten in die Schienen schieben, bis er vorne anschlägt.
 
 **Anpassen in der `.scad`-Datei:**
-- **Passung zu stramm oder zu locker:** `luft = 0.3` ändern (0.4 lockerer, 0.2 strammer).
-- **Hinterer Anschlag (nicht empfohlen):** `hinten_a` in mm setzen. Er läge unter Einschalter und Klinkenbuchsen.
-- **Flachere Neigung:** `neigung = 20` ändern, zum Beispiel auf 12.
+- **Neigung:** `neigung = 20` ändern.
+- **Klemmung:** `luft_oben` bzw. `luft_seite` ändern (Standard 0,4 mm).
+- **Dovetails:** `luft = 0.3` ändern.
