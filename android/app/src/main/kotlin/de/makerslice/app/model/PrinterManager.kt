@@ -64,6 +64,13 @@ class PrinterManager(context: Context) {
     private val _failure = MutableStateFlow<String?>(null)
     val failure: StateFlow<String?> = _failure.asStateFlow()
     fun clearFailure() { _failure.value = null }
+    fun reportFailure(message: String) { _failure.value = message }
+
+    /** Commands under way per printer (name shown in the UI) – kept here, so leaving the screen does not lose them. */
+    private val _busy = MutableStateFlow<Map<String, String>>(emptyMap())
+    val busy: StateFlow<Map<String, String>> = _busy.asStateFlow()
+    private val inFlight = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile private var disconnectWhenIdle = false
 
     private val drivers = Route.entries.associateWith { ConcurrentHashMap<String, PrinterDriver>() }
     private val lastHomeTry = ConcurrentHashMap<String, Long>()
@@ -96,7 +103,9 @@ class PrinterManager(context: Context) {
     fun remove(p: PrinterConnection) {
         _printers.update { list -> list.filterNot { it.id == p.id } }
         forget(p.id)
+        prefs.edit().remove("state-${p.id}").apply()
         save()
+        restartPolling()
     }
 
     private fun forget(id: String) {
@@ -135,13 +144,17 @@ class PrinterManager(context: Context) {
 
     // MARK: Polling
 
+    /** One loop per printer: a printer that does not answer does not hold up the others. */
     fun startPolling() {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
-            while (isActive) {
-                refreshAll()
-                val busy = _statuses.value.values.any { it.state == PrinterStatus.JobState.Printing }
-                delay(if (busy) 2_000 else 5_000)
+            for (p in _printers.value) {
+                launch {
+                    while (isActive) {
+                        refresh(p)
+                        delay(if (_statuses.value[p.id]?.state == PrinterStatus.JobState.Printing) 2_000 else 5_000)
+                    }
+                }
             }
         }
     }
@@ -151,7 +164,10 @@ class PrinterManager(context: Context) {
         pollJob = null
     }
 
+    /** Closes every connection – later, when a command is still under way (an upload must not be cut off). */
     fun disconnectAll() {
+        if (inFlight.get() > 0) { disconnectWhenIdle = true; return }
+        disconnectWhenIdle = false
         drivers.values.forEach { map -> map.values.forEach { it.disconnect() }; map.clear() }
     }
 
@@ -168,9 +184,10 @@ class PrinterManager(context: Context) {
         startPolling()
     }
 
-    /** All printers at the same time: one that does not answer must not hold up the others. */
-    suspend fun refreshAll() {
-        _printers.value.map { p -> scope.async { refresh(p) } }.awaitAll()
+    /** All printers at the same time (background check); cancelling the caller cancels them too. */
+    suspend fun refreshAll() = kotlinx.coroutines.coroutineScope {
+        _printers.value.map { p -> async { refresh(p) } }.awaitAll()
+        Unit
     }
 
     /**
@@ -212,8 +229,12 @@ class PrinterManager(context: Context) {
                 Route.entries.filter { it != route }.forEach { drivers.getValue(it).remove(p.id)?.disconnect() }
                 received(p, status, d)
                 return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
+                // The cloud refused the login (token revoked or expired early): ask for a new login.
+                if (route == Route.Cloud && e is de.makerslice.app.printer.RejectedException && (e.code == 4 || e.code == 5)) bambu.markExpired()
             }
         }
         failed(p, lastError ?: Exception("Im Heimnetz nicht erreichbar"))
@@ -268,19 +289,25 @@ class PrinterManager(context: Context) {
 
     /** Runs a printer command, logs it and refreshes the status; failures end up in [failure]. */
     fun perform(p: PrinterConnection, name: String, action: suspend (PrinterDriver) -> Unit, done: (Boolean) -> Unit = {}) {
+        inFlight.incrementAndGet()
+        _busy.update { it + (p.id to name) }
         scope.launch {
             val ok = try {
                 withContext(Dispatchers.IO) { action(driver(p)) }
                 log(PrinterEvent.Level.Info, name, p.name)
                 true
-            } catch (e: Exception) {
-                val message = e.message ?: e.javaClass.simpleName
+            } catch (e: Throwable) {
+                // Also OutOfMemoryError (a huge file): an error message instead of a crash.
+                val message = if (e is OutOfMemoryError) "Die Datei ist zu groß für dieses Handy." else e.message ?: e.javaClass.simpleName
                 log(PrinterEvent.Level.Error, "$name fehlgeschlagen: $message", p.name)
                 _failure.value = "$name fehlgeschlagen: $message"
                 false
+            } finally {
+                _busy.update { it - p.id }
+                if (inFlight.decrementAndGet() == 0 && disconnectWhenIdle && !inForeground) disconnectAll()
             }
             done(ok)
-            refresh(p)
+            if (inForeground) refresh(p)
         }
     }
 

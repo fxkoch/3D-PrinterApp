@@ -22,6 +22,9 @@ import kotlin.math.abs
 class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDriver {
     private val connectLock = Mutex()
     @Volatile private var session: MqttSession? = null
+    @Volatile private var disposed = false
+    /** Last message from the printer – a silent printer is reported as unreachable, not with an old status. */
+    @Volatile private var lastMessageAt = 0L
     @Volatile private var credentials: AnycubicHandshake.Credentials? = null
     private val waiters = ConcurrentHashMap<String, CompletableDeferred<Pair<Int, String>>>()
     private val lock = Any()
@@ -40,6 +43,7 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
 
     private suspend fun ensureConnected() = connectLock.withLock {
         if (session?.isOpen == true) return@withLock
+        if (disposed) throw UnreachableException("Verbindung beendet")
         val creds = AnycubicHandshake.perform(connection.hostOnly)
         credentials = creds
         val s = MqttSession(creds.host, creds.port, onPublish = ::handleMessage) { reason ->
@@ -47,7 +51,10 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
             log(PrinterEvent.Level.Warning, "Verbindung zum Drucker getrennt" + (reason?.let { ": $it" } ?: ""))
         }
         s.open("makerslice-" + UUID.randomUUID().toString().take(8), creds.username, creds.password) { "Der Drucker hat die Verbindung abgelehnt: MQTT-Code $it" }
+        // disconnect() may have run while the connection was opened: then nothing may stay open.
+        if (disposed) { s.close(); throw UnreachableException("Verbindung beendet") }
         session = s
+        lastMessageAt = System.currentTimeMillis()
         s.subscribe("${AnycubicHandshake.TOPIC_PREFIX}/printer/public/${creds.modelId}/${creds.deviceId}/#")
         log(PrinterEvent.Level.Info, "Verbunden mit ${creds.modelName ?: "Anycubic-Drucker"}")
         queryAll()
@@ -60,6 +67,7 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
 
     private fun handleMessage(topic: String, payload: ByteArray) {
         val json = parseObject(payload) ?: return
+        lastMessageAt = System.currentTimeMillis()
         if (topic.endsWith("/response")) {
             val id = json.strOrNull("msgid") ?: return
             val code = json.num("code")?.toInt() ?: -1
@@ -132,6 +140,11 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
 
     override suspend fun status(): PrinterStatus = withContext(Dispatchers.IO) {
         ensureConnected()
+        if (System.currentTimeMillis() - lastMessageAt > 60_000) {
+            disconnect()
+            disposed = false
+            throw UnreachableException("Der Drucker meldet sich nicht mehr – ausgeschaltet oder ohne WLAN?")
+        }
         if (System.currentTimeMillis() - lastQuery > 10_000) queryAll()
         repeat(15) { if (!infoReceived) delay(100) }
         snapshot
@@ -149,6 +162,7 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
     override val canUploadOnly get() = true
 
     override suspend fun upload(data: ByteArray, fileName: String, startPrint: Boolean) = withContext(Dispatchers.IO) {
+        PrintFileCheck.check(data, fileName, connection.printerModel)
         ensureConnected()
         if (uploadUrl == null) {
             publish("info", "query")
@@ -160,16 +174,19 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
         val url = java.net.URI(uri.scheme, uri.userInfo, connection.hostOnly, uri.port, uri.path, uri.query, uri.fragment).toString()
         val name = if (fileName.endsWith(".gcode")) fileName else "$fileName.gcode"
         val boundary = "------------------------" + UUID.randomUUID().toString().replace("-", "")
-        val body = buildList<ByteArray> {
-            add("--$boundary\r\nContent-Disposition: form-data; name=\"filename\"\r\n\r\n$name\r\n".toByteArray())
-            add("--$boundary\r\nContent-Disposition: form-data; name=\"gcode\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n".toByteArray())
-            add(data)
-            add("\r\n--$boundary--\r\n".toByteArray())
-        }.reduce { a, b -> a + b }
+        val head = ("--$boundary\r\nContent-Disposition: form-data; name=\"filename\"\r\n\r\n$name\r\n" +
+            "--$boundary\r\nContent-Disposition: form-data; name=\"gcode\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n").toByteArray()
+        val tail = "\r\n--$boundary--\r\n".toByteArray()
+        // Streamed: no extra copy of a large G-code in memory.
+        val body = object : okhttp3.RequestBody() {
+            override fun contentType() = "multipart/form-data; boundary=$boundary".toMediaType()
+            override fun contentLength() = (head.size + data.size + tail.size).toLong()
+            override fun writeTo(sink: okio.BufferedSink) { sink.write(head); sink.write(data); sink.write(tail) }
+        }
         val request = Request.Builder().url(url)
             .header("User-Agent", "AnycubicSlicerNext/1.3.9.4")
             .header("X-File-Length", data.size.toString())
-            .post(body.toRequestBody("multipart/form-data; boundary=$boundary".toMediaType()))
+            .post(body)
             .build()
         val client = Http.client.newBuilder().writeTimeout(300, java.util.concurrent.TimeUnit.SECONDS).readTimeout(300, java.util.concurrent.TimeUnit.SECONDS).build()
         val (code, response) = Http.execute(request, client)
@@ -275,9 +292,15 @@ class AnycubicLanClient(override val connection: PrinterConnection) : PrinterDri
     suspend fun startCamera() = withContext(Dispatchers.IO) { command("video", "startCapture", null) }
     suspend fun stopCamera() = withContext(Dispatchers.IO) { command("video", "stopCapture", null) }
 
+    /** Stops the camera only over a connection that is still open (never reconnects a driver that was let go). */
+    fun stopCameraIfConnected() {
+        if (session?.isOpen == true) publish("video", "stopCapture")
+    }
+
     override suspend fun recentEvents(): List<PrinterEvent> = synchronized(lock) { events.toList() }
 
     override fun disconnect() {
+        disposed = true
         session?.close()
         session = null
     }

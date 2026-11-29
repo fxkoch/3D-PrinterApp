@@ -2,6 +2,7 @@ package de.makerslice.app.ui
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,7 +75,15 @@ import java.net.Inet4Address
 /** The phone's IPv4 address in the current network and its prefix length (e.g. 192.168.68.23 / 22). */
 fun localNetwork(context: Context): Pair<String, Int>? {
     val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
-    val props = cm.getLinkProperties(cm.activeNetwork) ?: return null
+    // The Wi-Fi (or Ethernet) network itself – with Tailscale on, the "active" network would be the VPN.
+    @Suppress("DEPRECATION")
+    val network = cm.allNetworks.firstOrNull { n ->
+        cm.getNetworkCapabilities(n)?.let { c ->
+            (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } == true
+    } ?: cm.activeNetwork
+    val props = cm.getLinkProperties(network) ?: return null
     val link = props.linkAddresses.firstOrNull { it.address is Inet4Address && !it.address.isLoopbackAddress } ?: return null
     return link.address.hostAddress!! to link.prefixLength
 }
@@ -84,13 +94,14 @@ fun PrinterEditScreen(manager: PrinterManager, id: String?, done: (removed: Bool
     val existing = id?.let(manager::printer)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var model by remember { mutableStateOf(existing?.printerModel ?: PrinterModel.SnapmakerU1) }
-    var kind by remember { mutableStateOf(existing?.kind ?: ConnectionKind.Moonraker) }
-    var name by remember { mutableStateOf(existing?.name ?: PrinterModel.SnapmakerU1.displayName) }
-    var host by remember { mutableStateOf(existing?.host ?: "") }
-    var apiKey by remember { mutableStateOf(existing?.apiKey ?: "") }
-    var serial by remember { mutableStateOf(existing?.serial ?: "") }
-    var remoteHost by remember { mutableStateOf(existing?.remoteHost ?: "") }
+    // Saveable: turning the phone keeps what was typed.
+    var model by rememberSaveable { mutableStateOf(existing?.printerModel ?: PrinterModel.SnapmakerU1) }
+    var kind by rememberSaveable { mutableStateOf(existing?.kind ?: ConnectionKind.Moonraker) }
+    var name by rememberSaveable { mutableStateOf(existing?.name ?: PrinterModel.SnapmakerU1.displayName) }
+    var host by rememberSaveable { mutableStateOf(existing?.host ?: "") }
+    var apiKey by rememberSaveable { mutableStateOf(existing?.apiKey ?: "") }
+    var serial by rememberSaveable { mutableStateOf(existing?.serial ?: "") }
+    var remoteHost by rememberSaveable { mutableStateOf(existing?.remoteHost ?: "") }
     var serialHint by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }

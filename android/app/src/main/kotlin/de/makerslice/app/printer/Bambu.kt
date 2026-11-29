@@ -126,6 +126,29 @@ object BambuPackage {
         }
     }
 
+    /** What the app needs from a sliced Bambu 3MF: MD5 of the first plate, model ID it was sliced for, number of filaments. */
+    data class Plate(val md5: String, val modelId: String?, val filaments: Int)
+
+    fun read3mf(package3mf: ByteArray): Plate? {
+        var md5: String? = null
+        var gcodeMd5: String? = null
+        var config = ""
+        ZipInputStream(ByteArrayInputStream(package3mf)).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                when (e.name) {
+                    "Metadata/plate_1.gcode.md5" -> md5 = String(z.readBytes()).trim().uppercase()
+                    "Metadata/plate_1.gcode" -> gcodeMd5 = if (md5 == null) md5Upper(z.readBytes()) else null
+                    "Metadata/slice_info.config" -> config = String(z.readBytes(), Charsets.UTF_8)
+                }
+            }
+        }
+        val sum = md5 ?: gcodeMd5 ?: return null
+        val modelId = Regex("""key="printer_model_id" value="([^"]*)"""").find(config)?.groupValues?.get(1)?.ifEmpty { null }
+        val filaments = Regex("""<filament id="(\d+)"""").findAll(config).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 1
+        return Plate(sum, modelId, filaments)
+    }
+
     private fun xml(s: String) = s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
 
     private const val CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
@@ -153,7 +176,8 @@ object BambuPackage {
 
     /** Stored (uncompressed) ZIP – the printer reads the G-code straight from the SD card. */
     fun zip(files: List<Pair<String, ByteArray>>): ByteArray {
-        val out = ByteArrayOutputStream()
+        // Sized once: a growing buffer would hold up to four copies of a large G-code at the same time.
+        val out = ByteArrayOutputStream(files.sumOf { it.second.size + 2 * it.first.length + 100 } + 64)
         val central = ByteArrayOutputStream()
         fun ByteArrayOutputStream.le16(v: Int) { write(v and 0xff); write((v shr 8) and 0xff) }
         fun ByteArrayOutputStream.le32(v: Long) { for (i in 0 until 4) write(((v shr (8 * i)) and 0xff).toInt()) }
@@ -231,15 +255,18 @@ class BambuFtps(private val host: String, private val port: Int = 990, private v
             val dataPort = passivePort(pasv.second) ?: throw PrinterException("Unerwartete Antwort vom Drucker.")
             // The data channel reuses the control channel's TLS session (the printer insists on it).
             val dataSocket = PrinterTls.connect(host, dataPort, timeoutMs = 10_000, sessionPeerPort = port)
-            val out = control!!.outputStream
-            out.write("STOR $name\r\n".toByteArray()); out.flush()
-            val start = reply()
-            if (start.first !in 100..199) { runCatching { dataSocket.close() }; throw RejectedException(start.first, explain(start.first, start.second, "STOR")) }
-            dataSocket.outputStream.let { it.write(data); it.flush() }
-            // A clean TLS end (close_notify) tells the server the file is complete; a bare TCP close looks like an error.
-            runCatching { dataSocket.shutdownOutput() }
-            runCatching { dataSocket.inputStream.read() }
-            runCatching { dataSocket.close() }
+            try {
+                val out = control!!.outputStream
+                out.write("STOR $name\r\n".toByteArray()); out.flush()
+                val start = reply()
+                if (start.first !in 100..199) throw RejectedException(start.first, explain(start.first, start.second, "STOR"))
+                dataSocket.outputStream.let { it.write(data); it.flush() }
+                // A clean TLS end (close_notify) tells the server the file is complete. Java half-closes; Android's TLS
+                // (Conscrypt) does not support that and sends close_notify on close().
+                if (runCatching { dataSocket.shutdownOutput() }.isSuccess) runCatching { dataSocket.inputStream.read() }
+            } finally {
+                runCatching { dataSocket.close() }
+            }
             val done = reply()
             if (done.first != 226 && done.first != 250) throw RejectedException(done.first, explain(done.first, done.second, "STOR"))
             runCatching { command("QUIT", 200..299) }
@@ -272,23 +299,32 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
     /** Standard ports; other values only for the virtual printer. */
     var mqttPort = 8883
     var ftpsPort = 990
+    var cameraPort = 6000
+
+    /** The chamber camera – only on the direct way (home network or VPN), never over the cloud. */
+    val camera: BambuCamera? get() = if (cloud == null && accessCode.isNotEmpty()) BambuCamera(connection.hostOnly, accessCode, cameraPort) else null
 
     private val connectLock = Mutex()
     @Volatile private var session: MqttSession? = null
+    @Volatile private var disposed = false
     private val waiters = ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>()
     private val lock = Any()
     private var cached = PrinterStatus()
     @Volatile private var gotReport = false
     @Volatile private var lastPushAll = 0L
+    @Volatile private var lastPing = 0L
+    /** Last message from the printer – a silent printer is reported as unreachable, not with an old status. */
+    @Volatile private var lastMessageAt = 0L
     private var sequence = 100
     private val events = ArrayDeque<PrinterEvent>()
 
     private val serial get() = (connection.serial ?: "").trim().uppercase()
     private val accessCode get() = (connection.apiKey ?: "").trim()
-    /** The A1 has no chamber light and an AMS lite without humidity sensor. */
+    /** The A1 has an AMS lite without humidity sensor and no chamber temperature. */
     private val isA1 get() = connection.model == BambuModel.A1
 
-    override val hasLight: Boolean get() = !isA1
+    /** A switch only when the printer reports a light (also over the cloud: the light is the one thing Bambu allows there). */
+    override val hasLight: Boolean get() = synchronized(lock) { cached.lightOn != null }
 
     /** Over the cloud the app shows the status only (see the class comment). */
     override val readOnly: Boolean get() = cloud != null
@@ -302,6 +338,7 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
 
     private suspend fun ensureConnected() = connectLock.withLock {
         if (session?.isOpen == true) return@withLock
+        if (disposed) throw UnreachableException("Verbindung beendet")
         if (serial.isEmpty()) throw PrinterException("Bitte die Seriennummer des Druckers eintragen (steht auf dem Typenschild).")
         if (cloud == null && accessCode.isEmpty()) throw PrinterException("Bitte den Zugangscode eintragen (Drucker: Einstellungen → WLAN / LAN-Modus).")
         val s = MqttSession(cloud?.host ?: connection.hostOnly, cloud?.port ?: mqttPort, verifyCertificate = cloud?.verifyCertificate ?: false,
@@ -321,7 +358,11 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
         } catch (e: UnreachableException) {
             throw UnreachableException(if (cloud != null) "Keine Verbindung zur Bambu Cloud" else "Keine Antwort vom Drucker – LAN-Modus an? Gleiches WLAN?")
         }
+        // disconnect() may have run while the connection was opened: then nothing may stay open.
+        if (disposed) { s.close(); throw UnreachableException("Verbindung beendet") }
         session = s
+        gotReport = false
+        lastMessageAt = System.currentTimeMillis()
         s.subscribe("device/$serial/report")
         log(PrinterEvent.Level.Info, if (cloud != null) "Verbunden über die Bambu Cloud (nur Status)" else "Verbunden mit dem Drucker (LAN-Modus)")
         pushAll()
@@ -329,6 +370,7 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
 
     private fun handleMessage(topic: String, payload: ByteArray) {
         val json = parseObject(payload) ?: return
+        lastMessageAt = System.currentTimeMillis()
         json.optJSONObject("print")?.let { print ->
             val seq = print.strOrNull("sequence_id")
             val result = print.strOrNull("result")
@@ -338,7 +380,7 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
             synchronized(lock) {
                 val before = cached.state
                 var s = cached.applyBambu(print)
-                if (isA1) s = s.copy(lightOn = null, chamber = null, filamentBox = s.filamentBox?.copy(humidity = null))
+                if (isA1) s = s.copy(chamber = null, filamentBox = s.filamentBox?.copy(humidity = null))
                 cached = s
                 if (print.has("gcode_state")) gotReport = true
                 if (before != s.state && before != PrinterStatus.JobState.Unknown) {
@@ -356,9 +398,16 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
         runCatching { session?.publish("device/$serial/request", obj.toString().toByteArray()) }
     }
 
+    /** The full state – Bambu recommends asking for it rarely (it is large); changes come by themselves. */
     private fun pushAll() {
         lastPushAll = System.currentTimeMillis()
         publish(JSONObject().put("pushing", JSONObject().put("sequence_id", nextSequence()).put("command", "pushall")))
+        ping()
+    }
+
+    /** A small request the printer always answers: shows that it is still there. */
+    private fun ping() {
+        lastPing = System.currentTimeMillis()
         publish(JSONObject().put("info", JSONObject().put("sequence_id", nextSequence()).put("command", "get_version")))
     }
 
@@ -372,46 +421,57 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
         withContext(Dispatchers.IO) { publish(JSONObject().put("print", body)) }
         val (result, reason) = withTimeoutOrNull(10_000) { waiter.await() } ?: run {
             waiters.remove(seq)
-            throw PrinterException("Der Drucker hat den Befehl nicht bestätigt. $AUTHORIZATION_HINT")
+            throw PrinterException("Der Drucker hat den Befehl nicht bestätigt. ${hint()}")
         }
         if (result != "success") {
             log(PrinterEvent.Level.Error, "$command abgelehnt: $reason")
-            throw RejectedException(0, "Befehl $command abgelehnt" + (if (reason.isEmpty()) "" else " ($reason)") + ". $AUTHORIZATION_HINT")
+            throw RejectedException(0, "Befehl $command abgelehnt" + (if (reason.isEmpty()) "" else " ($reason)") + ". ${hint()}")
         }
     }
 
+    private fun hint() = if (cloud != null) CLOUD_HINT else AUTHORIZATION_HINT
+
     override suspend fun status(): PrinterStatus = withContext(Dispatchers.IO) {
         ensureConnected()
-        if (System.currentTimeMillis() - lastPushAll > 20_000) pushAll()
-        repeat(40) { if (!gotReport) delay(100) }
+        val now = System.currentTimeMillis()
+        if (now - lastMessageAt > SILENCE_LIMIT_MS) {
+            disconnect()
+            disposed = false
+            throw UnreachableException(if (cloud != null) "Der Drucker meldet sich nicht bei der Bambu Cloud – ausgeschaltet oder ohne WLAN?"
+                else "Der Drucker meldet sich nicht mehr – ausgeschaltet oder ohne WLAN?")
+        }
+        if (now - lastPushAll > 300_000) pushAll() else if (now - lastPing > 20_000) ping()
+        repeat(60) { if (!gotReport) delay(100) }
+        if (!gotReport) throw PrinterException("Der Drucker sendet keinen Status. Stimmt die Seriennummer (Typenschild)? Ist der Drucker eingeschaltet?")
         synchronized(lock) { cached }
     }
 
     override suspend fun upload(data: ByteArray, fileName: String, startPrint: Boolean) = withContext(Dispatchers.IO) {
         if (cloud != null) throw UnsupportedException("Über die Bambu Cloud kann die App keine Dateien senden – das geht nur im Heimnetz (LAN-Modus mit Entwicklermodus) oder mit Bambu Handy / Bambu Studio.")
         val is3mf = fileName.lowercase().endsWith(".3mf")
-        val base = fileName.removeSuffix(".3mf").removeSuffix(".3MF").removeSuffix(".gcode").removeSuffix(".GCODE")
+        val base = fileName.replace(Regex("(?i)(\\.gcode)?\\.3mf$|\\.gcode$"), "")
         val safe = base.replace(Regex("[^A-Za-z0-9._-]"), "_")
         val pkg: ByteArray
         val md5: String
+        val filaments: Int
         if (is3mf) {
-            // A project exported from Bambu Studio / OrcaSlicer ("Export plate sliced file") goes as it is.
+            // A plate exported from Bambu Studio / OrcaSlicer ("Export plate sliced file") goes as it is.
+            val info = BambuPackage.read3mf(data) ?: throw PrinterException("Die 3MF-Datei enthält keinen gesliceten Druck (Metadata/plate_1.gcode fehlt). In Bambu Studio „Druckplatte gesliced exportieren“ verwenden.")
+            PrintFileCheck.checkBambuModelId(info.modelId, connection)
             pkg = data
-            md5 = BambuPackage.plateMd5(data) ?: throw PrinterException("Die 3MF-Datei enthält keinen gesliceten Druck (Metadata/plate_1.gcode fehlt). In Bambu Studio „Druckplatte gesliced exportieren“ verwenden.")
+            md5 = info.md5
+            filaments = info.filaments
         } else {
-            // A file for another Bambu model has the wrong start sequence (the printer would refuse it anyway).
-            BambuPackage.info(data).printerModel?.let { name ->
-                val fileId = BambuModel.modelIdForName(name)
-                val own = BambuModel.modelIds[connection.model]
-                if (fileId != null && own != null && fileId != own) {
-                    throw UnsupportedException("Die Datei ist für den $name gesliced, das ist ein anderes Druckermodell. Bitte für diesen Drucker neu slicen.")
-                }
-            }
+            PrintFileCheck.check(data, fileName, connection.printerModel)
+            val info = BambuPackage.info(data)
             pkg = BambuPackage.make(data, base, BambuModel.modelIds[connection.model])
             md5 = BambuPackage.md5Upper(data)
+            filaments = maxOf(1, info.types.size, info.gramsPerSlot.size)
         }
         ensureConnected()
-        val remote = "$safe.gcode.3mf"
+        // Never overwrite the file of a running job (the printer reads it from the SD card while printing).
+        val active = synchronized(lock) { cached.isActive }
+        val remote = if (active) "${safe}_${System.currentTimeMillis() / 1000}.gcode.3mf" else "$safe.gcode.3mf"
         BambuFtps(connection.hostOnly, ftpsPort, accessCode).upload(pkg, remote)
         log(PrinterEvent.Level.Info, "Datei $remote hochgeladen (${pkg.size / 1024} KB)")
         if (!startPrint) return@withContext
@@ -423,7 +483,8 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
             put("file", ""); put("url", "file:///sdcard/$remote"); put("md5", md5)
             put("timelapse", false); put("bed_type", "auto"); put("bed_leveling", true); put("flow_cali", false)
             put("vibration_cali", true); put("layer_inspect", false); put("use_ams", hasAMS)
-            put("ams_mapping", JSONArray(listOf(if (hasAMS) 0 else 254)))
+            // Filament n of the file → AMS slot n (as the slicer assigned them); without AMS the external spool (254).
+            put("ams_mapping", JSONArray(if (hasAMS) (0 until filaments.coerceAtMost(16)).toList() else listOf(254)))
         })
         log(PrinterEvent.Level.Info, "Druck von $base gestartet")
     }
@@ -441,23 +502,35 @@ class BambuLanClient(override val connection: PrinterConnection, val cloud: Bamb
     override suspend fun setBedTemperature(t: Int) = withContext(Dispatchers.IO) { gcodeLine("M140 S$t") }
     override suspend fun setToolTemperature(tool: Int, t: Int) = withContext(Dispatchers.IO) { gcodeLine("M104 S$t") }
 
+    /** The chamber light – also over the cloud. The printer reports the new state; the app checks it. */
     override suspend fun setLight(on: Boolean) = withContext(Dispatchers.IO) {
-        if (!hasLight) throw UnsupportedException("Der A1 hat kein Licht, das sich schalten lässt.")
+        if (!hasLight) throw UnsupportedException("Dieser Drucker meldet kein Licht, das sich schalten lässt.")
         ensureConnected()
         publish(JSONObject().put("system", JSONObject().put("sequence_id", nextSequence()).put("command", "ledctrl")
             .put("led_node", "chamber_light").put("led_mode", if (on) "on" else "off")
             .put("led_on_time", 500).put("led_off_time", 500).put("loop_times", 0).put("interval_time", 0)))
+        repeat(30) {
+            delay(200)
+            if (synchronized(lock) { cached.lightOn } == on) return@withContext
+            if (it == 10) pushAll()
+        }
+        throw PrinterException("Der Drucker hat das Licht nicht umgeschaltet.")
     }
 
     override suspend fun recentEvents(): List<PrinterEvent> = synchronized(lock) { events.toList() }
 
     override fun disconnect() {
+        disposed = true
         session?.close()
         session = null
     }
 
     companion object {
+        /** No message for this long while the app keeps asking: the printer is gone. */
+        const val SILENCE_LIMIT_MS = 60_000L
+
         /** Why a Bambu printer may ignore the app (firmware with "authorization control", 2025). */
         const val AUTHORIZATION_HINT = "Bambu-Drucker mit aktueller Firmware nehmen Befehle anderer Apps nur im LAN-Modus mit eingeschaltetem Entwicklermodus an (Drucker: Einstellungen → WLAN → LAN-Modus, dann „Entwicklermodus“)."
+        const val CLOUD_HINT = "Über die Bambu Cloud lässt Bambu anderen Apps nur das Licht schalten. Steuern geht im Heimnetz mit LAN-Modus und Entwicklermodus – oder mit Bambu Handy."
     }
 }

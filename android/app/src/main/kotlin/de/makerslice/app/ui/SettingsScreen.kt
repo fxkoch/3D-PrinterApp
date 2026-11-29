@@ -65,6 +65,18 @@ fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit, openBambu: () -
                 }
             }
             item {
+                Panel("Bambu aus der Ferne") {
+                    Text(
+                        "Was Bambu anderen Apps erlaubt (Firmware mit „Authorization Control“):\n" +
+                            "• Normalbetrieb mit Bambu Handy: MakerSlice zeigt den Status über das Bambu-Konto – von überall – und schaltet das Licht. Drucken und Steuern: Bambu Handy.\n" +
+                            "• Volle Steuerung: am Drucker Einstellungen → WLAN → LAN-Modus und „Entwicklermodus“ einschalten. Dann druckt und steuert MakerSlice im Heimnetz; Bambu Handy und die Cloud gehen dann nicht mehr.\n" +
+                            "• Unterwegs mit voller Steuerung: zusätzlich zu Hause ein Gerät mit Tailscale, das das Heimnetz freigibt (z. B. ein PC oder Raspberry Pi als „Subnet Router“), und Tailscale auf dem Handy. Die Drucker behalten ihre Adressen.\n" +
+                            "• Kamera: P1S und A1 zeigt MakerSlice im Heimnetz und über Tailscale – über die Cloud nicht.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            item {
                 Panel("Fernzugriff (unterwegs)") {
                     Text("Unterwegs erreicht die App deine Drucker über Tailscale: Tailscale-App aus dem Play Store installieren, mit demselben Konto anmelden wie zu Hause und einschalten. Gibt eine Brücke zu Hause (z. B. Tailscale auf dem U1) das Heimnetz frei, ändert sich in MakerSlice nichts – die Drucker behalten ihre Adressen.",
                         style = MaterialTheme.typography.bodyMedium)
@@ -74,7 +86,7 @@ fun SettingsScreen(manager: PrinterManager, openLog: () -> Unit, openBambu: () -
                 Panel("Diese Version") {
                     Text("MakerSlice für Android $version", style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(6.dp))
-                    Text("Drucker anzeigen und steuern, Kamera, fertige Druckdateien senden, Bambu-Konto mit Status über die Cloud. Bibliothek und Slicen folgen.",
+                    Text("Drucker anzeigen und steuern, Kamera (U1, Kobra S1, Bambu), fertige Druckdateien senden, Benachrichtigungen, Bambu-Konto mit Status über die Cloud. Bibliothek und Slicen folgen.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

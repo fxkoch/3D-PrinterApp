@@ -96,11 +96,13 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
     val status = statuses[id]
     val error = errors[id]
     val route = routes[id]
-    val driver = remember(printer, route) { manager.driver(printer) }
+    // Looked up each time (not remembered): after the app was in the background the old connection is gone.
+    val driver = manager.driver(printer)
     val readOnly = driver.readOnly
+    val busyMap by manager.busy.collectAsStateWithLifecycle()
+    val busy = busyMap[id]
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var heater by remember { mutableStateOf<Pair<String, Int?>?>(null) }   // label, tool index (null = bed)
-    var busy by remember { mutableStateOf<String?>(null) }
     var pickedFile by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -108,22 +110,35 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
         scope.launch {
-            val file = withContext(Dispatchers.IO) {
-                runCatching {
-                    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null
-                    } ?: "druck.gcode"
-                    name to (context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0))
-                }.getOrNull()
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    var name = "druck.gcode"
+                    var size = -1L
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getString(0)?.let { name = it }
+                            if (!c.isNull(1)) size = c.getLong(1)
+                        }
+                    }
+                    // The file is sent from memory: refuse what this phone cannot hold (several copies while packing).
+                    val limit = minOf(Runtime.getRuntime().maxMemory() / 4, 200L * 1024 * 1024)
+                    if (size > limit) return@withContext Result.failure<Pair<String, ByteArray>>(Exception(
+                        "„$name“ ist mit ${Format.size(size)} zu groß für dieses Handy (höchstens ${Format.size(limit)})."))
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@withContext Result.failure(Exception("„$name“ ließ sich nicht öffnen."))
+                    if (bytes.isEmpty()) return@withContext Result.failure(Exception("„$name“ ist leer."))
+                    Result.success(name to bytes)
+                } catch (e: OutOfMemoryError) {
+                    Result.failure(Exception("Die Datei ist zu groß für dieses Handy."))
+                } catch (e: Exception) {
+                    Result.failure(Exception("Die Datei ließ sich nicht lesen: ${e.message ?: e.javaClass.simpleName}"))
+                }
             }
-            pickedFile = file
+            result.onSuccess { pickedFile = it }.onFailure { manager.reportFailure(it.message ?: "Die Datei ließ sich nicht lesen.") }
         }
     }
 
-    fun run(name: String, action: suspend (PrinterDriver) -> Unit) {
-        busy = name
-        manager.perform(printer, name, action) { busy = null }
-    }
+    fun run(name: String, action: suspend (PrinterDriver) -> Unit) = manager.perform(printer, name, action)
 
     Scaffold(
         topBar = {
@@ -163,18 +178,27 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
                     }) }
                     if (readOnly) item {
                         Panel("Über die Bambu Cloud") {
-                            Text("Die App zeigt den Status über dein Bambu-Konto – von überall, ohne Heimnetz. Steuern (Pausieren, Abbrechen, Temperaturen) und Drucke starten lassen aktuelle Bambu-Firmwares für andere Apps nur im Heimnetz zu, mit LAN-Modus und eingeschaltetem Entwicklermodus. Unterwegs dafür Bambu Handy nutzen.",
+                            Text("Die App zeigt den Status über dein Bambu-Konto – von überall, ohne Heimnetz. Schalten lässt Bambu dabei nur das Licht. Steuern und Drucke starten geht im Heimnetz (oder per Tailscale) mit LAN-Modus und Entwicklermodus – oder mit Bambu Handy.",
                                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("cloudInfo"))
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = { openBambuHandy(context) }, modifier = Modifier.testTag("openHandy")) { Text("Bambu Handy öffnen") }
+                        }
+                    } else if (s.needsAuthorization == true) item {
+                        Panel("Bambu-Freigabe aktiv") {
+                            Text("Dieser Drucker nimmt Befehle von MakerSlice erst an, wenn am Drucker der Entwicklermodus eingeschaltet ist (Einstellungen → WLAN → LAN-Modus, dann „Entwicklermodus“). Bis dahin zeigt die App den Status und schaltet das Licht; Drucken und Steuern gehen mit Bambu Handy.",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("authorizationInfo"))
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = { openBambuHandy(context) }) { Text("Bambu Handy öffnen") }
                         }
                     }
-                    if (!readOnly) item { CameraPanel(printer, driver, s) }
+                    item { CameraPanel(printer, driver, s) }
                     item {
                         Panel("Temperaturen") {
                             s.tools.forEachIndexed { i, t ->
                                 HeaterRow(if (s.tools.size > 1) "Düse ${i + 1}" else "Düse", t, active = s.activeTool == i && s.tools.size > 1,
-                                    onSet = if (readOnly) null else ({ heater = (if (s.tools.size > 1) "Düse ${i + 1}" else "Düse") to i }))
+                                    onSet = if (readOnly || busy != null) null else ({ heater = (if (s.tools.size > 1) "Düse ${i + 1}" else "Düse") to i }))
                             }
-                            HeaterRow("Bett", s.bed, onSet = if (readOnly) null else ({ heater = "Bett" to null }))
+                            HeaterRow("Bett", s.bed, onSet = if (readOnly || busy != null) null else ({ heater = "Bett" to null }))
                             s.chamber?.let { HeaterRow("Kammer", it, onSet = null) }
                         }
                     }
@@ -183,7 +207,8 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
                         Card(Modifier.fillMaxWidth()) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Beleuchtung", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                Switch(checked = s.lightOn ?: false, onCheckedChange = { on -> run(if (on) "Licht an" else "Licht aus") { it.setLight(on) } })
+                                Switch(checked = s.lightOn ?: false, enabled = busy == null,
+                                    onCheckedChange = { on -> run(if (on) "Licht an" else "Licht aus") { it.setLight(on) } })
                             }
                         }
                     }
@@ -227,7 +252,7 @@ fun PrinterDetailScreen(manager: PrinterManager, id: String, back: () -> Unit, e
     }
 
     heater?.let { (label, tool) ->
-        TemperatureDialog(label, tool == null, onDismiss = { heater = null }) { value ->
+        TemperatureDialog(label, tool == null, printing = status?.isActive == true, onDismiss = { heater = null }) { value ->
             heater = null
             run(if (value == 0) "$label aus" else "$label auf $value °C") { d ->
                 if (tool == null) d.setBedTemperature(value) else d.setToolTemperature(tool, value)
@@ -338,7 +363,7 @@ private fun HeaterRow(label: String, h: PrinterStatus.Heater, active: Boolean = 
 }
 
 @Composable
-private fun TemperatureDialog(label: String, bed: Boolean, onDismiss: () -> Unit, onSet: (Int) -> Unit) {
+private fun TemperatureDialog(label: String, bed: Boolean, printing: Boolean, onDismiss: () -> Unit, onSet: (Int) -> Unit) {
     var text by remember { mutableStateOf("") }
     val presets = if (bed) listOf("PLA" to 60, "PETG" to 80, "ABS" to 100) else listOf("PLA" to 215, "PETG" to 240, "ABS" to 260)
     val max = if (bed) 110 else 300
@@ -348,7 +373,9 @@ private fun TemperatureDialog(label: String, bed: Boolean, onDismiss: () -> Unit
         title = { Text("$label heizen") },
         text = {
             Column {
-                Text("Der Drucker heizt sofort auf das Ziel. Nichts Brennbares in der Nähe lassen.", style = MaterialTheme.typography.bodySmall)
+                Text(if (printing) "Es läuft ein Druck: Eine falsche Temperatur kann ihn verderben. Ausschalten ist hier nicht möglich – dafür den Druck abbrechen."
+                    else "Der Drucker heizt sofort auf das Ziel. Nichts Brennbares in der Nähe lassen.",
+                    style = MaterialTheme.typography.bodySmall, color = if (printing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(text, { text = it.filter(Char::isDigit).take(3) }, label = { Text("Ziel in °C") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.testTag("temperatureField"))
@@ -359,11 +386,13 @@ private fun TemperatureDialog(label: String, bed: Boolean, onDismiss: () -> Unit
             }
         },
         confirmButton = {
-            TextButton(onClick = { value?.let(onSet) }, enabled = value != null && value in 0..max) { Text(if (value == 0) "Ausschalten" else "Heizen") }
+            TextButton(onClick = { value?.let(onSet) }, enabled = value != null && value in (if (printing) 150 else 0)..max) {
+                Text(if (value == 0) "Ausschalten" else "Heizen")
+            }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { onSet(0) }) { Text("Aus") }
+                if (!printing) TextButton(onClick = { onSet(0) }) { Text("Aus") }
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
             }
         },
@@ -458,4 +487,12 @@ private fun FilesPanel(p: PrinterConnection, driver: PrinterDriver, s: PrinterSt
             }
         }
     }
+}
+
+/** Bambu's own app (package from the Play Store); without it the Play Store page. */
+fun openBambuHandy(context: android.content.Context) {
+    val pkg = "bbl.intl.bambulab.com"
+    val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+    val intent = launch ?: android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))
+    runCatching { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }

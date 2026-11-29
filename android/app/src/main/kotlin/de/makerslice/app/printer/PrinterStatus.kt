@@ -35,6 +35,11 @@ data class PrinterStatus(
     val reportedRemainingSeconds: Double? = null,
     /** Anycubic task id of the running job. */
     val taskId: String? = null,
+    /**
+     * Bambu: the printer only takes commands from software Bambu authorized (firmware "authorization control" without
+     * developer mode) – from the report flags; null when unknown.
+     */
+    val needsAuthorization: Boolean? = null,
 ) {
     enum class JobState(val raw: String, val displayName: String) {
         Standby("standby", "Bereit"),
@@ -337,6 +342,10 @@ data class PrinterStatus(
             if (l.strOrNull("node") == "chamber_light") s = s.copy(lightOn = l.strOrNull("mode") == "on")
         }
         p.optJSONObject("ams")?.let { s = s.withBambuAMS(it) }
+        // "fun" (hex) bit 0x20000000: commands need Bambu's signature; older firmware reports it in flag3 bit 0x10.
+        val fn = p.strOrNull("fun")?.takeIf { it.isNotEmpty() }?.toLongOrNull(16)
+        if (fn != null) s = s.copy(needsAuthorization = (fn and 0x20000000L) != 0L)
+        else p.num("flag3")?.toLong()?.let { s = s.copy(needsAuthorization = (it and 0x10L) != 0L) }
         return s
     }
 

@@ -37,7 +37,7 @@ object Http {
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(UnreachableException(e.message ?: "Netzwerkfehler"))
+                    if (cont.isActive) cont.resumeWithException(UnreachableException(networkReason(e)))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -95,6 +95,7 @@ class MoonrakerClient(override val connection: PrinterConnection) : PrinterDrive
     }
 
     override suspend fun upload(data: ByteArray, fileName: String, startPrint: Boolean) {
+        PrintFileCheck.check(data, fileName, connection.printerModel)
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("root", "gcodes")
             .addFormDataPart("print", if (startPrint) "true" else "false")

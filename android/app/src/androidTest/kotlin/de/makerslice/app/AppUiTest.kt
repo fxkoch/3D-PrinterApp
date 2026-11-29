@@ -82,6 +82,9 @@ class AppUiTest {
         compose.waitForText("Temperaturen")
         compose.waitForText("Düse 4")
         shot("03-u1-details")
+        // Turning the phone recreates the screen: the printer stays connected.
+        scenario!!.recreate()
+        compose.waitForText("Düse 4")
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("Druckdateien"))
         compose.waitForText("Datei vom Handy senden")
         shot("04-u1-dateien")

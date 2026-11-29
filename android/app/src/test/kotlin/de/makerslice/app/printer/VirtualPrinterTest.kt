@@ -140,10 +140,11 @@ class VirtualPrinterTest {
                 d.upload(gcode("Bambu Lab P1S"), "p1s.gcode", startPrint = false)
                 fail("a P1S file must not go to the A1")
             } catch (e: UnsupportedException) {
-                assertTrue(e.message!!.contains("anderes Druckermodell"))
+                assertTrue(e.message, e.message!!.contains("nicht für den Bambu Lab A1"))
             }
             d.upload(gcode("Bambu Lab A1"), "a1.gcode", startPrint = false)
-            val upload = simState(28884).getJSONObject("uploads").getJSONObject("a1.gcode.3mf")
+            val uploads = simState(28884).getJSONObject("uploads")
+            val upload = uploads.getJSONObject(uploads.keys().asSequence().last { it.startsWith("a1") })
             assertEquals(true, upload.optBoolean("valid"))
             assertEquals("N2S", upload.optString("printer_model_id"))
         } finally {

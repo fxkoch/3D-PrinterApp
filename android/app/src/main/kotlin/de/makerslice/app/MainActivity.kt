@@ -25,9 +25,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) openPrinter.value = intent?.getStringExtra(EXTRA_PRINTER)
         setContent { MakerSliceTheme { MakerSliceRoot(manager, openPrinter.value) { openPrinter.value = null } } }
-        // Android 13+: notifications ("Druck fertig") need the user's permission – asked once, when there is a printer.
-        if (Build.VERSION.SDK_INT >= 33 && manager.printers.value.isNotEmpty() &&
+        // Android 13+: notifications ("Druck fertig") need the user's permission – asked once, when there is a printer
+        // (not again after turning the phone or after a "no").
+        val prefs = getSharedPreferences("makerslice", MODE_PRIVATE)
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= 33 && manager.printers.value.isNotEmpty() &&
+            !prefs.getBoolean("askedNotifications", false) &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("askedNotifications", true).apply()
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -46,6 +50,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // Turning the phone or switching dark mode recreates the screen – the connections stay.
+        if (isChangingConfigurations) return
         manager.inForeground = false
         manager.stopPolling()
         manager.disconnectAll()

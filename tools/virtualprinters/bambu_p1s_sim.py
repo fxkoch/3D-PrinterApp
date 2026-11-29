@@ -20,6 +20,10 @@ With --cloud it also plays the Bambu Cloud (for the app's account login, without
   * MQTT login u_<uid> with the token. Like current firmware ("authorization control") a cloud client may read the
     status, but control commands from it are ignored (no answer).
 
+--authorization plays current firmware without developer mode: the report flags it ("fun" bit 0x20000000) and control
+commands are ignored from the LAN too (only status and the light work). --camera-port serves the P1/A1 chamber camera
+(port 6000 on a real printer: TLS, 80-byte login, then JPEG pictures with a 16-byte header).
+
 Defaults avoid privileged ports so no root is needed:
     python3 tools/virtualprinters/bambu_p1s_sim.py --mqtt-port 18883 --ftps-port 18990 --http-port 18884 --speed 30
     python3 tools/virtualprinters/bambu_p1s_sim.py --model a1 --mqtt-port 28883 --ftps-port 28990 --http-port 28884
@@ -53,6 +57,7 @@ MODELS = {
 MODEL = MODELS["p1s"]
 SERIAL = MODEL["serial"]
 CLOUD = False
+AUTHORIZATION = False
 CLOUD_UID = 1234567
 CLOUD_TOKEN = "sim-cloud-token"
 CLOUD_ACCOUNTS = {"test@makerslice.invalid": "geheim"}
@@ -98,6 +103,7 @@ class Printer:
         }
         if MODEL["light"]:
             p["lights_report"] = [{"node": "chamber_light", "mode": "on" if self.light else "off"}]
+        p["fun"] = "3EC1AFFF9CFF" if AUTHORIZATION else "3EC18FFF9CFF"
         if full:
             p["ams"] = self.ams()
             p["command"] = "push_status"
@@ -259,8 +265,10 @@ class Broker:
                     except ValueError:
                         msg = None
                     if msg and topic == f"device/{SERIAL}/request":
-                        # Current firmware: from the cloud only status requests are answered.
-                        if cloud_client and not ("pushing" in msg or "info" in msg):
+                        # Current firmware: from the cloud (and, without developer mode, from the LAN) only status
+                        # requests and the light are accepted.
+                        allowed = "pushing" in msg or "info" in msg or (msg.get("system") or {}).get("command") == "ledctrl"
+                        if (cloud_client or AUTHORIZATION) and not allowed:
                             self.printer.received.append({"ignored_from_cloud": msg})
                         else:
                             threading.Thread(target=self.printer.handle, args=(msg,), daemon=True).start()
@@ -413,6 +421,29 @@ def make_http_handler(printer: Printer):
     return Handler
 
 
+CAMERA_JPEG = Path(__file__).with_name("camera_test.jpg")
+
+
+async def camera_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """P1/A1 chamber camera: 80-byte login (0x40, 0x3000, 0, 0, user, access code), then JPEGs with a 16-byte header."""
+    try:
+        auth = await reader.readexactly(80)
+        size, kind = struct.unpack("<II", auth[:8])
+        user = auth[16:48].rstrip(b"\0").decode(errors="replace")
+        code = auth[48:80].rstrip(b"\0").decode(errors="replace")
+        if size != 0x40 or kind != 0x3000 or user != "bblp" or code != ACCESS_CODE:
+            return
+        jpeg = CAMERA_JPEG.read_bytes()
+        while True:
+            writer.write(struct.pack("<IIII", len(jpeg), 0, 1, 0) + jpeg)
+            await writer.drain()
+            await asyncio.sleep(1)
+    except (asyncio.IncompleteReadError, ConnectionError, ssl.SSLError):
+        pass
+    finally:
+        writer.close()
+
+
 async def main_async(args) -> None:
     printer = Printer(args.speed, args.duration)
     broker = Broker(printer)
@@ -424,6 +455,7 @@ async def main_async(args) -> None:
     http = ThreadingHTTPServer((args.bind, args.http_port), make_http_handler(printer))
     threading.Thread(target=http.serve_forever, daemon=True).start()
     mqtt = await asyncio.start_server(broker.serve_client, args.bind, args.mqtt_port, ssl=ctx)
+    camera_server = await asyncio.start_server(camera_client, args.bind, args.camera_port, ssl=ctx) if args.camera_port else None
     ftps = await asyncio.start_server(FTPServer(printer, ctx, args.bind).serve, args.bind, args.ftps_port, ssl=ctx)
     print(f"Virtueller Bambu {MODEL['name']} läuft: MQTT/TLS :{args.mqtt_port}, FTPS :{args.ftps_port}, Zustand http://127.0.0.1:{args.http_port}/sim/state"
           f" (Seriennummer {SERIAL}, Zugangscode {ACCESS_CODE})", flush=True)
@@ -447,9 +479,12 @@ def main() -> None:
     ap.add_argument("--duration", type=float, default=600.0)
     ap.add_argument("--model", choices=sorted(MODELS), default="p1s")
     ap.add_argument("--cloud", action="store_true", help="also act as the Bambu Cloud (account login, cloud MQTT)")
+    ap.add_argument("--authorization", action="store_true", help="current firmware without developer mode")
+    ap.add_argument("--camera-port", type=int, default=0, help="serve the chamber camera on this port (real printer: 6000)")
     args = ap.parse_args()
-    global MODEL, SERIAL, CLOUD
+    global MODEL, SERIAL, CLOUD, AUTHORIZATION
     CLOUD = args.cloud
+    AUTHORIZATION = args.authorization
     MODEL = MODELS[args.model]
     SERIAL = MODEL["serial"]
     try:

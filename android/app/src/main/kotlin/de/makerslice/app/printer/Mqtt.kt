@@ -52,9 +52,12 @@ object PrinterTls {
                 throw UnreachableException("Zertifikat passt nicht zu $host")
             }
             return tls
+        } catch (e: UnreachableException) {
+            runCatching { plain.close() }
+            throw e
         } catch (e: Exception) {
             runCatching { plain.close() }
-            throw UnreachableException(e.message ?: e.javaClass.simpleName)
+            throw UnreachableException(networkReason(e))
         }
     }
 }
@@ -184,9 +187,11 @@ class MqttSession(
     /** Connects and logs in; throws with a readable reason when the broker says no. */
     suspend fun open(clientId: String, username: String?, password: String?, rejected: (Int) -> String) {
         val connAck = CompletableDeferred<Int>()
-        withContext(Dispatchers.IO) {
+        // Whatever goes wrong (also a cancelled poll): no socket or reader thread may stay behind.
+        try { withContext(Dispatchers.IO) {
             val s = PrinterTls.connect(host, port, timeoutMs = 10_000, verify = verifyCertificate)
-            s.soTimeout = 0
+            // Pings go out every 30 s and are answered: 90 s without anything means the connection is dead.
+            s.soTimeout = 90_000
             socket = s
             output = s.outputStream
             send(MqttCodec.connect(clientId, username, password, keepAlive = 60))
@@ -197,12 +202,18 @@ class MqttSession(
                     if (!closed && socket === s) runCatching { send(MqttCodec.pingReq) }
                 }
             }
+        } } catch (e: Throwable) {
+            close()
+            throw e
         }
         val code = try {
             withTimeout(12_000) { connAck.await() }
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             close()
             throw UnreachableException("Keine Antwort vom MQTT-Broker")
+        } catch (e: Throwable) {
+            close()
+            throw e
         }
         if (code != 0) {
             close()
@@ -257,4 +268,13 @@ class MqttSession(
         runCatching { socket?.close() }
         socket = null
     }
+}
+
+/** Readable German reason for a network error (instead of Java's English exception text). */
+fun networkReason(e: Throwable): String = when (e) {
+    is java.net.SocketTimeoutException -> "Zeitüberschreitung – ist der Drucker eingeschaltet?"
+    is java.net.UnknownHostException -> "Adresse unbekannt – stimmt die IP-Adresse?"
+    is java.net.ConnectException, is java.net.NoRouteToHostException -> "Keine Verbindung – Handy und Drucker im selben WLAN?"
+    is javax.net.ssl.SSLException -> "Verschlüsselte Verbindung fehlgeschlagen (${e.message ?: "TLS"})"
+    else -> e.message ?: e.javaClass.simpleName
 }

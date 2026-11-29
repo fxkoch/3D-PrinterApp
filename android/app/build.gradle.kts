@@ -20,8 +20,8 @@ android {
         applicationId = "de.makerslice.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 10
+        versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -41,7 +41,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // A release must carry the release key: otherwise later versions would not install as an update.
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) })
+                    throw GradleException("Release-Signatur fehlt: ~/.android/makerslice-release.properties anlegen (siehe android/README.md).")
+                else signingConfigs.getByName("debug")
         }
     }
 

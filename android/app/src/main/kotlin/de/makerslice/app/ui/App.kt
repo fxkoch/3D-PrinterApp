@@ -10,6 +10,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -40,7 +41,8 @@ fun MakerSliceRoot(manager: PrinterManager, openPrinter: String? = null, opened:
     val failure by manager.failure.collectAsStateWithLifecycle()
     LaunchedEffect(failure) {
         failure?.let {
-            snackbar.showSnackbar(it)
+            // Long explanations need time to read; the user closes them.
+            snackbar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long)
             manager.clearFailure()
         }
     }

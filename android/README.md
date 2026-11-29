@@ -18,11 +18,29 @@ aus `Packages/MakerSliceCore/Sources/PrinterKit` übertragen.
 - **Kamera:**
   - U1: Einzelbilder.
   - Kobra S1: Live-Video (FLV).
-  - Bambu: noch nicht.
+  - Bambu P1S/A1: Kammerkamera im Heimnetz und über Tailscale.
 - **Druckdateien:**
   - Eine fertige G-Code-Datei oder eine Bambu-`.gcode.3mf` vom Handy senden und drucken.
   - U1: gespeicherte Dateien starten.
   - Eine Bambu-Datei für das andere Modell wird abgelehnt.
+
+## Version 1.0
+
+- **Benachrichtigungen:** bei „Druck fertig“, „gestoppt“ und „pausiert“, auch bei geschlossener App. Die App prüft alle 15 Minuten, auch über die Bambu Cloud.
+- **Bambu-Kamera (P1S/A1):** JPEG-Bilder über Port 6000, im Heimnetz und über Tailscale. Über die Cloud gibt Bambu anderen Apps kein Kamerabild.
+- **Bambu-Freigabe:** Die App erkennt aus dem Bericht des Druckers, ob er nur von Bambu freigegebene Software annimmt (Bit 0x20000000 in `fun`). Dann erklärt sie den Entwicklermodus und öffnet bei Bedarf Bambu Handy.
+- **Licht:** lässt sich auch über die Cloud schalten, wenn der Drucker ein Licht meldet.
+- **Schutz vor falschen Dateien:** G-Code für ein anderes Druckermodell (Kopfzeile „printer_model“) und 3MF-Projekte für Klipper oder den Kobra werden abgelehnt. Ein laufender Druck wird nie überschrieben. Mehrfarbige Bambu-Dateien bekommen die passenden AMS-Slots.
+- **Robustheit:**
+  - Ein ausgeschalteter Drucker wird nach spätestens 60 s als „nicht erreichbar“ gemeldet.
+  - Eine falsche Seriennummer ergibt eine klare Fehlermeldung.
+  - Große Dateien werden geprüft, bevor sie geladen werden, statt die App abstürzen zu lassen.
+  - Drehen des Handys und der Dateiauswahl-Dialog trennen keine Verbindung mehr.
+  - Jeder Drucker hat seine eigene Abfrage.
+  - Netzwerkfehler erscheinen auf Deutsch.
+- **Sicherheit:**
+  - Zugangscodes werden nicht mehr ins Android-Backup übernommen.
+  - Eine Release-Version lässt sich nur mit dem Release-Schlüssel bauen.
 
 ## Bambu-Konto (Version 0.2)
 

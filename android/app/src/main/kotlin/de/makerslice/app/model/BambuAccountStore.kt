@@ -49,6 +49,11 @@ class BambuAccountStore(context: Context) {
         _account.value = account
     }
 
+    /** Bambu refused the token before its time (password changed, session ended): ask for a new login. */
+    fun markExpired() {
+        _account.value?.takeIf { !it.expired }?.let { save(it.copy(expiresAt = 0)) }
+    }
+
     fun logout() {
         prefs.edit().remove("account").apply()
         _account.value = null
