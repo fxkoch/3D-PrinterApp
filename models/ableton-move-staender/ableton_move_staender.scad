@@ -2,13 +2,14 @@
 //
 // Für kräftiges Spielen: Zwei Schienen umgreifen die Enden des Move – von unten, von der Seite und mit einer schmalen
 // Lippe über der Oberkante (die äußeren 4 mm, dort sind keine Bedienelemente). Zwei Querstege verbinden die Schienen fest
-// (Schwalbenschwanz), eine Mittelstütze trägt die Mitte. Der Move wird von hinten eingeschoben, bis er vorne anschlägt;
-// danach kann er weder nach oben noch zur Seite, und die Neigung drückt ihn nach vorne in die Anschläge.
-// Frei bleiben Pads, Regler, Display und die hintere Kante mit den Anschlüssen (USB links, Einschalter und Klinke rechts).
+// (Schwalbenschwanz), eine Mittelstütze trägt die Mitte. Der Move wird von hinten eingeschoben, bis er vorne anschlägt
+// und hinten zwei Schnapphaken einrasten; danach kann er in keine Richtung mehr heraus.
+// Frei bleiben Pads, Regler, Display und die hintere Kante mit den Anschlüssen (USB links, Einschalter und Klinke rechts);
+// die Haken greifen nur hinter die äußersten 4 mm.
 // Unten Mulden für Gummifüße (Ø 12 mm).
 //
 // Alles passt auf EINE Druckplatte des Snapmaker U1 (270 × 270 mm), ohne Stützen.
-// Vorher die Passprobe drucken (ca. 15 min): auf das Ende des Move schieben – sitzt sie stramm, aber ohne Gewalt?
+// Vorher die Passprobe drucken (ca. 30 min): auf das Ende des Move schieben – sitzt sie stramm, aber ohne Gewalt?
 //
 //   teil = "alles" | "passprobe" | "links" | "rechts" | "steg" | "mitte" | "ansicht"
 
@@ -36,6 +37,19 @@ mitte_b   = 30;     // Breite der Mittelstütze
 mitte_tief = 1;     // Mittelstütze so viel tiefer: Platz für ein Gummi-/Filzpad (1–2 mm)
 fuss_d    = 12.6;   // Mulden für selbstklebende Gummifüße (Ø 12 mm)
 fuss_t    = 1;
+
+// Schnapphaken hinten: eine federnde Zunge in jeder Seitenwand, ihr Haken greift hinter die äußeren 4 mm der
+// Rückseite (die Buchsen beginnen erst ca. 6–7 mm vom Rand). Beim Einschieben drückt der Move die Zungen über die
+// Schräge nach außen, ganz drin rasten sie hinter ihm ein. Raus: Haken mit dem Daumen nach außen drücken.
+haken_tiefe  = 4;   // so weit greift der Haken hinter die Rückseite
+haken_luft   = 0.6; // Luft zwischen Rückseite und Haken (Toleranz der Gerätetiefe)
+haken_spitze = 1.5; // flache Spitze des Hakens
+rampe        = 40;  // Einlaufschräge in Grad zur Schiene
+zunge_l      = 50;  // federnde Länge
+zunge_d      = 3;   // Dicke der Zunge (liegt beim Druck flach auf dem Bett)
+zunge_u      = 1.4; // Unterkante der Zunge über der Auflage
+zunge_h      = 9;   // Höhe der Zunge
+schlitz      = 1.2; // Schlitz um die Zunge (breit genug, dass die erste Schicht ihn nicht zuschmiert)
 
 steg_b    = 16;     // Querstege
 steg_h    = 12;
@@ -97,13 +111,40 @@ module fuss_mulden(b) {
         translate([b / 2 - (b > mitte_b ? 4 : 0), y, -0.01]) cylinder(d = fuss_d, h = fuss_t + 0.01, $fn = 48);
 }
 
+// Schnapphaken (Koordinaten entlang der Auflage: x = quer, y = u entlang der Schräge ab F, z = v über der Auflage)
+haken_u  = tiefe + haken_luft;                              // Fangfläche, knapp hinter der Rückseite des Geräts
+haken_x  = wand + luft_seite + haken_tiefe;                 // Spitze des Hakens
+zunge_u1 = haken_u + haken_spitze + (haken_x - zunge_d) / tan(rampe);   // freies Ende der Zunge
+zunge_u0 = zunge_u1 - zunge_l;                              // Wurzel der Zunge
+
+module auf_auflage() { translate([0, F[0], F[1]]) rotate([a, 0, 0]) children(); }
+
+module zunge_schlitz() {
+    auf_auflage() translate([-1, zunge_u0, zunge_u - schlitz]) cube([wand + 1.01, laenge, zunge_h + 2 * schlitz]);
+}
+
+module zunge() {
+    auf_auflage() {
+        translate([0, zunge_u0 - 1, zunge_u]) cube([zunge_d, zunge_u1 - zunge_u0 + 1, zunge_h]);
+        translate([0, 0, zunge_u]) linear_extrude(zunge_h)
+            polygon([[zunge_d - 0.01, haken_u], [haken_x, haken_u], [haken_x, haken_u + haken_spitze],
+                     [zunge_d - 0.01, zunge_u1]]);
+    }
+}
+
 // Schiene in Gebrauchslage: x = Breite (Wand bei x = 0 außen, Innenseite bei x = breite), y = Tiefe, z = Höhe
 module halter() {
     difference() {
-        rotate([90, 0, 90]) {
-            linear_extrude(breite) difference() { profil(); aussparung(); }
-            linear_extrude(wand) difference() { wand_profil(); aussparung(); }
-            translate([0, 0, wand - 0.01]) linear_extrude(luft_seite + oben_in + 0.01) lippe_profil();
+        union() {
+            difference() {
+                rotate([90, 0, 90]) {
+                    linear_extrude(breite) difference() { profil(); aussparung(); }
+                    linear_extrude(wand) difference() { wand_profil(); aussparung(); }
+                    translate([0, 0, wand - 0.01]) linear_extrude(luft_seite + oben_in + 0.01) lippe_profil();
+                }
+                zunge_schlitz();
+            }
+            zunge();
         }
         for (y = [steg_vorn, steg_hinten])
             translate([breite + 0.01, y, -0.01]) mirror([1, 0, 0]) linear_extrude(steg_h + luft + 0.01) zapfen_form(luft);
@@ -161,7 +202,7 @@ if (teil == "alles") {
         translate([profil_h + 9, 0, 0]) druck_rechts();
         translate([2 * profil_h + 18 + 62, 0, 0]) druck_mitte();
     }
-    for (i = [0, 1]) translate([-steg_l / 2, 76 + i * (steg_b + 6), 0]) druck_steg();
+    for (i = [0, 1]) translate([-steg_l / 2, 80 + i * (steg_b + 6), 0]) druck_steg();
 }
 if (teil == "ansicht") {
     color("SlateGray") halter();
