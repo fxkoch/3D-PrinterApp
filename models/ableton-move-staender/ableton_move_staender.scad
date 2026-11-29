@@ -2,9 +2,11 @@
 //
 // Für kräftiges Spielen gebaut: Zwei Halter tragen die Enden des Geräts, schräg zum Spieler hin, eine Mittelstütze
 // trägt die Mitte (die Schläge auf die Pads gehen direkt in den Tisch). Zwei Querstege unter dem Gerät verbinden alles
-// fest (Schwalbenschwanz). Vorne ein Anschlag rechtwinklig zur Auflage, hinten ein niedriger Anschlag, außen Führungen:
-// Der Move kann weder rutschen noch springen. Unten Mulden für Gummifüße (Ø 12 mm), damit nichts über den Tisch wandert.
-// Pads, Regler und die Buchsen hinten bleiben frei.
+// fest (Schwalbenschwanz). Vorne ein Anschlag rechtwinklig zur Auflage, außen Führungen: Der Move kann nicht rutschen.
+// Unten Mulden für Gummifüße (Ø 12 mm), damit nichts über den Tisch wandert. Pads, Regler und die Rückseite bleiben frei:
+// Dort sitzen nahe den Enden der Einschalter (ca. 11 mm vom Rand, Unterkante nur ca. 6 mm über dem Boden), Kopfhörer-
+// und Audio-Eingang (ca. 26 und 39 mm) sowie am anderen Ende die USB-Buchsen (ca. 38 und 65 mm vom Rand).
+// Deshalb hinten kein Anschlag – bei 20° drückt das Gerät ohnehin nach vorne an den vorderen Anschlag.
 //
 // Zusammenbau: beide Stege auf den Tisch legen, die Halter von oben auf die Stegenden setzen, die Mittelstütze mittig
 // über die Stege stellen. Ohne Schrauben und Kleber. Alles druckt ohne Stützen (Halter/Mittelstütze auf der Seite, Stege flach).
@@ -23,7 +25,7 @@ lippe     = 10;     // Anschlag vorne, rechtwinklig zur Auflage
 lippe_d   = 5;      // Dicke des Anschlags
 wand      = 4;      // Dicke der seitlichen Führung
 wand_h    = 8;      // Höhe der Führung über der Auflage
-hinten_a  = 5;      // Anschlag hinten (0 = ohne, falls ein Stecker hinten außen anstößt)
+hinten_a  = 0;      // Anschlag hinten (mm). 0 = ohne: sonst säße er unter Einschalter und Klinkenbuchsen
 rahmen    = 8;      // Wandstärke um die Aussparung
 mitte_b   = 30;     // Breite der Mittelstütze
 mitte_tief = 1;     // so viel tiefer als die Auflage: Platz für ein Gummi-/Filzpad (1–2 mm) oben drauf
