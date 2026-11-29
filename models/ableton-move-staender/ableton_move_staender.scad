@@ -1,14 +1,15 @@
 // Ständer für den Ableton Move (313,5 × 146,3 × 34 mm, 0,97 kg)
 //
-// Zwei Halter tragen die Enden des Geräts, schräg zum Spieler hin. Zwei Querstege unter dem Gerät verbinden sie fest
-// (Schwalbenschwanz): Die Halter können nicht auseinanderrutschen oder sich verdrehen, die seitlichen Führungen halten
-// den Move sicher. Vorne liegt er an einem Anschlag an, der rechtwinklig zur Auflage steht.
-// Pads, Regler, Unterseite und die Buchsen hinten bleiben frei.
+// Für kräftiges Spielen gebaut: Zwei Halter tragen die Enden des Geräts, schräg zum Spieler hin, eine Mittelstütze
+// trägt die Mitte (die Schläge auf die Pads gehen direkt in den Tisch). Zwei Querstege unter dem Gerät verbinden alles
+// fest (Schwalbenschwanz). Vorne ein Anschlag rechtwinklig zur Auflage, hinten ein niedriger Anschlag, außen Führungen:
+// Der Move kann weder rutschen noch springen. Unten Mulden für Gummifüße (Ø 12 mm), damit nichts über den Tisch wandert.
+// Pads, Regler und die Buchsen hinten bleiben frei.
 //
-// Zusammenbau: beide Stege auf den Tisch legen, die Halter von oben auf die Stegenden setzen. Ohne Schrauben und Kleber.
-// Gedruckt wird alles ohne Stützen: Halter auf der Seite liegend (Führung unten), Stege flach.
+// Zusammenbau: beide Stege auf den Tisch legen, die Halter von oben auf die Stegenden setzen, die Mittelstütze mittig
+// über die Stege stellen. Ohne Schrauben und Kleber. Alles druckt ohne Stützen (Halter/Mittelstütze auf der Seite, Stege flach).
 //
-//   teil = "links" | "rechts" | "steg" | "halter_beide" | "stege_beide" | "ansicht"
+//   teil = "links" | "rechts" | "steg" | "mitte" | "halter_beide" | "stege_beide" | "ansicht"
 
 teil = "ansicht";
 
@@ -22,14 +23,19 @@ lippe     = 10;     // Anschlag vorne, rechtwinklig zur Auflage
 lippe_d   = 5;      // Dicke des Anschlags
 wand      = 4;      // Dicke der seitlichen Führung
 wand_h    = 8;      // Höhe der Führung über der Auflage
-rahmen    = 6;      // Wandstärke um die Aussparung
+hinten_a  = 5;      // Anschlag hinten (0 = ohne, falls ein Stecker hinten außen anstößt)
+rahmen    = 8;      // Wandstärke um die Aussparung
+mitte_b   = 30;     // Breite der Mittelstütze
+mitte_tief = 1;     // so viel tiefer als die Auflage: Platz für ein Gummi-/Filzpad (1–2 mm) oben drauf
+fuss_d    = 12.6;   // Mulden für selbstklebende Gummifüße (Ø 12 mm)
+fuss_t    = 1;      // Tiefe der Mulden
 spiel     = 1;      // Luft für das Gerät (vorne und seitlich zusammen)
 
-steg_b    = 14;     // Breite eines Querstegs
-steg_h    = 10;     // Höhe eines Querstegs
-zapfen    = 10;     // Länge des Schwalbenschwanzes im Halter
-zapfen_v  = 9;      // Breite des Zapfens an der Innenseite des Halters
-zapfen_h  = 13;     // Breite des Zapfens am Ende (breiter = hält)
+steg_b    = 16;     // Breite eines Querstegs
+steg_h    = 12;     // Höhe eines Querstegs
+zapfen    = 12;     // Länge des Schwalbenschwanzes im Halter
+zapfen_v  = 10;     // Breite des Zapfens an der Innenseite des Halters
+zapfen_h  = 15;     // Breite des Zapfens am Ende (breiter = hält)
 luft      = 0.3;    // Spiel der Steckverbindung je Seite
 
 a = neigung;
@@ -53,8 +59,12 @@ abstand = geraet_b + spiel + 2 * wand;   // Abstand der Außenkanten der Führun
 innen   = abstand - 2 * breite;          // freie Strecke zwischen den Haltern
 steg_l  = innen + 2 * zapfen;
 
+// Anschlag hinten: eine 4 mm dicke Wand hinter der Auflage, rechtwinklig zu ihr
+H1 = B + hinten_a * n;
+H2 = H1 + 4 * t;
 module profil() {
-    polygon([[P2[0], 0], [hinten, 0], B, F, P1, P2]);
+    if (hinten_a > 0) polygon([[P2[0], 0], [H2[0], 0], H2, H1, B, F, P1, P2]);
+    else polygon([[P2[0], 0], [hinten, 0], B, F, P1, P2]);
 }
 
 module fuehrung_profil() {
@@ -79,6 +89,12 @@ module zapfen_form(extra = 0) {
              [zapfen + extra, zapfen_h / 2 + extra], [0, zapfen_v / 2 + extra]]);
 }
 
+// Mulden für Gummifüße in der Unterseite (vorne und hinten)
+module fuss_mulden(b) {
+    for (y = [P2[0] + 12, hinten - 12])
+        translate([b / 2 - (b > mitte_b ? 4 : 0), y, -0.01]) cylinder(d = fuss_d, h = fuss_t + 0.01, $fn = 48);
+}
+
 // Halter in Gebrauchslage: x = Breite (Führung bei x = 0, außen; Innenseite bei x = breite), y = Tiefe, z = Höhe
 module halter() {
     difference() {
@@ -89,6 +105,20 @@ module halter() {
         // Aufnahmen für die Stege: offen nach unten und zur Innenseite, oben geschlossen
         for (y = [steg_vorn, steg_hinten])
             translate([breite + 0.01, y, -0.01]) mirror([1, 0, 0]) linear_extrude(steg_h + luft + 0.01) zapfen_form(luft);
+        fuss_mulden(breite);
+    }
+}
+
+// Mittelstütze: dasselbe Profil ohne Anschläge, oben um mitte_tief tiefer (für ein Pad), mit Kerben über den Stegen
+module mitte() {
+    difference() {
+        rotate([90, 0, 90]) linear_extrude(mitte_b) difference() {
+            polygon([[F[0] + 6, 0], [hinten, 0], B - [0, mitte_tief], F + 6 * t - [0, mitte_tief]]);
+            aussparung();
+        }
+        for (y = [steg_vorn, steg_hinten])
+            translate([-1, y - steg_b / 2 - luft, -0.01]) cube([mitte_b + 2, steg_b + 2 * luft, steg_h + luft + 0.01]);
+        fuss_mulden(mitte_b);
     }
 }
 
@@ -105,10 +135,12 @@ module steg() {
 module druck_links()  { translate([0, 0, breite]) rotate([0, -90, 0]) translate([-breite, 0, 0]) halter(); }
 module druck_rechts() { mirror([1, 0, 0]) druck_links(); }
 module druck_steg()   { translate([0, steg_b / 2, 0]) steg(); }
+module druck_mitte()  { translate([0, 0, mitte_b]) rotate([0, -90, 0]) translate([-mitte_b, 0, 0]) mitte(); }
 
 if (teil == "links") druck_links();
 if (teil == "rechts") druck_rechts();
 if (teil == "steg") druck_steg();
+if (teil == "mitte") druck_mitte();
 if (teil == "halter_beide") { translate([-6, 0, 0]) druck_links(); translate([6, 0, 0]) druck_rechts(); }
 // Beide Stege diagonal: passt auch auf 256 × 256 mm (P1S, A1) und 250 × 250 mm (Kobra S1)
 if (teil == "stege_beide")
@@ -117,6 +149,7 @@ if (teil == "ansicht") {
     color("SlateGray") halter();
     color("SlateGray") translate([abstand, 0, 0]) mirror([1, 0, 0]) halter();
     color("DarkSlateGray") for (y = [steg_vorn, steg_hinten]) translate([breite - zapfen, y, 0]) steg();
+    color("SlateGray") translate([abstand / 2 - mitte_b / 2, 0, 0]) mitte();
     color([0.12, 0.12, 0.13, 0.85])
         translate([wand + spiel / 2, F[0], F[1]]) rotate([a, 0, 0]) cube([geraet_b, tiefe, geraet_h]);
 }
