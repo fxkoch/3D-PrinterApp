@@ -4,16 +4,20 @@ Schnittstelle zwischen dem Pi-Dienst (`makerslice-web`, Python/aiohttp, `127.0.0
 (`web/static/`). Aussehen und Texte: `DESIGN.md`. Alle Feldnamen englisch in camelCase, alle Texte für Menschen deutsch und
 so formuliert, dass die Oberfläche sie **unverändert** anzeigen kann.
 
+Abschnitte 1–12: Version 0.1 (Drucker-Zentrale, fertig). Abschnitte 13–20: **Version 0.2** – Entdecken, Bibliothek und
+Import, Slicen in der Cloud, Livestream teilen, Auffälligkeiten und Meldungen, 3D-Vorschau; dazu Modulaufteilung und
+Dateibesitz für die parallele Umsetzung (13.2). Wo 0.2 eine Regel aus 1–12 ändert, steht das dort mit Verweis.
+
 ## 1. Grundregeln
 
 | Punkt | Regel |
 |---|---|
-| Adresse | `https://netzpi.taild99820.ts.net/` über `tailscale serve --bg --https=443 http://127.0.0.1:8095` (nur Tailnet, **nie Funnel**). Der Dienst lauscht nur auf `127.0.0.1:8095`. |
-| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. |
+| Adresse | `https://netzpi.taild99820.ts.net/` über `tailscale serve --bg --https=443 http://127.0.0.1:8095` (nur Tailnet, **nie Funnel**). Der Dienst lauscht nur auf `127.0.0.1:8095`. Ab 0.2 zusätzlich der getrennte, nur lesende Zuschauer-Listener `127.0.0.1:8096`, öffentlich über Funnel `https://netzpi.taild99820.ts.net:8443/live/<token>/` – **nur solange eine Freigabe aktiv ist** (17). Der Hub (8095/443) bleibt immer nur im Tailnet. |
+| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. Ab 0.2 zusätzlich `/static/live/preview3d.js` und `/static/live/three.module.min.js` (feste Zuordnung auf `web/live/preview3d.js` bzw. `web/live/vendor/three.module.min.js`, 19.6). |
 | Format | Anfragen und Antworten `application/json; charset=utf-8`, außer Upload-Körper, Kamerabild, Text-Export und SSE. |
 | Zeit | Zeitpunkte als Unix-Sekunden (`float`), Dauern in Sekunden, Temperaturen in °C, Fortschritt `0…1`, Prozentwerte `0…100`. |
 | Unbekannt | Felder sind immer vorhanden; unbekannte Werte sind `null` (nicht weggelassen). |
-| Caching | `/api/*`: `Cache-Control: no-store`. `/static/*`: `Cache-Control: no-cache` + `ETag` (kleine Dateien, keine Versionierung nötig). |
+| Caching | `/api/*`: `Cache-Control: no-store`. `/static/*`: `Cache-Control: no-cache` + `ETag` (kleine Dateien, keine Versionierung nötig). Ausnahmen ab 0.2: `/api/img` (`private, max-age=86400`, 14.4) und `…/preview.bin` (`private, no-cache` + `ETag`, 19.5). |
 
 ### 1.1 Zugang und Schutz
 
@@ -77,6 +81,26 @@ Jeder Fehler (HTTP ≥ 400) hat diesen Körper:
 | 504 | `timeout` | „Der Drucker antwortet nicht (Zeitüberschreitung).“ |
 | 500 | `internal` | „Interner Fehler – Details im Journal (journalctl -u makerslice-web).“ |
 
+Neue Codes ab 0.2 (Texte wörtlich, Platzhalter in ‹›):
+
+| HTTP | `code` | Typische `message` |
+|---|---|---|
+| 409 | `login_required` | „MakerWorld gibt Modelle nur angemeldet heraus. Unter Einstellungen → MakerWorld-Konto mit dem Bambu-Konto anmelden.“ |
+| 409 | `not_configured` | „Cloud-Slicing ist nicht eingerichtet (Einstellungen → Profi-Slicing).“ |
+| 409 | `workflow_missing` | „Im Repository fehlt der Workflow „cloud-slice.yml“ (auf dem gewählten Branch).“ |
+| 409 | `unsupported_printer` | „Für den ‹Bambu Lab P1S› hat der Cloud-Slicer noch keine Profile. In Bambu Studio slicen und die Datei senden.“ |
+| 409 | `item_busy` | „„‹Name›“ wird gerade benutzt (Import, Slicen oder Senden). Bitte warten.“ |
+| 409 | `slice_running` | „Es wird schon ein Modell in der Cloud geslict. Bitte warten, bis es fertig ist.“ |
+| 409 | `share_unavailable` | „Teilen geht nur während eines Drucks.“ |
+| 413 | `library_full` | „In der Bibliothek ist kein Platz mehr frei (2 GB), auch nach dem Löschen alter Einträge. Bitte Einträge löschen.“ |
+| 422 | `too_many_filaments` | „Das Projekt nutzt ‹6› Filamente, der ‹Snapmaker U1› hat ‹4› Druckköpfe.“ |
+| 429 | `rate_limited` | „Zu viele Versuche – bitte ‹15› Minuten warten.“ |
+| 502 | `portal_failed` | „‹MakerWorld› antwortet nicht wie erwartet (HTTP ‹503›).“ / „‹Printables› ist nicht erreichbar: ‹Grund›“ |
+| 502 | `cloud_denied` | „GitHub verweigert den Zugriff. Token prüfen: Rechte „Contents“ und „Actions“ (Lesen & Schreiben) für das Repository.“ |
+| 502 | `cloud_failed` | `result.json.error` bzw. „Der Cloud-Lauf ist fehlgeschlagen (‹conclusion›).“ + Zeilenumbruch + Lauf-URL; „GitHub-Fehler ‹code›: ‹message›“ |
+| 502 | `bambu_rejected` | Texte aus `BambuCloud.kt` `error()`: „E-Mail oder Passwort falsch.“, „Der Code stimmt nicht oder ist abgelaufen.“, „Die Anmeldung ist abgelaufen. Bitte neu anmelden.“, „Bambu Lab hat die Anfrage abgelehnt (HTTP 403). Später noch einmal versuchen.“, „Bambu Lab meldet: ‹text›“, „Bambu Lab antwortet nicht wie erwartet (HTTP ‹code›).“ |
+| 504 | `timeout` | zusätzlich „Der Cloud-Slicer hat nicht rechtzeitig geantwortet.“ |
+
 ## 2. Sitzung und Konstanten
 
 `GET /api/session` → 200
@@ -112,6 +136,9 @@ Jeder Fehler (HTTP ≥ 400) hat diesen Körper:
 
 Die Oberfläche nimmt Grenzen, Vorgaben und Namen **nur** von hier (keine zweite Kopie im JavaScript). Der Server prüft
 dieselben Grenzen bei jedem Befehl selbst.
+
+Ab 0.2: `"version": "0.2.0"` und zusätzlich `"features": { "discover": …, "library": …, "cloud": …, "share": …,
+"alerts": …, "preview": … }` – Inhalt je Teil in 13.4. Jeder Teil liefert seinen Block selbst (`session(app)`, 13.2).
 
 `GET /healthz` (ohne Login) → 200 `{"ok": true}` – nur für lokale Überwachung, verrät nichts.
 
@@ -257,6 +284,9 @@ Mit `id` und ohne `apiKey` nimmt der Test das gespeicherte Geheimnis dieses Druc
 - `recovery` aus `PrintRecovery.swift` (nur paused/error und nicht `isIdle`):
   `{ "verdict": "resume" | "checkFirst" | "discard", "title": "Fortsetzen ist sinnvoll", "reasons": ["…"], "steps": ["…"] }`.
 - `phase` und `recovery` rechnet **der Server** (Port nach Python, mit Tests); die Oberfläche zeigt sie nur an.
+- Neu in 0.2 (immer vorhanden, sonst `null`): `"z": 2.4` (Moonraker: `gcode_move.gcode_position[2]`, für die
+  3D-Vorschau), `"klippyState": "ready" | "shutdown" | "error" | "startup"` und `"klippyMessage"` (Moonraker: Objekt
+  `webhooks` → `state`, `state_message`; `webhooks` kommt in `QUERY_OBJECTS`). Andere Treiber: `null`.
 
 ### 4.3 Abfrage
 
@@ -444,7 +474,10 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 
 ## 9. Protokoll
 
-`LogEntry`: `{ "id": 812, "time": 1764420000.1, "level": "info" | "warning" | "error", "message": "Druck fertig: Halter.gcode", "source": "Snapmaker U1", "printerId": "6C1F…" }`
+`LogEntry`: `{ "id": 812, "time": 1764420000.1, "level": "info" | "warning" | "error", "message": "Druck fertig: Halter.gcode", "source": "Snapmaker U1", "printerId": "6C1F…", "alert": null }`
+
+`alert` (neu in 0.2): bei Einträgen der Auffälligkeiten-Erkennung die Ereignisart (`"error"`, `"stall"` …, 18.1), sonst
+`null`. Alte Einträge in `log.json` ohne das Feld werden mit `null` gelesen.
 
 | Methode und Pfad | Antwort |
 |---|---|
@@ -472,6 +505,15 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 | `upload` | `UploadJob` | bei jedem Zustandswechsel, Fortschritt höchstens 4× pro Sekunde |
 | `log` | `LogEntry` | jeder neue Eintrag |
 | `logCleared` | `{}` | nach `DELETE /api/log` |
+| `library` | `{"items": [LibraryItem], "usedBytes": n, "maxBytes": n}` | 0.2: nach jeder Änderung der Bibliothek (15) |
+| `import` | `ImportJob` | 0.2: Zustandswechsel, Fortschritt höchstens 4× pro Sekunde (15.5) |
+| `sliceJob` | `SliceJob` | 0.2: Zustandswechsel, sonst höchstens alle 2 s (16.5) |
+| `share` | `Share` | 0.2: Anlegen, Ändern, Ende, Zuschauerzahl (17.2) |
+| `funnel` | `FunnelState` | 0.2: wenn sich gewünschter oder bestätigter Zustand ändert (17.4) |
+| `preview` | `PreviewState` | 0.2: wenn sich der Vorschau-Zustand eines Druckers ändert (19.5) |
+
+`hello` bekommt ab 0.2 zusätzlich `"features": {"imports": [ImportJob], "sliceJobs": [SliceJob], "shares": [Share],
+"funnel": FunnelState}` (jeder Teil liefert seinen Eintrag über `snapshot(app)`, 13.2).
 
 - Alle 15 s eine Kommentarzeile `: ping` (hält die Verbindung über Tailscale offen).
 - Höchstens 8 gleichzeitige SSE-Verbindungen; die älteste wird dann geschlossen. Jede Verbindung hat eine begrenzte
@@ -487,8 +529,9 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
   ≤ 1 MB, nur ein Kamerabild je Drucker, begrenzte Warteschlangen, keine schweren Objekte je Anfrage.
 - **Protokollierung**: nur stdout/stderr ins Journal (`journalctl -u makerslice-web`), keine eigenen Logdateien.
   Geheimnisse (API-Schlüssel, Zugangscodes, Anycubic-Zugang) erscheinen nie im Journal.
-- **Keine Benachrichtigungen** (Telegram o. Ä.) – das macht netzpi selbst.
-- **Aufräumen**: beim Start `CacheDirectory/uploads/*` löschen; beendete Aufträge nach 1 h aus dem Speicher.
+- **Kein eigener Telegram-Code.** Ab 0.2 gehen Meldungen nur als Dateien in netzpis Spool-Ordner (18.3); netzpi sendet.
+- **Aufräumen**: beim Start `CacheDirectory/uploads/*` löschen; beendete Aufträge nach 1 h aus dem Speicher. Ab 0.2
+  auch `CacheDirectory/{cloud,import,preview/tmp}/*`; Speicherbudgets in 13.5.
 - Abhängigkeiten nur Python-Standardbibliothek + `python3-aiohttp` (3.11). MQTT ist ein kleiner eigener asyncio-Client
   (Port von `Mqtt.kt`: MQTT 3.1.1, QoS 0, PUBACK für QoS 1, Ping alle 30 s), AES-128-CBC für den Kobra-Handshake reines
   Python – `python3-paho-mqtt` wird nicht gebraucht (keine zusätzlichen Threads je Verbindung).
@@ -511,3 +554,942 @@ Wo der Vertrag offen war, gilt Folgendes (Server-Stand 0.1.0):
 | Bambu | Kamera nur mit Zugangscode (`camera: null` sonst). Läuft beim Senden schon ein Druck, wird nie dessen Datei überschrieben (`‹Name›_‹Zeit›.gcode.3mf`). Ein abgebrochener Auftrag stoppt auch den FTPS-Upload im Hintergrund. FTPS mit TLS 1.2 (Sitzungsübernahme für den Datenkanal zuverlässig). |
 | Kamera | `503 camera_unavailable` trägt, wenn bekannt, den Grund des Treibers als `message` (z. B. „Drucker nicht erreichbar: …“). Das letzte Bild wird nach 15 s ohne Abruf verworfen. Moonraker-Bilder werden nur weitergegeben, wenn sie sich geändert haben (gleiche Bytes → gleiche `ETag`). |
 | SSE | `state` wird nur gesendet, wenn sich außer `updatedAt` etwas geändert hat. Verbindet sich die erste Oberfläche, fragt der Server alle Drucker sofort neu ab. |
+
+---
+
+# Version 0.2
+
+## 13. Überblick, Modulaufteilung, gemeinsame Regeln
+
+### 13.1 Teile
+
+| Teil | Kurz | Abschnitt |
+|---|---|---|
+| A Entdecken | MakerWorld und Printables direkt durchsuchen, Modelldetails, Portal-Liste, Bildproxy | 14 |
+| B Bibliothek | Modelle und G-Code auf dem Pi (2 GB), Import von MakerWorld/Printables, eigene Dateien hochladen, Bambu-Konto für MakerWorld | 15 |
+| C Cloud-Slicing | echter OrcaSlicer auf GitHub Actions wie in der App, Einstellungen mit Token-Ablauf, Senden über 7 | 16 |
+| D Livestream teilen | öffentlicher, nur lesender Zuschauer-Link je Druck über Funnel 8443, getrennter Listener 8096 | 17 |
+| E Meldungen | Auffälligkeiten während des Drucks erkennen, ins Protokoll und in netzpis Telegram-Spool | 18 |
+| F 3D-Vorschau | „So wird es fertig“ aus dem G-Code des laufenden Drucks, im Hub und im Zuschauer-Link | 19 |
+
+### 13.2 Modulaufteilung und Dateibesitz
+
+Ziel: Backend und Oberfläche (und mehrere Backend-Teile untereinander) arbeiten **parallel, ohne dieselbe Datei zu
+ändern**. Dafür gibt es je Seite einen kleinen Integrationsschritt (**B0**, **F0**), der zuerst läuft und alle gemeinsam
+genutzten Dateien einmal anfasst. Danach ändert jeder Teil nur seine eigenen Dateien. Wer eine gemeinsame Datei nach B0/F0
+doch ändern muss, meldet das dem Koordinator, statt sie selbst zu ändern.
+
+**Backend** (`web/server/makerslice_web/`), neue Pakete:
+
+| Datei | Teil | Aufgabe |
+|---|---|---|
+| `features.py` | B0 | Liste der Teile; je Teil optional `setup(app)` (Routen), `service(app)` (asynchroner Generator für `cleanup_ctx`), `session(app) -> dict` (Block in `/api/session` → `features.<name>`), `snapshot(app) -> dict` (Einträge in `hello.features`) |
+| `outbound.py` | B0 | eine `aiohttp.ClientSession` fürs Internet (13.3), `get_json()`, `post_json()`, `download_to(url, path, limit, progress)`, Host-Regeln, `User-Agent: MakerSlice-Web/0.2` |
+| `vault.py` | B0 | Geheimnisse in `state_dir/secrets/` (Ordner 0700, Dateien 0600, atomar): `read(name)`, `write(name, bytes)`, `delete(name)`; nie ins Journal |
+| `discover/` (`__init__.py`, `makerworld.py`, `printables.py`, `images.py`, `text.py`, `portals.py`) | A | 14 |
+| `bambu_account.py` | B | Port von `BambuCloud.kt` (Login E-Mail-Code/Passwort/2FA), Token-Speicher, Kopfzeilen für MakerWorld (15.6) |
+| `library/` (`__init__.py`, `store.py`, `imports.py`, `routes.py`) | B | 15 |
+| `cloud/` (`__init__.py`, `github.py`, `orcajob.py`, `mesh3mf.py`, `jobs.py`, `routes.py`) | C | 16 |
+| `share/` (`__init__.py`, `store.py`, `funnel.py`, `viewer.py`, `limits.py`, `routes.py`) | D | 17 |
+| `alerts/` (`__init__.py`, `detector.py`, `spool.py`, `shrink.py`, `routes.py`) | E | 18 |
+| `preview/` (`__init__.py`, `parser.py`, `fetch.py`, `cache.py`, `routes.py`) | F | 19 |
+
+Gemeinsame Backend-Dateien – **nur B0** ändert sie (danach eingefroren):
+
+| Datei | Änderung in B0 |
+|---|---|
+| `app.py` | Teile aus `features.py` einhängen (Routen, `cleanup_ctx`, Session-Blöcke, `hello.features`); Ausnahmen beim Caching (`/api/img`, `preview.bin`); feste Routen `/static/live/preview3d.js` → `web/live/preview3d.js` und `/static/live/three.module.min.js` → `web/live/vendor/three.module.min.js` (vor `add_static` registrieren, sonst greift `/static`); `VERSION = "0.2.0"` in `__init__.py` |
+| `config.py` | neue Felder 13.6 |
+| `constants.py` | bleibt unverändert; neue Konstanten liegen in den Teilen (und kommen über `session(app)` in `features`) |
+| `hub.py` | Beobachter-Haken 13.7 (`observers`, `last_command`, `offline_since`, `capture_picture()`, `watch_camera()`) |
+| `status.py`, `drivers/moonraker.py` | `z`, `klippyState`, `klippyMessage`; `webhooks` in `QUERY_OBJECTS` (4.2) |
+| `eventlog.py` | Feld `alert` (9), `add(…, alert=None)` |
+| `uploads.py` | `submit_local()` (13.7) – Senden einer Datei, die schon auf dem Pi liegt |
+| `drivers/base.py` | leere Standard-Methoden `download_gcode()` und `stat_gcode()` (19.1); die echten Methoden in `drivers/moonraker.py`/`drivers/bambu.py` schreibt danach **F** (nur hinzufügen, nichts Bestehendes ändern) |
+| `deploy/makerslice-web.service`, `deploy-netzpi.sh` | `ReadWritePaths=-/var/spool/netzpi-meldungen`, neue Umgebungsvariablen, Funnel-Units (17.4) einspielen und `makerslice-funnel.path` aktivieren; die Dateien `deploy/makerslice-funnel.*` selbst schreibt **D** |
+| `tests/support.py`, `tests/fake_moonraker.py` | Ports für Zuschauer-Listener (Tests: 28096), Fake-GitHub/Fake-Portale; `/server/files/gcodes/…` und `/server/files/metadata` im Fake-Moonraker (F darf dort danach eigene Routen **hinzufügen**) |
+
+Tests: jeder Teil eine eigene Datei `tests/test_discover.py`, `test_library.py`, `test_cloud.py`, `test_share.py`,
+`test_alerts.py`, `test_preview.py` (+ Fixtures in `tests/fixtures/<teil>/`). Den Bambu-Simulator
+(`tools/virtualprinters/bambu_p1s_sim.py`) darf F um FTPS `RETR`/`SIZE`/`MDTM` **erweitern** (nur hinzufügen).
+
+**Oberfläche** (`web/static/`, `web/live/`), neue Dateien:
+
+| Datei | Teil | Inhalt |
+|---|---|---|
+| `js/views/discover.js`, `js/views/model.js`, `css/discover.css` | A | Tab „Entdecken“, Portal-Menü, Modelldetail-Blatt |
+| `js/views/library.js`, `js/views/item.js`, `js/libupload.js`, `css/library.css` | B | Tab „Bibliothek“, Eintrag-Blatt, Hochladen, Senden aus der Bibliothek |
+| `js/views/account.js` | B | Einstellungen → MakerWorld-Konto |
+| `js/views/slice.js`, `js/views/cloudsetup.js`, `css/slice.css` | C | Slicen-Blatt, Einstellungen → Profi-Slicing |
+| `js/views/share.js`, `css/share.css` | D | Panel „Livestream teilen“, Blatt, Einstellungen → Freigaben |
+| `web/live/index.html`, `web/live/live.js`, `web/live/live.css` | D | öffentliche Zuschauerseite (eigene Dateien, keine aus `web/static`) |
+| `js/views/alerts.js` | E | Einstellungen → Meldungen |
+| `web/live/preview3d.js`, `web/live/vendor/three.module.min.js`, `web/live/vendor/three-LICENSE.txt`, `js/views/preview.js`, `css/preview.css` | F | 3D-Renderer (eine Quelle für Hub und Zuschauerseite), Panel im Druckerdetail |
+
+Gemeinsame Oberflächen-Dateien – **nur F0** ändert sie (danach eingefroren):
+
+| Datei | Änderung in F0 |
+|---|---|
+| `js/app.js` | Routen und Tab-Leiste mit vier Einträgen (DESIGN 2), Aufruf der neuen Views über feste Funktionsnamen (DESIGN 2.1) |
+| `js/store.js` | `onEvent(name, fn)` für neue SSE-Ereignisse, `store.features` aus `hello.features` |
+| `js/views/settings.js` | Abschnitte, die `settingsRows()` aus `cloudsetup.js`, `account.js`, `alerts.js`, `share.js`, `library.js` einsetzen |
+| `js/views/detail.js` | Einsatzstellen für `previewPanel(printer, state)` (preview.js) und `sharePanel(printer, state)` (share.js) |
+| `js/send.js` | `sendLocal({printer, item, plate})`: Bestätigung und Fortschrittskarte wie 7.1, aber ohne Browser-Upload (`POST /api/library/{id}/send`) |
+| `index.html` | neue Symbole (DESIGN 1.6), `<link>` der neuen CSS-Dateien |
+| `css/app.css` | gemeinsame neue Bausteine (Raster-Karte, NavRow, Bildkarussell, Kopierfeld) |
+| `tests/mock_api.py` | Routen 14–19 als Attrappe (eine Funktion je Teil, die Teile füllen sie danach selbst) |
+
+Stubs: B0/F0 legen jede neue Datei der Tabellen mit leerem Rumpf an (`setup(app)` ohne Routen, Views, die
+„Kommt bald“ zeigen), damit alles von Anfang an lädt.
+
+Reihenfolge: B0 und F0 zuerst (untereinander parallel – sie teilen keine Datei). Danach die Teile A–F auf beiden Seiten
+parallel; die Oberfläche arbeitet bis zum fertigen Backend gegen `tests/mock_api.py`. Arbeiten nur zwei Agenten (einer
+fürs Backend, einer für die Oberfläche), macht jeder zuerst sein B0/F0 und danach die Teile in beliebiger Reihenfolge.
+`README.md` (Umfang, Aufbau, Einstellungen, Betrieb) ergänzt das Backend am Ende; Abweichungen vom Vertrag trägt das
+Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ hier ein, die Oberfläche in DESIGN.md 7.
+
+### 13.3 Ausgehende Verbindungen (Internet)
+
+| Regel | Wert |
+|---|---|
+| Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com` |
+| Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
+| Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
+| Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
+| Zeitlimits | Verbinden 10 s, API-Aufruf 30 s, Download: 60 s ohne Daten bricht ab |
+| Größen | JSON-Antworten ≤ 4 MB (gelesen in Blöcken), Bilder ≤ 1,5 MB, Dateien ≤ `limits.maxUploadBytes` (512 MB) |
+| Speicher | Downloads immer in Blöcken ≤ 64 KB auf die Platte (`CacheDirectory/import/<id>/`), nie ganz im RAM |
+| Journal | URL ohne Query (Signaturen!), HTTP-Code, Größe – nie Token, Cookies, Kopfzeilen |
+
+### 13.4 `GET /api/session` → `features`
+
+```json
+"features": {
+  "discover": { "sources": [ {"id": "all", "name": "Alle"}, {"id": "makerWorld", "name": "MakerWorld"}, {"id": "printables", "name": "Printables"} ],
+                "orders": [ {"id": "relevance", "name": "Relevanz"}, {"id": "popular", "name": "Beliebt"}, {"id": "newest", "name": "Neu"}, {"id": "rating", "name": "Bewertung"} ],
+                "defaultOrder": "popular", "pageSize": 30, "portals": [ PortalGroup ] },
+  "library":  { "maxBytes": 2147483648, "maxFileBytes": 536870912, "extensions": [".stl", ".3mf", ".obj", ".gcode", ".gco", ".g"] },
+  "cloud":    { "printers": ["snapmakerU1", "kobraS1"], "maxModelBytes": 78643200,
+                "qualities": [ {"id": "draft", "name": "Schnell", "layerHeight": 0.28, "hint": "Schnell: kürzere Druckzeit, sichtbare Schichten."},
+                               {"id": "standard", "name": "Standard", "layerHeight": 0.2, "hint": "Standard: gute Balance aus Zeit und Aussehen."},
+                               {"id": "fine", "name": "Fein", "layerHeight": 0.12, "hint": "Fein: glatte Oberfläche, dauert deutlich länger."} ],
+                "infillPatterns": [ {"id": "lines", "name": "Linien"}, {"id": "grid", "name": "Gitter"}, {"id": "triangles", "name": "Dreiecke"}, {"id": "cubic", "name": "Kubisch"}, {"id": "gyroid", "name": "Gyroid"} ],
+                "supports": [ {"id": "off", "name": "Aus"}, {"id": "buildPlateOnly", "name": "Nur vom Druckbett"}, {"id": "everywhere", "name": "Überall"} ],
+                "plateTypes": [ {"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte"}, {"id": "High Temp Plate", "name": "Glatte PEI-Platte"}, {"id": "Cool Plate", "name": "Cool Plate (glatt, kalt)"}, {"id": "Engineering Plate", "name": "Engineering Plate"} ],
+                "materials": ["PLA", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"],
+                "wallLoops": {"min": 1, "max": 10}, "infill": {"min": 0, "max": 100, "step": 5},
+                "defaults": { "quality": "standard", "wallLoops": 2, "infillDensity": 15, "infillPattern": "grid", "support": "off", "brim": false, "plateType": "Textured PEI Plate" } },
+  "share":    { "maxViewers": 3, "endGraceSeconds": 3600, "maxLifetimeSeconds": 172800, "publicOrigin": "https://netzpi.taild99820.ts.net:8443" },
+  "alerts":   { "groups": [ {"id": "failures", "name": "Fehler und Abbruch", "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar"},
+                            {"id": "pauses", "name": "Pause und Filament", "detail": "Unerwartete Pause, Filament leer oder verheddert, multiACE-Fehler"},
+                            {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Düse oder Bett weicht ab"},
+                            {"id": "finished", "name": "Druck fertig", "detail": "Wenn ein Druck fertig ist"} ] },
+  "preview":  { "maxSegments": 300000 }
+}
+```
+
+Werte sind Vorgaben des Servers; die Oberfläche hat keine eigene Kopie (Regel aus 2).
+
+### 13.5 Speicher und Budgets (Pi 3, Ziel < 120 MB RSS)
+
+| Wo | Grenze | Regel |
+|---|---|---|
+| `StateDirectory/library/` | 2 GB (`MAKERSLICE_LIBRARY_MB=2048`) | Dateien + Titelbilder; älteste zuerst löschen (15.2) |
+| `CacheDirectory/img/` | 40 MB, 4000 Dateien | Bild-LRU auf der Platte, Index im Speicher (≤ 1 MB) |
+| `CacheDirectory/preview/` | 64 MB fertige Vorschauen + 1 G-Code zur Zeit (≤ 512 MB, danach gelöscht) | LRU nach mtime |
+| `CacheDirectory/import/`, `cloud/`, `uploads/` | vorübergehend, je Auftrag ein Ordner | beim Start und nach jedem Auftrag gelöscht |
+| RAM je Bild/Antwort | ≤ 1,5 MB / ≤ 4 MB | nur gestreamt; nie Modell- oder G-Code-Dateien ganz im Speicher |
+| Kindprozesse | Vorschau-Parser (19), STL→3MF (16.4), Bild verkleinern (18.3) | je einer gleichzeitig, eigener RSS-Wächter 64 MB (Parser, Bild) bzw. 96 MB (STL→3MF), Zeitlimit 10 min; laufen mit `Nice=5` des Dienstes (kleiner geht nicht: `SystemCallFilter=~@resources` sperrt `setpriority` – gewollt) |
+
+Gestartet werden Kindprozesse mit `sys.executable -I -B -m makerslice_web.<teil>.<modul> …` (Argumente: Pfade,
+keine Daten über die Kommandozeile).
+
+### 13.6 Neue Einstellungen (`config.py`)
+
+| Variable | Schalter | Vorgabe |
+|---|---|---|
+| `MAKERSLICE_LIBRARY_MB` | `--library-mb` | 2048 |
+| `MAKERSLICE_VIEWER_LISTEN` | `--viewer-listen` | `127.0.0.1:8096` (nur Loopback; Tests 28096) |
+| `MAKERSLICE_VIEWER_ORIGIN` | `--viewer-origin` | `https://netzpi.taild99820.ts.net:8443` |
+| `MAKERSLICE_SPOOL_DIR` | `--spool-dir` | `/var/spool/netzpi-meldungen` |
+| `MAKERSLICE_FUNNEL_STATE` | `--funnel-state` | `/run/makerslice-funnel/state` (vom Root-Helfer geschrieben, 17.4) |
+| `MAKERSLICE_CLOUD_REPO` | `--cloud-repo` | `fxkoch/3D-PrinterApp` (Vorgabe beim ersten Einrichten) |
+| – | `--test-endpoints <json>` | **nur mit `--dev-user`**: Basis-URLs für Fake-GitHub, Fake-MakerWorld, Fake-Printables, Fake-Bambu-API (Tests), z. B. `{"github": "http://127.0.0.1:28700"}`; im Betrieb ohne Wirkung |
+
+Abgeleitet: `library_dir = state_dir/library`, `live_dir = WEB_DIR/live`, `funnel_wanted = state_dir/funnel/wanted`.
+
+### 13.7 Haken für die Teile (B0)
+
+| Haken | Form | Wer nutzt ihn |
+|---|---|---|
+| `PrinterHub.observers` | Liste von `fn(rt: Runtime, event: str)`; `event` = `"status"` (nach jedem erfolgreichen Abruf, auch ohne Änderung), `"failed"` (nach einem fehlgeschlagenen), `"removed"`. Synchron im Abfrage-Takt aufgerufen; ein Beobachter darf nicht warten (Arbeit als Task) und eine Ausnahme darin wird geloggt, nicht weitergereicht | E, D, F |
+| `Runtime.last_command` | `(command, time.time())` des letzten Befehls über den Hub, sonst `None` | E (eigene Pause ist nicht „unerwartet“) |
+| `Runtime.offline_since` | Zeit des ersten fehlgeschlagenen Abrufs nach einem erfolgreichen, sonst `None` | E |
+| `Runtime.was_active` | Zustand war beim letzten erfolgreichen Abruf `printing`/`paused` | E, D |
+| `await PrinterHub.capture_picture(pid, timeout=12.0) -> bytes \| None` | weckt die Kamera (`Feed.touch()`), wartet auf ein Bild, gibt das neueste JPEG zurück | E (Bild zur Meldung) |
+| `PrinterHub.watch_camera(pid) -> Feed \| None` | `Feed.touch()` und das Feed-Objekt (nur `picture()`, `frame_time`) | D (Zuschauer) |
+| `await UploadManager.submit_local(printer_id, path, *, name, type, mode, plate=None, source_label)` | wie 7.3 ab „Inhalt prüfen“, aber die Quelle ist eine Datei auf dem Pi; der Manager legt einen **Hardlink** (sonst Kopie in 1-MB-Blöcken) in seinen Auftragsordner und löscht nie die Quelle. Gleiche Fehler wie 7.3 (`409 plate_required` mit `details.plates`, `422 wrong_printer_model` …) | B (Bibliothek → Drucker), C (Ergebnis → Drucker über die Bibliothek) |
+
+## 14. Entdecken (MakerWorld und Printables)
+
+### 14.1 Recherche (App-Code und echte Leseanfragen am 30.11.2026)
+
+**So macht es die App:** `ModelSearch.swift` (`PrintablesClient`, `MakerWorld.searchPath/parseSearch`), `MakerWorld.swift`
+(`designPath`, `downloadPath`, lenientes Parsen), `MakerWorldBrowser.swift` (alle MakerWorld-Aufrufe laufen per
+`fetch()` **im angemeldeten WKWebView**, also mit den Cookies der Seite), `DiscoverView.swift` (Quelle Alle/MakerWorld/
+Printables, Sortierung, Ergebnisse abwechselnd gemischt), `ModelDetailView.swift` (Printables: Dateien; MakerWorld:
+Druckprofile = „instances“), `Portals.swift` (Portal-Liste), `PortalSession.swift` (Cookies 60 Tage aufheben).
+
+**Ohne Browser geprüft** (normales HTTPS, `User-Agent: MakerSlice-Web/0.2`, keine Cookies):
+
+| Anfrage | Ergebnis |
+|---|---|
+| `GET https://makerworld.com/api/v1/search-service/select/design2?keyword=cable%20holder&offset=0&limit=5` | **200** JSON `{total, hits: [Design]}` – kein Cloudflare-Hindernis, keine Anmeldung nötig |
+| `GET https://makerworld.com/api/v1/search-service/select/design/nav?navKey=Trending&offset=0&limit=5` | **200** `{total, hits}` (leere Suche = „Trending“, wie die App) |
+| Sortierung `&orderBy=downloadCount` / `&orderBy=likeCount` | wirkt (andere Reihenfolge) |
+| Sortierung `&orderBy=createTime` (wie die App für „Neu“) | **ohne Wirkung** (gleiche Reihenfolge wie Relevanz; auch `publishTime`, `latest` probiert) → der Server sortiert die Seite zusätzlich selbst nach `createTime` absteigend |
+| `GET https://makerworld.com/api/v1/design-service/design/1139210` | **200** (190 KB) mit `title`, `summary` (HTML), `license`, `licenseDescriptionInfo{title,content}`, `designCreator{name}`, `coverUrl`, `designExtension.design_pictures[{url}]`, `likeCount`, `downloadCount`, `paidSetting{isPaid}`, `defaultInstanceId`, `instances[]` |
+| Profil (`instances[i]`) | `id` (= Download-ID), `title`, `isDefault`, `cover`, `pictures[]`, `prediction` (s), `weight` (g), `instanceFilaments[{type,color,usedG}]`, `needAms`, `extention.modelInfo.f3mf.size` (Bytes), `extention.modelInfo.plates[]` (Anzahl Platten), `extention.modelInfo.compatibility{devProductName: "A1"}` |
+| `GET https://makerworld.com/api/v1/design-service/instance/1141263/f3mf?type=download` | **403** `{"code":1,"error":"Please log in to download models."}` – **Download braucht ein Bambu-Konto** (auch mit falschem `Authorization: Bearer` 403) |
+| Bilder `https://makerworld.bblmw.com/…png` | 200, Original 1,46 MB; mit `?x-oss-process=image/resize,w_400` **9 KB webp** (`w_200` 4 KB, `w_800` 18 KB) |
+| Printables GraphQL `POST https://api.printables.com/graphql/` `searchPrints2(query, limit, offset, ordering: best_match\|popular\|latest\|rating)` | **200**, alle vier Sortierungen und leere Suche (popular) gehen |
+| Printables `print(id) { name summary description license{name abbreviation} user{publicUsername} images{filePath} likesCount downloadCount stls{id name fileSize} gcodes{id name fileSize} slas{…} otherFiles{…} }` | **200**; `stls` enthält auch `.3mf`/`.f3d` (nur `.stl .3mf .obj` sind druckbar), `gcodes` sind fertige G-Codes |
+| `mutation getDownloadLink(id, printId, fileType: stl\|gcode, source: model_detail) { ok output { link ttl } }` | **200** ohne Konto, `link` = `https://files.printables.com/…` (ttl 86400) |
+| Download dieses Links (kleines STL, 607 884 B) | **200** `binary/octet-stream`, `Content-Disposition: attachment; filename="…"`, Bytes = `fileSize` |
+| Printables-Bilder `https://media.printables.com/<filePath>` | Original 2,4 MB; Vorschau `…/<ordner>/thumbs/inside/640x480/<endung>/<name>.webp` 20 KB, `1280x960` 56 KB |
+
+Folgerung: **Suche und Details** beider Portale direkt vom Pi, ohne Anmeldung. **Printables-Downloads** ohne Konto.
+**MakerWorld-Downloads** nur mit Bambu-Konto → Login nach `BambuCloud.kt` (15.6). Die Rohantworten der Recherche liegen
+unter `/private/tmp/claude-501/-Users-Felix/1013002d-a58a-45c3-a817-a7f7aa554e15/scratchpad/web2/research/` (für
+Test-Fixtures kürzen; keine Personendaten außer öffentlichen Autorennamen).
+
+### 14.2 Endpunkte
+
+| Methode und Pfad | Antwort |
+|---|---|
+| `GET /api/discover/search?q=<text>&source=all\|makerWorld\|printables&order=relevance\|popular\|newest\|rating&page=<0…>` | 200 `{"results": [SearchResult], "notes": ["MakerWorld: …"], "more": true}` |
+| `GET /api/discover/models/makerWorld/{id}` (`^[0-9]{1,12}$`) | 200 `{"model": ModelDetail}` |
+| `GET /api/discover/models/printables/{id}` (`^[0-9]{1,12}$`) | 200 `{"model": ModelDetail}` |
+| `GET /api/img?src=<URL>&w=200\|400\|800` | Bild (14.4) |
+
+Suche: `q` ≤ 100 Zeichen (getrimmt), je Quelle `pageSize` 30 Treffer ab `page × 30`; beide Quellen parallel, jede mit
+eigenem Zeitlimit (15 s); fällt eine aus, kommt die andere trotzdem und `notes` nennt den Grund („MakerWorld: ‹Meldung›“,
+Text aus `portal_failed`). Ergebnisse abwechselnd gemischt (MakerWorld, Printables, …) wie `DiscoverView.interleave`.
+`more`: mindestens eine Quelle lieferte eine volle Seite. Leere Suche: MakerWorld „Trending“ (Sortierung egal),
+Printables `popular`.
+
+Abbildung der Sortierung: Printables `relevance → best_match` (leer: `popular`), `popular → popular`, `newest → latest`,
+`rating → rating`. MakerWorld `relevance → ohne orderBy`, `popular → orderBy=downloadCount`, `newest → orderBy=createTime`
+(+ eigene Sortierung, 14.1), `rating → orderBy=likeCount`.
+
+Nur kostenlose Modelle: Printables ohne `price`/`premium`; MakerWorld ohne `is_point_redeemable == true` und ohne
+`nsfw == true`; im Detail `paidSetting.isPaid == true` → `paid: true`, Profile nicht ladbar.
+
+`SearchResult`:
+
+```json
+{ "source": "makerWorld", "id": "1139210", "title": "NEW A1 & A1 Mini Cable Spring (Holder)", "author": "HugoWhite",
+  "image": "/api/img?src=https%3A%2F%2Fmakerworld.bblmw.com%2F…png&w=400", "likes": 4027, "downloads": 20446,
+  "pageUrl": "https://makerworld.com/de/models/1139210" }
+```
+
+Printables: `pageUrl` = `https://www.printables.com/model/<id>-<slug>`, Bild aus `image.filePath` (`media.printables.com`).
+
+`ModelDetail`:
+
+```json
+{ "source": "makerWorld", "id": "1139210", "title": "…", "author": "HugoWhite",
+  "license": { "name": "Standard Digital File License", "text": "You shall not share, sub-license, sell …" },
+  "description": "A1/A1 Mini Cable Spring Holder\n\nYour printer cable is dragging …",
+  "images": [ "/api/img?src=…&w=800" ], "likes": 4027, "downloads": 20446, "pageUrl": "https://makerworld.com/de/models/1139210",
+  "paid": false, "note": null,
+  "profiles": [ { "id": "1141263", "title": "A1 & A1 Mini - 3 Sizes", "isDefault": false, "image": "/api/img?src=…&w=200",
+                  "seconds": 6456, "plates": 3, "grams": 26.0, "materials": ["PLA #DDE5ED"], "printerName": "A1",
+                  "size": 1145499, "needAms": false } ],
+  "files": [] }
+```
+
+- `description`: Klartext aus dem HTML (`text.py`): Tags entfernt, `<p>`/`<br>`/`<h*>` → Zeilenumbrüche, `<li>` → „• “,
+  Entitäten aufgelöst, Leerzeilen zusammengefasst, höchstens 6000 Zeichen. Die Oberfläche zeigt nur Text (`textContent`).
+- `images`: höchstens 12 (MakerWorld `designExtension.design_pictures`, sonst `coverUrl`; Printables `images`).
+- `license.text`: MakerWorld `licenseDescriptionInfo.content` (≤ 1500 Zeichen), Printables `null`; Name Printables
+  `license.name` (z. B. „Creative Commons — Attribution — Share Alike“).
+- Printables `files`: `[{ "id": "1760367", "name": "klamma-cable-clip-medium-ribbed.stl", "size": 607884, "format": "stl" | "3mf" | "obj" | "gcode", "fileType": "stl" | "gcode", "printable": true }]`
+  aus `stls` (`fileType: "stl"`, nicht druckbare wie `.f3d` mit `printable: false` am Ende) und `gcodes`
+  (`fileType: "gcode"`, `format: "gcode"`); `profiles: []`.
+- MakerWorld `files: []`; `note` z. B. „Kostenpflichtig – nur auf MakerWorld erhältlich.“
+
+### 14.3 Upstream-Aufrufe (für `discover/`)
+
+| Zweck | Aufruf |
+|---|---|
+| MakerWorld Suche | `GET https://makerworld.com/api/v1/search-service/select/design2?keyword=<q>&offset=<o>&limit=30[&orderBy=…]`, `Accept: application/json` |
+| MakerWorld leer | `GET https://makerworld.com/api/v1/search-service/select/design/nav?navKey=Trending&offset=<o>&limit=30` |
+| MakerWorld Detail | `GET https://makerworld.com/api/v1/design-service/design/<id>` (Design oben oder unter `design`/`data`/`result`, lenient wie `MakerWorldDesign(any:)`) |
+| Printables | `POST https://api.printables.com/graphql/` mit `{"query", "variables"}` wie in `ModelSearch.swift`, Detail-Abfrage wie 14.1 |
+
+Lenient parsen wie die App (Zahlen als Zahl oder Text, fehlende Felder → `null`). Detailantworten 10 min im Speicher
+(höchstens 20, nur die verkleinerte Form `ModelDetail`).
+
+### 14.4 Bildproxy `GET /api/img`
+
+- `src`: `https`-URL eines Bild-Hosts aus 13.3, sonst `404 not_found`. `w` ∈ {200, 400, 800} (sonst 400).
+- Umbau auf kleine Bilder: MakerWorld → Query ersetzen durch `x-oss-process=image/resize,w_<w>`; Printables →
+  `…/thumbs/inside/<640x480 (w ≤ 400) | 1280x960 (w = 800)>/<endung>/<name>.webp`.
+- Antwort nur, wenn die Bytes ein JPEG, PNG, WebP oder GIF sind (Magic-Bytes) und ≤ 1,5 MB; `Content-Type` danach,
+  `Cache-Control: private, max-age=86400`, `ETag`. Fehler des Hosts → `404 not_found` (die Oberfläche zeigt dann den
+  Platzhalter).
+- Cache: `CacheDirectory/img/<sha256(url_nach_umbau)[:2]>/<sha256>`; 40 MB / 4000 Dateien, LRU nach mtime (Treffer setzen
+  die mtime höchstens einmal je Stunde neu), Index beim Start durch Einlesen des Ordners. Höchstens 4 Abrufe gleichzeitig,
+  gleiche laufende Abrufe werden zusammengelegt.
+- Die CSP des Hubs bleibt unverändert (`img-src 'self' blob: data:`): alle fremden Bilder kommen über `/api/img`.
+
+### 14.5 Portale
+
+`features.discover.portals` – genau die Liste aus `Portals.swift`, gruppiert:
+
+```json
+[ { "id": "maker", "title": "Von den Druckerherstellern",
+    "items": [ { "name": "Anycubic Maker Online", "url": "https://www.makeronline.com/en/", "icon": "a.circle", "forModel": "kobraS1",
+                 "note": "Die Modellbibliothek von Anycubic (auch in Slicer Next eingebaut). Kostenlose Modelle, passend für den Kobra S1." }, … ] },
+  { "id": "popular", "title": "Beliebt", "items": [ … ] },
+  { "id": "more", "title": "Weitere Quellen", "items": [ … ] } ]
+```
+
+`icon` ist der SF-Symbol-Name der App (die Oberfläche bildet ihn auf eigene Symbole ab, Unbekanntes → `globe`). Portale
+öffnen im Browser (neuer Tab, `rel="noopener noreferrer"`); was man dort herunterlädt, landet auf dem iPhone und kommt über
+„Datei hochladen“ in die Bibliothek (DESIGN 3.13).
+
+## 15. Bibliothek und Import
+
+### 15.1 Speicher
+
+- Ordner `StateDirectory/library/` (0700): Dateien `<id>.<endung>` (0600), Titelbilder `<id>.cover` (0600,
+  ≤ 300 KB, Variante `w=200` aus dem Bildproxy), Index `library.json` (0600, atomar, Format `{"version": 1, "items": [...]}`).
+- IDs `^l[0-9a-f]{16}$`. Beim Start: Dateien ohne Index-Eintrag und Einträge ohne Datei werden aufgeräumt (Journal).
+
+### 15.2 Platzgrenze (2 GB, älteste zuerst)
+
+Vor jedem Speichern (Import, Hochladen, Cloud-Ergebnis) wird Platz gemacht: Solange belegt + neu > `maxBytes`, wird der
+älteste Eintrag (`added`) gelöscht, der nicht `busy` ist. Reicht das nicht → `413 library_full` (Datei wird verworfen).
+Jede automatische Löschung kommt ins Protokoll: „Bibliothek voll – gelöscht: ‹Name›“ (warning, Quelle „Bibliothek“).
+Bei bekannter Größe (Import mit `size`, Hochladen mit `Content-Length`) wird vorher geprüft, sonst beim Schreiben.
+
+### 15.3 `LibraryItem`
+
+```json
+{ "id": "l0123456789abcdef", "name": "KLAMMA - Locking Cable Clip", "fileName": "klamma-cable-clip-medium-ribbed.stl",
+  "format": "stl", "kind": "model", "size": 607884, "added": 1764500000.0,
+  "source": "printables", "sourceName": "Printables", "sourceId": "359285", "pageUrl": "https://www.printables.com/model/359285-klamma-locking-cable-clip",
+  "author": "FH", "license": "CC-BY-SA", "cover": "/api/library/l0123456789abcdef/cover",
+  "printerModel": null, "estimate": null, "plates": null, "projectFilaments": null, "parentId": null, "busy": null }
+```
+
+| Feld | Werte |
+|---|---|
+| `format` | `stl`, `obj`, `3mf`, `gcode` (`.gco`/`.g` → `gcode`) |
+| `kind` | `model` (STL/OBJ), `project` (3MF ohne G-Code), `slicedProject` (3MF mit `Metadata/plate_<n>.gcode`), `gcode` |
+| `source` / `sourceName` | `upload` „Hochgeladen“, `printables` „Printables“, `makerWorld` „MakerWorld“, `cloud` „OrcaSlicer (Cloud)“ |
+| `printerModel` | G-Code / geslictes 3MF: `; printer_model` bzw. Modell der Platte (Text, z. B. „Snapmaker U1“) |
+| `estimate` | `{"seconds": 3712, "grams": 12.4, "layers": 120}` aus dem G-Code-Kopf/-Ende oder `result.json` |
+| `plates` | 3MF: `[Plate]` wie 7.4 (Vorschaubild `/api/library/<id>/plates/<n>.png`); Projekte ohne G-Code: `hasGcode: false`, Anzahl aus `Metadata/model_settings.config` |
+| `projectFilaments` | 3MF-Projekt: `[{"type": "PLA", "color": "#DDE5ED"}]` aus `Metadata/project_settings.config` (`filament_type`, `filament_colour`), sonst `null` |
+| `parentId` | Cloud-Ergebnis: ID des Modells, aus dem es geslict wurde |
+| `busy` | `null` oder „Import“, „Slicen“, „Senden“ – solange belegt, nicht löschbar (`409 item_busy`) |
+
+Name: Printables „‹Modelltitel›“ (bei mehreren Dateien „‹Modelltitel› – ‹Dateiname ohne Endung›“), MakerWorld
+„‹Designtitel› – ‹Profiltitel›“ (wie die App), Hochladen: Dateiname ohne Endung, Cloud: „‹Modellname›_‹0.20›mm“. Höchstens
+120 Zeichen; Steuerzeichen entfernt.
+
+### 15.4 Endpunkte
+
+| Methode und Pfad | Körper | Antwort |
+|---|---|---|
+| `GET /api/library` | – | 200 `{"items": [LibraryItem], "usedBytes": 123456789, "maxBytes": 2147483648}` – neueste zuerst |
+| `GET /api/library/{id}` | – | 200 `{"item": LibraryItem}` |
+| `PATCH /api/library/{id}` | `{"name": "…"}` (1–120 Zeichen) | 200 `{"item": LibraryItem}` |
+| `DELETE /api/library/{id}` | – | 204 (`409 item_busy`) |
+| `GET /api/library/{id}/file` | – | die Datei, `Content-Disposition: attachment; filename*=UTF-8''<fileName>` |
+| `GET /api/library/{id}/cover` | – | Bild (Typ nach Magic-Bytes), 404 ohne |
+| `GET /api/library/{id}/plates/{n}.png` | – | `image/png` aus dem 3MF |
+| `POST /api/library/upload?name=<Dateiname>&encoding=gzip\|identity[&size=<entpackte Bytes>]` | Bytes wie 7.3 | 201 `{"item": LibraryItem}` |
+| `POST /api/library/import` | 15.5 | 202 `{"job": ImportJob}` |
+| `GET /api/library/imports` | – | 200 `{"jobs": [ImportJob]}` (laufende + letzte 10, 1 h) |
+| `GET /api/library/imports/{id}` / `DELETE …` | – | 200 `{"job": ImportJob}` / bricht ab |
+| `POST /api/library/{id}/check` | `{"printerId", "mode", "plate"}` | wie 7.2 (Größe, Modell, Drucker frei) |
+| `POST /api/library/{id}/send` | `{"printerId", "mode": "print"\|"upload", "plate": n\|null, "confirm": true}` | 201 `{"job": UploadJob}` über `submit_local` (13.7); nur `kind` `gcode`/`slicedProject` (sonst `415 not_gcode` „„‹Name›“ ist noch nicht geslict. Bitte erst slicen.“) |
+
+Hochladen vom iPhone: Endung aus `features.library.extensions` (sonst `415 not_gcode` mit „„‹Name›“ ist kein Modell.
+Erlaubt sind STL, 3MF, OBJ und G-Code.“). Packung, Blockgrößen, gzip-Grenzen und Fehlertexte wie 7.3; STL/OBJ/G-Code
+packt der Browser mit gzip, 3MF geht `identity`. Der Server prüft: STL (binär: 84 + 50·n Bytes; ASCII: beginnt mit
+`solid`), OBJ (Text mit `v `/`f `-Zeilen in den ersten 64 KB), 3MF (ZIP mit `3D/3dmodel.model`), G-Code (wie 7.1 Nr. 3).
+Dateiname wie 7.6 bereinigt; IDs, nicht Namen, auf der Platte.
+
+### 15.5 Import (`ImportJob`)
+
+`POST /api/library/import`:
+
+```json
+{ "source": "printables", "modelId": "359285", "fileId": "1760367", "fileType": "stl" }
+{ "source": "makerWorld", "designId": "1139210", "profileId": "1141263" }
+```
+
+Der Server liest das Modell erneut (14.3) und nimmt Titel, Autor, Lizenz, Bild und Dateiname **von dort**, nicht vom
+Browser; die Datei muss zum Modell gehören, sonst `404 not_found`. Höchstens 2 Importe gleichzeitig (sonst `409
+upload_running` „Es laufen schon zwei Importe. Bitte warten.“). MakerWorld ohne Konto → `409 login_required` (vor dem
+Auftrag).
+
+```json
+{ "id": "i0123456789abcdef", "source": "printables", "title": "KLAMMA - Locking Cable Clip", "fileName": "klamma-cable-clip-medium-ribbed.stl",
+  "state": "downloading", "bytesTotal": 607884, "bytesDone": 303942, "progress": 0.5,
+  "text": "Lade von Printables … 50 % · 0,3 von 0,6 MB", "error": null, "itemId": null, "createdAt": 1764500000.0, "finishedAt": null }
+```
+
+`state`: `queued` „Wartet …“ → `linking` „Download-Link holen …“ → `downloading` „Lade von ‹Quelle› … ‹n› % · ‹a› von ‹b›“
+→ `saving` „Wird geprüft und gespeichert …“ → `done` „In der Bibliothek: ‹Name›“ (`itemId` gesetzt) | `failed` (Meldung) |
+`cancelled` „Import abgebrochen.“. Protokoll: „Importiert: ‹Name›“ (info, Quelle „Bibliothek“) bzw. „Import fehlgeschlagen:
+‹Meldung›“ (warning).
+
+Ablauf Printables: `getDownloadLink` → Link (nur Host `files.printables.com`) → Download. MakerWorld: 15.6.
+
+### 15.6 MakerWorld-Download und Bambu-Konto
+
+**Download** (wie `MakerWorldBrowser.download`, aber mit dem Token statt Browser-Cookies):
+
+1. `GET https://makerworld.com/api/v1/design-service/instance/<profileId>/f3mf?type=download` mit
+   `Authorization: Bearer <token>`, `Cookie: token=<token>` (die MakerWorld-Seite trägt denselben Bambu-Token als Cookie
+   `token`), `Accept: application/json`, ohne Weiterleitungen.
+2. Antwort JSON (`data` oder oben): `url` oder `downloadUrl` (signierter Link), `name` (Dateiname) – wie
+   `MakerWorldDownload(json:)`. 401 → Konto als abgelaufen markieren und `409 login_required`; 403 mit „log in“ ebenso;
+   sonst `502 portal_failed`.
+3. Signierten Link laden **ohne** Token (13.3). Dateiname: `name`, sonst „‹Design› – ‹Profil›.3mf“; immer Endung `.3mf`.
+
+Ungeprüft bis zur ersten echten Anmeldung (es gibt keine Testzugangsdaten): welche der beiden Kopfzeilen MakerWorld
+annimmt und auf welchem Host der signierte Link liegt. Darum beide Kopfzeilen, und das Journal nennt bei Fehlern den
+HTTP-Code und den Link-Host.
+
+**Login** – Port von `android/…/printer/BambuCloud.kt` (nur Region „Weltweit“, `https://api.bambulab.com`):
+
+| Schritt | Upstream |
+|---|---|
+| Passwort | `POST /v1/user-service/user/login` `{"account": email, "password": pw}` → `accessToken` (+ `expiresIn`, Vorgabe 7 776 000 s) oder `loginType: "verifyCode"` (Code per E-Mail nötig) oder `loginType: "tfa"` + `tfaKey` |
+| Code anfordern | `POST /v1/user-service/user/sendemail/code` `{"email", "type": "codeLogin"}` (auch für Konten ohne Passwort: Google/Apple) |
+| Code | `POST /v1/user-service/user/login` `{"account": email, "code": code}` |
+| 2FA | `POST https://bambulab.com/api/sign-in/tfa` `{"tfaKey", "tfaCode"}` → Token aus `Set-Cookie: token=…` |
+| Prüfen | `GET /v1/design-user-service/my/preference` mit `Authorization: Bearer` → `uid` |
+
+Gespeichert: `vault` `bambu-account.json` `{"email", "token", "uid", "expiresAt", "region": "global"}` (0600). Der Token
+geht **nie** an den Browser und nie ins Journal; `tfaKey` bleibt im Speicher des Servers (10 min) hinter einer
+`loginId` (`^t[0-9a-f]{16}$`). Höchstens 5 Login-Versuche je 15 min (`429 rate_limited`).
+
+| Methode und Pfad | Körper | Antwort |
+|---|---|---|
+| `GET /api/makerworld/account` | – | 200 `{"signedIn": true, "email": "f…@example.org", "expiresAt": 1772000000, "expired": false}` (`email` gekürzt: erster Buchstabe + „…@“ + Domain) |
+| `POST /api/makerworld/login` | `{"email", "password"}` | 200 `{"step": "done", "account": …}` \| `{"step": "emailCode"}` \| `{"step": "tfa", "loginId": "t…"}` |
+| `POST /api/makerworld/login/code` | `{"email"}` | 200 `{"ok": true}` (Code verschickt) |
+| `POST /api/makerworld/login/verify` | `{"email", "code"}` oder `{"loginId", "code"}` | 200 `{"step": "done", "account": …}` |
+| `DELETE /api/makerworld/account` | – | 204 (Token gelöscht) |
+
+Fehler: `400 invalid` (Feld `email`/`password`/`code`), `502 bambu_rejected` (Texte 1.2). Tests nur gegen den
+Bambu-Simulator mit `--cloud` (`test@makerslice.invalid` / `geheim`, `code@makerslice.invalid` → Code `123456`) über
+`--test-endpoints`; **keine Anmeldung mit echten Zugangsdaten**.
+
+## 16. Slicen in der Cloud (echter OrcaSlicer)
+
+### 16.1 So macht es die App (Recherche)
+
+| Stück | Datei |
+|---|---|
+| Hochladen, Starten, Warten, Ergebnis | `Packages/MakerSliceCore/Sources/PrinterKit/CloudSlicer.swift` (`CloudSliceClient.verify/slice/ensureJobsBranch/commit/dispatch/findRun/raw`) |
+| Auftrag (job.json + model.3mf) | `Packages/MakerSliceCore/Sources/SliceKit/Cloud/OrcaJob.swift`, `SliceKit/IO/ThreeMFWriter.swift` |
+| Aufruf in der App | `App/MakerSlice/Model/PrintProject.swift` `sliceInCloud(plate:)` (Fortschrittstext „‹Phase› ‹n› s“, Balken `min(0.95, 0.05 + s/300)`); Bambu-Drucker immer lokal |
+| Einstellungen | `App/MakerSlice/Model/CloudStore.swift` (Repository, Branch in UserDefaults, Token im Schlüsselbund), `Views/Settings/CloudSetupView.swift` („Profi-Slicing“) |
+| Auswahl in der App | `Views/Prepare/PrepareView.swift` (Picker „iPhone“ / „OrcaSlicer (Cloud)“, nur wenn eingerichtet und kein Bambu) |
+| Läufer | `.github/workflows/cloud-slice.yml` (`run-name: "Cloud slice <job_id>"`), `tools/cloudslice/orca_slice.py` (Profile flach machen, Filament-Preset nach Typ suchen, `--arrange 1` bei `"arrange": true`), `validate_gcode.py` |
+
+Ergebnis liegt danach auf dem Branch `slice-jobs` unter `jobs/<id>/` (`result.gcode`, `result.json`, `orca.log`;
+`model.3mf` wird dort entfernt) und als Artefakt `result-<id>`. Aufträge älter als 3 Tage löscht der Workflow selbst.
+Profile gibt es nur für `snapmakerU1` und `kobraS1`.
+
+### 16.2 Konfiguration
+
+Gespeichert: `cloud.json` (0600: `repository`, `branch`, zuletzt gelesenes Ablaufdatum, letzte Prüfung) und das Token in
+`vault` `github-token` (0600). Vorgabe beim ersten Aufruf: `repository = MAKERSLICE_CLOUD_REPO`, `branch = ""` (= Standard-
+Branch des Repositorys).
+
+`CloudConfig`:
+
+```json
+{ "repository": "fxkoch/3D-PrinterApp", "branch": "", "tokenSet": true, "configured": true,
+  "tokenExpiresAt": 1798675200, "tokenDaysLeft": 31, "tokenWarning": null,
+  "repoPrivate": false, "workflowBranch": "main",
+  "check": { "ok": true, "at": 1764500000.0, "message": "Bereit – Workflow gefunden (Branch „main“)." } }
+```
+
+| Methode und Pfad | Körper | Antwort |
+|---|---|---|
+| `GET /api/cloud` | – | 200 `CloudConfig` (nie das Token) |
+| `PUT /api/cloud` | `{"repository": "owner/name", "branch": "", "token": "…"}` – `token` fehlt → behalten, `null` → löschen, Text → setzen (≤ 255 Zeichen, `^[A-Za-z0-9_]+$`) | 200 `CloudConfig` |
+| `POST /api/cloud/check` | – | 200 `CloudConfig` mit `check` (auch bei Fehler: `ok: false`, `message` = Fehlertext 1.2) |
+
+- `repository` `^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`, `branch` leer oder `^[A-Za-z0-9._/-]{1,100}$` (kein `..`).
+- **Ablaufdatum**: Kopf `github-authentication-token-expiration` jeder GitHub-Antwort (Format „2026-12-31 00:00:00 UTC“,
+  auch mit `±hhmm`). Fehlt er bei gesetztem Token: `tokenExpiresAt: null` und `tokenWarning` „Dieser Token läuft nie ab.
+  Empfohlen ist ein Token mit Ablaufdatum (z. B. 90 Tage).“ Noch ≤ 14 Tage: „Der GitHub-Token läuft am ‹31.12.26› ab
+  (noch ‹n› Tage). Bitte rechtzeitig einen neuen eintragen.“; abgelaufen: „Der GitHub-Token ist am ‹31.12.26›
+  abgelaufen. Bitte einen neuen eintragen.“ Bei ≤ 7 Tagen einmal am Tag ein Protokolleintrag (warning, Quelle „Cloud“).
+- `repoPrivate` aus `GET /repos/{repo}` `private` (`null` bis zur ersten Prüfung).
+- Token nie im Journal, nie in Fehlermeldungen, nie in Ausnahmen (Kopfzeilen nicht loggen).
+
+### 16.3 Auftrag (`POST /api/slice`)
+
+```json
+{ "itemId": "l0123456789abcdef", "printerModel": "snapmakerU1", "printerId": "6C1F…", "plate": 1,
+  "quality": "standard", "wallLoops": 2, "infillDensity": 15, "infillPattern": "grid",
+  "support": "off", "brim": false, "plateType": "Textured PEI Plate", "arrange": null,
+  "head": 0, "filaments": [ {"type": "PLA", "color": "#FF6A13"}, null, null, null ] }
+```
+
+- `itemId`: `kind` `model` oder `project` (sonst `409 unsupported` „Das ist schon G-Code – direkt senden.“). Größe ≤
+  `maxModelBytes` (75 MB; GitHub nimmt Blobs bis 100 MB, base64 macht ein Drittel mehr) sonst `413 too_large`.
+- `printerModel` ∈ `features.cloud.printers` (sonst `409 unsupported_printer`). `printerId` optional (für „Drucken“ danach
+  und die eingelegten Filamente).
+- `filaments[k]` = Kopf bzw. ACE-Fach k (0-basiert), `null` = nicht genutzt. Gebraucht werden: STL/OBJ die Einträge
+  `0…head`; 3MF-Projekt die ersten `len(projectFilaments)` (mehr als 4 → `422 too_many_filaments`). Fehlende gebrauchte
+  Einträge → `400 invalid` (`field: "filaments"`). `type` aus `features.cloud.materials`, `color` `#RRGGBB`.
+- `head` (nur STL/OBJ): welcher Kopf/Fach druckt das Modell. `plate` (nur 3MF): Platte, Vorgabe 1. `arrange`: STL/OBJ
+  immer `true`; 3MF Vorgabe `false`.
+- Nur ein Auftrag zur Zeit (`409 slice_running`); nicht eingerichtet → `409 not_configured`.
+
+Abbildung auf `job.json` (Format von `OrcaJob.swift`, nur die gewählten Werte; alles andere kommt aus den offiziellen
+Profilen „0.20 Standard @Snapmaker U1 (0.4 nozzle)“ bzw. „0.20mm Standard @Anycubic Kobra S1 0.4 nozzle“):
+
+```json
+{ "printer": "snapmakerU1", "name": "KLAMMA", "model": "model.stl", "plate": 1, "arrange": true,
+  "process": { "layer_height": "0.2", "initial_layer_print_height": "0.25", "top_shell_layers": "5", "bottom_shell_layers": "3",
+               "wall_loops": "2", "sparse_infill_density": "15%", "sparse_infill_pattern": "grid",
+               "enable_support": "0", "support_on_build_plate_only": "0",
+               "brim_type": "no_brim", "brim_width": "0", "curr_bed_type": "Textured PEI Plate" },
+  "machine": {},
+  "filaments": [ { "preset": "", "type": "PLA", "overrides": { "filament_type": "PLA", "filament_colour": "#FF6A13" } } ] }
+```
+
+| Eingabe | Orca-Schlüssel (Regeln aus `PrintSettings.apply(_:)`, `OrcaJob.processOverrides`) |
+|---|---|
+| `quality` | `layer_height` 0.28/0.2/0.12; `initial_layer_print_height` U1: 0.25 (Fein: 0.2), Kobra S1: 0.2; `top_shell_layers` = ⌈1/h⌉, `bottom_shell_layers` = ⌈0.6/h⌉ |
+| `wallLoops` | `wall_loops` |
+| `infillDensity` | `sparse_infill_density` „15%“ |
+| `infillPattern` | `sparse_infill_pattern`: lines → `line`, sonst gleich |
+| `support` | `enable_support` 0/1; an: `support_type` „normal(auto)“; `support_on_build_plate_only` 1 nur bei `buildPlateOnly` |
+| `brim` | `brim_type` „outer_only“ + `brim_width` „5“ bzw. „no_brim“ + „0“ |
+| `plateType` | `curr_bed_type` |
+| `filaments[k]` | `{"preset": "", "type": T, "overrides": {"filament_type": T, "filament_colour": C}}` – das passende Preset des Druckers sucht `orca_slice.py` (`find_filament`) |
+
+Zahlen wie `OrcaJob.num` (höchstens 3 Nachkommastellen, ohne Nullen am Ende). `name` = Name des Eintrags.
+
+**Modelldatei** im Auftrag (die App schickt immer ein selbst geschriebenes 3MF mit platzierten Objekten; der Pi hat keinen
+Slicer zum Anordnen und macht es so):
+
+| Eingang | `model` | Inhalt |
+|---|---|---|
+| STL/OBJ, `head == 0` | `model.stl` / `model.obj` | Datei unverändert, `arrange: true` (Orca legt das Modell auf die Platte) |
+| STL/OBJ, `head > 0` | `model.3mf` | `cloud/mesh3mf.py` (Kindprozess) schreibt ein 3MF wie `ThreeMFWriter.swift`: ein Objekt, Punkte zusammengelegt (gleiche Koordinaten = ein Punkt), Mitte des Bauraums, Unterseite auf z = 0, `Metadata/model_settings.config` mit `<metadata key="extruder" value="head+1"/>`, eine Platte; `arrange: true`. Eingabe ≤ 50 MB, sonst `413 too_large` „Für einen anderen Druckkopf als Kopf 1 darf das Modell höchstens 50 MB groß sein.“ |
+| 3MF-Projekt | `model.3mf` | unverändert; `plate` und `arrange` wie gewählt |
+
+(`orca_slice.py` nimmt `model.stl`/`.obj` direkt; der Workflow löscht nach dem Lauf nur `model.3mf` – eine STL bleibt bis
+zur Drei-Tage-Bereinigung im Branch.)
+
+Auftrags-ID wie `OrcaJob.init`: `‹yyyyMMdd-HHmmss UTC›-‹slug›-‹6 hex›`, `slug` = Name klein, alles außer ASCII-Buchstaben/
+Ziffern → „-“, mehrfache „-“ zusammengefasst, ≤ 24 Zeichen, leer → „job“. Pfadmuster `^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,24}-[0-9a-f]{6}$`.
+
+### 16.4 Ablauf auf GitHub (`cloud/github.py`, wie `CloudSliceClient`)
+
+Kopfzeilen jeder Anfrage: `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+`X-GitHub-Api-Version: 2022-11-28`, `User-Agent: MakerSlice-Web/0.2`. Basis `https://api.github.com/`.
+
+| Schritt | Aufrufe |
+|---|---|
+| 1 Prüfen | `GET repos/{repo}` → `default_branch`, `private`, Ablauf-Kopf; Branch = `branch` oder `default_branch`; `GET repos/{repo}/contents/.github/workflows/cloud-slice.yml?ref={branch}` (404 → `workflow_missing`) |
+| 2 Jobs-Branch | `GET repos/{repo}/git/ref/heads/slice-jobs`; 404 → `GET …/git/ref/heads/{branch}` und `POST repos/{repo}/git/refs {"ref": "refs/heads/slice-jobs", "sha": …}` |
+| 3 Blobs | je Datei `POST repos/{repo}/git/blobs {"content": <base64>, "encoding": "base64"}` – Körper **gestreamt** (JSON-Anfang, base64 in Blöcken zu 48 KB Rohdaten, JSON-Ende; `Content-Length` vorab berechnet), nie die ganze Datei im RAM |
+| 4 Commit | `GET …/git/ref/heads/slice-jobs` → `GET repos/{repo}/git/commits/{head}` (`tree.sha`) → `POST …/git/trees {"base_tree", "tree": [{"path": "jobs/<id>/job.json", "mode": "100644", "type": "blob", "sha"}, {"path": "jobs/<id>/<model>", …}]}` → `POST …/git/commits {"message": "Cloud slice job <id>", "tree", "parents": [head]}` → `PATCH …/git/refs/heads/slice-jobs {"sha", "force": false}`; bei 422 bis zu 4 Versuche ab „GET ref“ |
+| 5 Start | `POST repos/{repo}/actions/workflows/cloud-slice.yml/dispatches {"ref": branch, "inputs": {"job_id": id}}` (204; 404 → `workflow_missing`) |
+| 6 Warten | alle 8 s `GET repos/{repo}/actions/workflows/cloud-slice.yml/runs?event=workflow_dispatch&per_page=30`; Lauf = erster, dessen `display_title` (sonst `name`) die ID enthält; `status` `queued`/`in_progress`/`completed`; `html_url` = `runUrl`; Zeitlimit 1800 s → `504 timeout` |
+| 7 Ergebnis | bei `completed`: `GET repos/{repo}/contents/jobs/{id}/result.json?ref=slice-jobs` mit `Accept: application/vnd.github.raw`; Erfolg nur bei `conclusion == "success"` **und** `ok == true`, sonst `cloud_failed` mit `error` + Lauf-URL; dann `…/result.gcode?ref=slice-jobs` (raw) gestreamt nach `CacheDirectory/cloud/<id>/` |
+| 7b Ersatzweg | `result.gcode` nicht lesbar (404 oder > 100 MB): `GET repos/{repo}/actions/runs/{run_id}/artifacts` → Artefakt `result-<id>` → `archive_download_url` (302; der Weiterleitung **ohne** Authorization folgen) → ZIP auf die Platte → `result.gcode`/`result.json` daraus gestreamt |
+| 8 Ablegen | G-Code prüfen (7.1 Nr. 3), als `LibraryItem` (`source: cloud`, `kind: gcode`, `parentId`, `estimate`) speichern (15.2) |
+
+Fehler: 401/403 → `502 cloud_denied`; 404 Repository → `502 cloud_failed` „Nicht gefunden auf GitHub: ‹Pfad›“; sonst
+„GitHub-Fehler ‹code›: ‹message›“. Abbrechen (`DELETE`) hört nur auf zu warten – der Lauf auf GitHub endet von selbst
+(die App bricht auch keine Läufe ab).
+
+`result.json` (von `orca_slice.py`): `ok`, `returncode`, `presets {machine, process, filaments[]}`, `warnings[]` (≤ 20),
+`error`, `bytes`, `seconds`, `filament_g` (Text „12.34, 0.00“ → Summe = `grams`), `filament_mm`, `layers`,
+`printer_model`, `filament_type`.
+
+### 16.5 `SliceJob` und Endpunkte
+
+```json
+{ "id": "20261130-142501-klamma-a1b2c3", "itemId": "l0123456789abcdef", "name": "KLAMMA", "printerModel": "snapmakerU1",
+  "printerId": "6C1F…", "state": "slicing", "text": "OrcaSlicer rechnet … 74 s", "elapsed": 74, "progress": 0.30,
+  "settingsText": "0,20 mm · 2 Wände · 15 % Gitter · Stützen aus · ohne Brim",
+  "runUrl": "https://github.com/fxkoch/3D-PrinterApp/actions/runs/123", "result": null, "error": null,
+  "createdAt": 1764500000.0, "finishedAt": null }
+```
+
+- `state`/`text`: `preparing` „Cloud-Auftrag vorbereiten …“ → `uploading` „Modell wird hochgeladen …“ → `queued` „Warte auf
+  GitHub-Rechner …“ → `slicing` „OrcaSlicer rechnet …“ → `downloading` „G-Code wird geladen …“ (jeweils + „ ‹n› s“) →
+  `done` „Fertig geslict.“ | `failed` (Meldung) | `cancelled` „Slicen abgebrochen.“
+- `progress` = `min(0.95, 0.05 + elapsed/300)` bis `done` (1.0), wie die App (GitHub meldet keinen Prozentwert).
+- `result`: `{"itemId": "l…", "fileName": "KLAMMA_0.20mm.gcode", "seconds": 3712, "grams": 12.4, "layers": 120, "bytes": 1234567, "warnings": []}`.
+- Protokoll: „In der Cloud geslict: ‹Name› (‹1 h 5 min›, ‹12 g›)“ (info, Quelle „Cloud“) bzw. „Cloud-Slicen fehlgeschlagen:
+  ‹Meldung›“ (warning). Nach einem Neustart des Dienstes wird ein laufender Auftrag nicht fortgesetzt (`failed` „Der Dienst
+  wurde neu gestartet. Bitte erneut slicen.“).
+
+| Methode und Pfad | Antwort |
+|---|---|
+| `POST /api/slice` | 201 `{"job": SliceJob}` |
+| `GET /api/slice/jobs` | 200 `{"jobs": [SliceJob]}` (laufender + letzte 10, 1 h) |
+| `GET /api/slice/jobs/{id}` | 200 `{"job": SliceJob}` |
+| `DELETE /api/slice/jobs/{id}` | 200 `{"job": SliceJob}` (`cancelled`) |
+
+Danach senden: `POST /api/library/{result.itemId}/send` (15.4) – Modellprüfung wie 7.5, LAN-Strecke ohne gzip.
+
+**Test auf GitHub**: höchstens **ein** echter Auftrag (20-mm-Würfel für den U1) auf `fxkoch/3D-PrinterApp` mit dem Token
+aus `gh auth token` (nur für diesen Test, nie auf dem Pi oder in Dateien gespeichert); alles andere gegen einen
+Fake-GitHub über `--test-endpoints`.
+
+## 17. Livestream teilen
+
+### 17.1 Freigabe (`Share`)
+
+- Gilt für **einen Druck**: angelegt nur, während der Drucker `printing`/`paused` meldet (sonst `409 share_unavailable`).
+  Gebunden an Drucker-ID + `fileName` (+ `taskId`, wenn gemeldet). Je Druck höchstens eine aktive Freigabe (erneutes
+  Anlegen gibt die bestehende zurück, 200).
+- Token `secrets.token_urlsafe(24)` (192 bit, 32 Zeichen `[A-Za-z0-9_-]`), interne ID `^s[0-9a-f]{16}$`.
+- Zustände: `active` → `ended` (Druck beendet: complete/cancelled/error oder `isIdle`; `endedAt` gesetzt, noch
+  erreichbar bis `expiresAt = endedAt + 3600`) → `expired`; jederzeit `revoked`. Startet auf dem Drucker ein **anderer**
+  Druck, endet die Freigabe sofort (`expired`). Spätestens 48 h nach dem Anlegen `expired`.
+- Gespeichert in `shares.json` (0600, atomar) – überlebt Neustarts. `expired`/`revoked` werden nach 24 h ganz gelöscht.
+  Token tauchen nie im Journal auf (Journal: interne ID).
+
+```json
+{ "id": "s0123456789abcdef", "printerId": "6C1F…", "printerName": "Snapmaker U1", "title": "Halter",
+  "fileName": "Halter.gcode", "state": "active", "createdAt": 1764500000.0, "endedAt": null, "expiresAt": null,
+  "revokedAt": null, "viewers": 1, "url": "https://netzpi.taild99820.ts.net:8443/live/Xq…32 Zeichen…/",
+  "text": "Öffentlich erreichbar · 1 Zuschauer" }
+```
+
+`url` nur, solange die Freigabe gilt **und** der Funnel bestätigt an ist (17.4), sonst `null`. `text`: „Öffentliche
+Adresse wird eingeschaltet …“, „Öffentlich erreichbar · ‹n› Zuschauer“ („… · niemand schaut zu“ bei 0), „Druck beendet –
+der Link gilt noch bis ‹15:42›.“, „Beendet.“, „Abgelaufen.“, „Funnel-Fehler: ‹message›“.
+
+### 17.2 Endpunkte im Hub (nur Tailnet)
+
+| Methode und Pfad | Körper | Antwort |
+|---|---|---|
+| `GET /api/shares` | – | 200 `{"shares": [Share], "funnel": FunnelState}` |
+| `POST /api/printers/{id}/share` | `{"title": "…"}` (optional, 1–80 Zeichen; Vorgabe: Dateiname des Drucks ohne Pfad und ohne `.gcode`/`.gcode.3mf`) | 201 `{"share": Share}` (200 bei bestehender) |
+| `PATCH /api/shares/{sid}` | `{"title": "…"}` | 200 `{"share": Share}` |
+| `DELETE /api/shares/{sid}` | – | 200 `{"share": Share}` (`revoked`) |
+
+Protokoll: „Livestream geteilt: ‹Titel›“ (info, Quelle ‹Drucker›), „Livestream beendet: ‹Titel›“, „Livestream
+abgelaufen: ‹Titel›“.
+
+### 17.3 Zuschauer-Listener `127.0.0.1:8096`
+
+Eigene `aiohttp.web.Application` im selben Prozess (eigener `AppRunner`/`TCPSite`, gestartet im `service()` von D) mit
+**eigenen** Middlewares und Routen. Keine Route, kein Proxy, keine statische Datei und keine Fehlerseite des Hubs. Der
+Listener bekommt nur ein schmales Leseobjekt (`LiveSource`: Freigabe zu Token, Momentaufnahme des Status, `watch_camera`,
+Pfad der Vorschau) – keinen Zugriff auf Druckerliste, Adressen, Dateilisten, Protokoll oder API.
+
+| Pfad (nur `GET`, `HEAD`) | Antwort |
+|---|---|
+| `/live/<token>/` | Seite aus `web/live/index.html` (Titel HTML-maskiert eingesetzt) |
+| `/live/<token>/live.js`, `/live/<token>/live.css`, `/live/<token>/preview3d.js`, `/live/<token>/three.module.min.js` | feste Dateien aus `web/live/` (gzip, wenn der Browser es kann) |
+| `/live/<token>/status.json` | `LiveStatus` (unten) |
+| `/live/<token>/bild.jpg` | neuestes Kamerabild (`image/jpeg`); 204, solange noch keines da ist |
+| `/live/<token>/preview.bin` | Vorschau des **geteilten** Drucks (19.3), sonst 204 |
+
+- **Alles andere** – unbekanntes, abgelaufenes oder widerrufenes Token, andere Pfade (auch `/live/<token>` ohne
+  Schrägstrich), andere Methoden, falscher `Host` (erlaubt: `netzpi.taild99820.ts.net:8443`, `netzpi.taild99820.ts.net`,
+  `127.0.0.1:<port>`, `localhost:<port>`), interne Fehler – bekommt **404 mit leerem Körper** (`Content-Length: 0`).
+  Token-Vergleich mit `hmac.compare_digest` über alle bekannten Token.
+- **Köpfe auf jeder Antwort** (auch 404/429): `Referrer-Policy: no-referrer`, `Cache-Control: no-store`,
+  `X-Robots-Tag: noindex, nofollow`, `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self';
+  img-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin`,
+  `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `Server: live` (statt aiohttp-Version).
+- **Client-IP**: letzte Adresse in `X-Forwarded-For` (die setzt Tailscale; vorne angehängte sind vom Client), sonst die
+  Gegenstelle. `Tailscale-Funnel-Request` vorhanden = Anfrage aus dem Internet (nur fürs Journal-Zählen).
+- **Grenzen**: je IP 150 Anfragen/min (Eimer, Spitze 30) über alle Pfade, auch 404; alle zusammen 900/min; Überschreitung
+  → `429` leer – gleich für gültige und ungültige Pfade, verrät also nichts über Links. Zuschauer = IPs mit `status.json`/`bild.jpg` in den letzten 20 s; höchstens **3 gleichzeitig** über alle
+  Freigaben – eine vierte IP bekommt für `status.json`/`bild.jpg`/`preview.bin` `429` leer (die Seite zeigt dann den Hinweis,
+  DESIGN 3.21). `bild.jpg` je IP höchstens einmal je 0,9 s (sonst 429); `preview.bin` je IP höchstens 6 je 10 min. Höchstens
+  1000 IPs im Speicher (älteste fliegen raus).
+- **Kamera**: jeder `bild.jpg`-Abruf ruft `watch_camera()` (weckt den U1 alle 5 s, nur solange jemand schaut; ohne Abruf
+  15 s später aus, 8).
+- Journal: je Freigabe Zahl der Zuschauer und Abrufe, nie Token oder vollständige IPs (gekürzt: `203.0.113.x`).
+
+`LiveStatus`:
+
+```json
+{ "title": "Halter", "state": "printing", "stateText": "Druckt", "progress": 0.42, "elapsed": 3712, "remaining": 5126,
+  "layer": 12, "layers": 200, "z": 2.4, "nozzle": [214.6, 215.0], "bed": [59.8, 60.0],
+  "pictureAge": 1.2, "camera": true, "preview": { "ready": true, "key": "9f…", "color": "#FF6A13", "colors": ["#FF6A13", null, null, null] },
+  "ended": false, "until": null, "viewers": 2 }
+```
+
+Keine Druckernamen, Adressen, Modelle, Dateinamen (außer dem gewählten Titel), keine anderen Aufträge. `nozzle` = aktive
+Düse. Nach dem Ende: Werte vom Zeitpunkt des Endes, `ended: true`, `until` = `expiresAt`. `preview.colors[k]` = Farbe von
+Kopf/Fach k (für mehrfarbige Läufe, 19.4).
+
+### 17.4 Funnel nur bei aktiver Freigabe (Root-Helfer)
+
+Der Dienst bleibt ohne Rechte (`DynamicUser`). Ablauf:
+
+1. Der Dienst schreibt den **gewünschten** Zustand atomar (temp + rename) nach `StateDirectory/funnel/wanted`
+   (= `/var/lib/private/makerslice-web/funnel/wanted`): genau `on\n`, sobald mindestens eine Freigabe `active`/`ended`
+   gilt, sonst `off\n` – bei jeder Änderung **und beim Start** (auch wenn nichts aktiv ist: `off`).
+2. `deploy/makerslice-funnel.path` (`PathChanged=/var/lib/private/makerslice-web/funnel/wanted`,
+   `Unit=makerslice-funnel.service`, `WantedBy=multi-user.target`) startet
+3. `deploy/makerslice-funnel.service` (`Type=oneshot`, root, `ExecStart=/opt/makerslice-web/deploy/makerslice-funnel.sh`,
+   `RuntimeDirectory=makerslice-funnel`, `RuntimeDirectoryPreserve=yes`, `RuntimeDirectoryMode=0755`, gehärtet:
+   `ProtectSystem=strict`, `ReadWritePaths=/run/makerslice-funnel /run/tailscale`, `ProtectHome=yes`, `PrivateTmp=yes`,
+   `NoNewPrivileges=yes`, `RestrictAddressFamilies=AF_UNIX`). Das Skript:
+   - liest höchstens 8 Bytes; nur `on`/`off` gelten, alles andere → nichts tun, Fehler in den Zustand;
+   - `on` → `tailscale funnel --bg --https=8443 http://127.0.0.1:8096`; `off` → `tailscale funnel --https=8443 off`
+     (**nur** Port 8443, nie 443/serve, nie `serve reset`);
+   - prüft mit `tailscale funnel status --json`, ob `netzpi.taild99820.ts.net:8443` freigegeben ist (bzw. nicht mehr);
+   - schreibt `/run/makerslice-funnel/state` (0644): `{"wanted": "on", "applied": "on", "ok": true, "at": 1764500000, "message": null}`;
+   - liest `wanted` danach noch einmal und wiederholt (höchstens 3 Runden), falls es sich inzwischen geändert hat.
+4. Der Dienst liest `/run/makerslice-funnel/state` alle 2 s, solange gewünscht ≠ bestätigt (bis 60 s, danach
+   `ok: false`, „Der Funnel-Helfer antwortet nicht.“), sonst alle 60 s.
+
+`FunnelState` (Hub-API, SSE `funnel`): `{"wanted": "on", "applied": "on" | "off" | null, "ok": true, "message": null,
+"at": 1764500000, "helper": true}` – `helper: false`, wenn die Zustandsdatei fehlt („Der Funnel-Helfer ist nicht
+eingerichtet (makerslice-funnel.path).“). Erst bei `applied == "on"` und `ok` zeigt der Hub den öffentlichen Link
+(`Share.url`). Nach dem Ausschalten liefert 8443 nichts mehr; der Listener 8096 läuft weiter nur auf Loopback.
+
+## 18. Auffälligkeiten und Meldungen über netzpi
+
+### 18.1 Ereignisse
+
+Erkannt je Drucker in `alerts/detector.py` (reine Logik, testbar ohne Netz), gefüttert über `PrinterHub.observers`.
+Grundlage ist ein **beobachteter Übergang** nach dem Start des Dienstes (der erste Status nach dem Start ist nur
+Ausgangslage; kein Alarm für Vergangenes, wie `PrintAlert.swift`). „Druck läuft“ = `printing`/`paused` und nicht `isIdle`.
+
+| `art` | Gruppe | `stufe` | Regel |
+|---|---|---|---|
+| `error` | failures | alarm | Übergang aus laufendem Druck nach `error` (Filamentmeldung → `filament`, s. u.) |
+| `cancelled` | failures | alarm | Übergang aus laufendem Druck nach `cancelled` (auch über den Hub abgebrochen) |
+| `emergencyStop` | failures | alarm | `klippyState == "shutdown"` und Meldung enthält „M112“ oder „emergency“, während/innerhalb 5 min nach einem laufenden Druck |
+| `shutdown` | failures | alarm | sonst `klippyState` `shutdown`/`error`, unter derselben Bedingung |
+| `offline` | failures | alarm | `offline_since` > 120 s und beim letzten erfolgreichen Abruf lief ein Druck |
+| `paused` | pauses | warnung | Übergang `printing → paused`, nicht über den Hub (kein `last_command` „pause“ in den letzten 120 s) und keine Filamentmeldung |
+| `filament` | pauses | warnung | Pause oder Fehler mit Filamentmeldung (`FilamentCheck.isFilamentMessage`: „filament“, „retract“, „rückgang“, „rueckgang“, „abnormal“, „runout“, „clog“, „jam“, „feed“, „extru“ – plus „tangle“, „verheddert“) |
+| `multiAce` | pauses | warnung | während des Drucks: eine ACE-Einheit `connected: false`, oder ein Konsolen-/Treiber-Eintrag der Stufe `error`, der „ace“ enthält |
+| `stall` | watch | warnung | Zustand `printing` und 15 min lang keine Änderung von `progress`, `currentLayer` und `reportedRemainingSeconds` |
+| `temperature` | watch | warnung | Zustand `printing`, Düse (aktive Düse und jede andere mit Ziel > 0) oder Bett mit Ziel > 0 weicht > 10 °C vom Ziel ab, ununterbrochen > 180 s. Erst gezählt, wenn der Heizer seit der letzten Zieländerung einmal im Band ±10 °C war (Aufheizen und Zielwechsel zählen nicht) |
+| `finished` | finished | info | Übergang aus laufendem Druck nach `complete` |
+
+**Entprellen**: je (Drucker, `art`) höchstens eine Meldung in 10 min. Zusätzlich höchstens 20 Spool-Meldungen je Stunde
+(netzpi nimmt 30); darüber nur Protokoll („Meldungsgrenze erreicht – nur im Protokoll“). Abgeschaltete Gruppe → weder
+Protokoll-Meldung noch Spool (die normalen Statuseinträge aus 9 bleiben).
+
+**Texte** (`titel` ≤ 120 Zeichen, `text` ≤ 1500, Klartext; ‹Datei› ohne Pfad; Zusatzzeile „‹Datei› · ‹42 %› · Schicht ‹l›
+von ‹t›“, wenn bekannt):
+
+| `art` | `titel` | `text` |
+|---|---|---|
+| `error` | „‹Drucker›: Druckfehler“ | „‹Meldung des Druckers›“ bzw. „Der Drucker meldet einen Fehler.“ |
+| `cancelled` | „‹Drucker›: Druck abgebrochen“ | „Der Druck „‹Datei›“ wurde abgebrochen.“ |
+| `emergencyStop` | „‹Drucker›: Not-Aus“ | „Klipper wurde per Not-Aus angehalten (‹Meldung›). Der Druck ist verloren. Vor dem nächsten Druck die Firmware neu starten.“ |
+| `shutdown` | „‹Drucker›: Klipper abgeschaltet“ | „Klipper meldet: ‹Meldung›. Der Drucker steht still – bitte nachsehen.“ |
+| `offline` | „‹Drucker›: nicht erreichbar“ | „Seit ‹2› Minuten keine Antwort während des Drucks „‹Datei›“. Strom, WLAN oder Absturz prüfen.“ |
+| `paused` | „‹Drucker›: Druck pausiert“ | „‹Meldung›“ bzw. „Der Druck „‹Datei›“ wurde angehalten.“ |
+| `filament` | „‹Drucker›: Filamentproblem“ | „‹Meldung› Der Druck wurde angehalten.“ |
+| `multiAce` | „‹Drucker›: multiACE-Fehler“ | „‹Meldung›“ bzw. „‹ACE Pro 2› ist nicht mehr verbunden.“ |
+| `stall` | „‹Drucker›: kein Fortschritt“ | „Seit 15 Minuten kein Fortschritt (‹42 %›, Schicht ‹l›). Düse verstopft oder Drucker hängt?“ |
+| `temperature` | „‹Drucker›: Temperatur weicht ab“ | „‹Düse T2 / Düse / Bett›: ‹198› °C statt ‹215› °C seit über 3 Minuten.“ |
+| `finished` | „‹Drucker›: Druck fertig“ | „Der Druck „‹Datei›“ ist fertig (‹1 h 5 min›). Teil entnehmen, sobald das Bett abgekühlt ist.“ |
+
+Protokoll-Eintrag je Meldung (`alert` = `art`, Stufe alarm → `error`, warnung → `warning`, info → `info`, Quelle ‹Drucker›):
+„Meldung an netzpi: ‹titel ohne „‹Drucker›: “›“ bzw. „Meldung (nur Protokoll): …“, wenn der Spool fehlt oder die Grenze
+erreicht ist.
+
+### 18.2 Einstellungen und Endpunkte
+
+`alerts.json` (0600): `{"groups": {"failures": true, "pauses": true, "watch": true, "finished": true}}` – alle an als
+Vorgabe.
+
+| Methode und Pfad | Körper | Antwort |
+|---|---|---|
+| `GET /api/alerts` | – | 200 `{"groups": {…}, "spool": {"available": true, "text": "Meldungen gehen an netzpi (Telegram)."}, "sentLastHour": 2}` |
+| `PUT /api/alerts` | `{"groups": {"stall": false, …}}` (nur bekannte Schlüssel, Wahrheitswerte) | 200 wie GET |
+| `POST /api/alerts/test` | – | 200 `{"ok": true, "text": "Testmeldung an netzpi übergeben."}` – `stufe: info`, `art: "test"`, Titel „MakerSlice Web: Testmeldung“, Text „Wenn diese Nachricht in Telegram ankommt, funktionieren die Meldungen.“ (max. 3 je Stunde, sonst `429 rate_limited`) |
+
+`spool.text`: „Meldungen gehen an netzpi (Telegram).“ / „Der Meldungsordner von netzpi fehlt – Meldungen nur im
+Protokoll.“
+
+### 18.3 Spool-Format (netzpi, Vorgabe des Pi-Besitzers)
+
+- Ordner `/var/spool/netzpi-meldungen` (root, 1733: der Dienst kann schreiben, aber nicht auflisten). In der Unit
+  `ReadWritePaths=-/var/spool/netzpi-meldungen` (das „-“: fehlt der Ordner, startet der Dienst trotzdem; dann nur Journal
+  „netzpi-Meldungsordner fehlt – Meldung nur im Protokoll“).
+- Name `makerslice-<unixzeit>-<8 hex aus secrets>`; erlaubt nur `[A-Za-z0-9_.-]`.
+- **Bild** (optional, vor dem JSON): neuestes Kamerabild des Druckers (`capture_picture`, höchstens 12 s warten), nur
+  JPEG (`FF D8`), ≤ 1 MB. Größer → in einem Kindprozess (`alerts/shrink.py`, Pillow aus `python3-pil` 11.1, auf netzpi
+  installiert) auf höchstens 1280 px Kantenlänge, Qualität 80 neu kodieren; ohne Pillow oder weiterhin zu groß → ohne Bild.
+  Schreiben als `<name>.jpg.tmp`, `fsync`, `rename` → `<name>.jpg`.
+- **JSON** danach: `<name>.json.tmp`, `fsync`, `rename` → `<name>.json`. UTF-8, ≤ 16 KB:
+
+```json
+{ "v": 1, "quelle": "makerslice", "stufe": "alarm", "art": "error", "drucker": "Snapmaker U1",
+  "titel": "Snapmaker U1: Druckfehler", "text": "Heater extruder not heating at expected rate\nHalter.gcode · 42 % · Schicht 84 von 200",
+  "zeit": 1764500000, "bild": "makerslice-1764500000-1a2b3c4d.jpg" }
+```
+
+- Pflicht: `v` (1), `quelle` („makerslice“), `stufe` (`alarm`/`warnung`/`info`), `titel`. Vor dem Schreiben prüfen
+  (netzpi löscht ungültige Dateien stillschweigend): Typen, Längen (`titel` ≤ 120, `text` ≤ 1500, `drucker` ≤ 60 Zeichen,
+  Steuerzeichen außer `\n` entfernt), `bild` passt zum Namen und die Datei wurde geschrieben, Gesamtgröße ≤ 16 KB.
+- netzpi fragt alle 30 s ab, versucht 24 h lang und nimmt höchstens 30 Meldungen je Stunde und Quelle. Der Dienst
+  liest den Ordner nie und enthält keinen Telegram-Code.
+
+## 19. 3D-Vorschau „So wird es fertig“
+
+### 19.1 Quelle und Abruf (`preview/fetch.py`)
+
+Quelle ist immer der G-Code des laufenden Drucks auf dem Drucker – geht also auch für Drucke aus OrcaSlicer, Fluidd oder
+Bambu Studio. Geholt wird **nur auf Abruf** (Panel im Hub sichtbar → `GET …/preview`, oder eine aktive Freigabe dieses
+Druckers) und **höchstens einmal je Datei** (Cache 19.5), nur bei `printing`/`paused` mit `fileName`.
+
+| Treiber | Abruf (nur lesend) |
+|---|---|
+| Moonraker | `GET /server/files/metadata?filename=<path>` → `size`, `modified`; dann `GET /server/files/gcodes/<path>` (Pfad wie `print_stats.filename`, URL-kodiert je Abschnitt, API-Schlüssel wie bei den anderen Aufrufen) gestreamt nach `CacheDirectory/preview/tmp/`; ≤ 512 MB |
+| Bambu | FTPS (wie das Senden) `SIZE`/`MDTM` und `RETR` von `/<name>` bzw. `/cache/<name>` (`name` = Grundname von `gcode_file`, nur `*.3mf`); aus dem 3MF die eine `Metadata/plate_<n>.gcode` (bei mehreren nur, wenn `gcode_file` die Platte nennt) gestreamt lesen. Sonst keine Vorschau |
+| Kobra (Anycubic LAN) | keine Vorschau |
+
+Treiber-Methoden (B0 legt in `drivers/base.py` die Standardform an, die nichts kann; F füllt Moonraker/Bambu):
+`async stat_gcode(path) -> (size, mtime) | None` und `async download_gcode(path, target: Path, limit: int, progress) ->
+Path` (gibt die Datei mit dem reinen G-Code zurück; beim Bambu-3MF die ausgepackte Platte).
+
+### 19.2 Parser (`preview/parser.py`, Kindprozess)
+
+- Liest die Datei **zeilenweise in Blöcken** (≤ 1 MB), nie ganz im Speicher; ein Durchgang, ein zweiter nur für den
+  Ausweichweg. Eigener RSS-Wächter (64 MB), Zeitlimit 10 min; höchstens eine Berechnung zur Zeit.
+- Zustand: `G90/G91`, `M82/M83`, `G92` (auch `E`), `G0/G1` (X Y Z E F), **`G2/G3` mit I/J** (Orca nutzt Bögen: der echte
+  23-MB-Druck hat 37 866 davon) → Sehnen mit höchstens 0,05 mm Abweichung, höchstens 64 Stücke je Bogen (`R`-Form → gerade
+  Linie), `T<n>` (Werkzeug). Extrusion = E-Zuwachs > 0 (relativ oder absolut).
+- **Schichten** (jede Marke ergibt einen Eintrag, auch ohne Außenwand – so passen die Nummern zu `current_layer`):
+  OrcaSlicer/PrusaSlicer `;LAYER_CHANGE` + `;Z:<z>`; Bambu Studio `; CHANGE_LAYER` + `; Z_HEIGHT: <z>`; Cura `;LAYER:<n>`
+  (Z aus der ersten Bewegung danach). Ohne Marken: neue Schicht, wenn eine Extrusion ≥ 0,01 mm höher liegt. Extrusionen vor
+  der ersten Schicht (Reinigungslinie) zählen nicht.
+- **Außenwände**: `;TYPE:Outer wall` und `;TYPE:Overhang wall` (OrcaSlicer), `; FEATURE: Outer wall` / `; FEATURE:
+  Overhang wall` (Bambu Studio), `;TYPE:External perimeter` und `;TYPE:Overhang perimeter` (PrusaSlicer),
+  `;TYPE:WALL-OUTER` (Cura). Gibt es in der ganzen Datei keine → **Ausweichweg**: alle Extrusionen, ausgedünnt (Flag).
+- **Ausdünnen**: aufeinanderfolgende Punkte eines Laufs zusammenlegen, solange die Abweichung ≤ 0,05 mm bleibt (immer).
+  Mehr als 300 000 Segmente → nur jede k-te Schicht behalten (`k = ⌈Segmente / 300 000⌉`, Schichten bleiben in der Tabelle
+  mit 0 Läufen; Flag „ausgedünnt“). Ziel < 2 MB.
+- **Bauplatte**: `; printable_area = …` oder `; bed_shape = …` (Punkte „xXy“, Kommas; die Box daraus – der echte U1-Druck
+  hat `bed_shape = 0.5x1,270.5x1,270.5x271,0.5x271`), Höhe `; printable_height`/`; max_print_height`; sonst nach Modell (U1
+  270, Kobra S1 250, P1S/A1 256 ab 0,0).
+- Gemessen werden soll (Test): Zeit und Spitzen-RSS für den echten Druck
+  `/private/tmp/claude-501/-Users-Felix/1013002d-a58a-45c3-a817-a7f7aa554e15/scratchpad/slice-k4/k4/plate_1.gcode`
+  (23,9 MB, 895 993 Zeilen, 200 Schichten, 20 166 Außenwand-Bewegungen + Bögen) und für ein kleines synthetisches Fixture
+  (Würfel mit Bögen, Cura- und Bambu-Marken). Grenze auf dem Mac: < 15 s, < 64 MB (auf dem Pi 3 etwa zehnmal langsamer
+  – das ist in Ordnung, die Arbeit läuft im Hintergrund). Dazu ein Bildschirmfoto der Vorschau des echten Drucks bei
+  etwa 45 % (Schicht 90 von 200).
+
+### 19.3 Binärformat `MSPV` Version 1
+
+Little-Endian, alle Abschnitte auf 4 Bytes ausgerichtet (der Browser legt `DataView`/`Uint16Array`/`Float32Array` direkt
+darauf):
+
+| Offset | Größe | Feld |
+|---|---|---|
+| 0 | 4 | `"MSPV"` |
+| 4 | 2 | Version = 1 (u16) |
+| 6 | 2 | Flags (u16): Bit 0 Ausweichweg (alle Extrusionen), Bit 1 ausgedünnt |
+| 8 | 4 | `layerCount` (u32) |
+| 12 | 4 | `runCount` (u32) |
+| 16 | 4 | `pointCount` (u32) |
+| 20 | 4 | `segmentCount` (u32) = `pointCount − runCount` |
+| 24 | 16 | Bauplatte `minX, minY, maxX, maxY` (f32, mm) |
+| 40 | 4 | Bauhöhe (f32, mm; 0 = unbekannt) |
+| 44 | 8 | Ursprung `x0, y0` (f32, mm) |
+| 52 | 4 | Schritt `step` (f32, mm je Einheit): `x = x0 + qx · step` |
+| 56 | 8 | reserviert (0) |
+| 64 | 12 · `layerCount` | Schichten: `z` (f32), `firstRun` (u32), `firstSegment` (u32) |
+| … | 4 · `runCount` | Läufe (Polylinien) in Schichtfolge: `points` (u16, ≥ 2), `tool` (u8, 255 = unbekannt), reserviert (u8) |
+| … | 4 · `pointCount` | Punkte: `qx`, `qy` (u16) |
+
+`step` = größte Ausdehnung (Bauplatte ∪ Punkte) / 65 535. Läufe mit mehr als 65 535 Punkten werden geteilt. Lauf r gehört
+zu Schicht L, wenn `firstRun[L] ≤ r < firstRun[L+1]`; `firstSegment[L]` = Zahl der Segmente vor Schicht L. Die Höhe eines
+Punkts ist `z` seiner Schicht.
+
+### 19.4 Darstellung (Kurzfassung; Aussehen DESIGN 3.20)
+
+- `web/live/preview3d.js` (ES-Modul, nur `three.module.min.js` als Import, keine Hub-Abhängigkeiten): Punkte →
+  `Float32Array` (x, y, z), Segmente → `Uint32Array`-Index (Lauf für Lauf), **eine** Geometrie, zwei `LineSegments` mit
+  `drawRange`: gedruckt `[0, 2·firstSegment[cur+1])` in Filamentfarbe, Rest ab dort durchsichtig (Deckkraft 0.12,
+  `depthWrite: false`); Bauplatte als Rechteck-Linie + feines Raster alle 10 mm.
+- **Aktuelle Schicht** `cur` (0-basiert): `currentLayer − 1` (Klipper `print_stats.info.current_layer`, Bambu `layer_num`,
+  beide 1-basiert; Orca schreibt `SET_PRINT_STATS_INFO CURRENT_LAYER=<n>`); sonst aus `z` (letzte Schicht mit
+  `z ≤ Z + 0.001`); sonst `progress · layerCount`.
+- **Farbe**: Filament des aktiven Kopfs (`status.filaments[activeTool].color`) bzw. Fachs (`filamentBox.activeSlot`),
+  sonst `--accent`. Zusatz: Läufe mit bekanntem `tool` bekommen die Farbe ihres Kopfs/Fachs, wenn der Drucker sie meldet.
+- Bedienung: ein Finger drehen, zwei Finger zoomen und schieben, Doppeltippen = Ausgangsansicht; gezeichnet wird nur bei
+  Änderung (Bewegung, neue Schicht), nicht in einer Dauerschleife – so bleiben 60 fps beim Drehen und der Akku geschont.
+  Kein `OrbitControls` (bräuchte eine Import-Map, die die CSP verbietet) – eigene kleine Steuerung.
+- three.js: **0.160.1** (MIT), Datei `build/three.module.min.js` aus dem npm-Paket, unverändert mit Lizenzkopf, dazu
+  `three-LICENSE.txt`; kein CDN.
+
+### 19.5 Endpunkte und Cache
+
+`PreviewState`:
+
+```json
+{ "printerId": "6C1F…", "state": "ready", "text": null, "file": "Halter.gcode", "key": "9f86d081884c7d65…",
+  "layers": 200, "segments": 21034, "bytes": 92344, "flags": 0,
+  "url": "/api/printers/6C1F…/preview.bin?key=9f86d081884c7d65…" }
+```
+
+`state`/`text`: `none` (kein Druck) „Kein Druck aktiv.“ · `loading` „G-Code wird geladen … ‹42 %›“ / „Vorschau wird
+berechnet …“ · `ready` · `unavailable` „Für diesen Drucker gibt es keine Vorschau.“ / „Die Druckdatei ist auf dem Drucker
+nicht lesbar.“ / „Mehrere Platten im Druckauftrag – Vorschau nicht eindeutig.“ / „Die Druckdatei ist zu groß für die
+Vorschau.“ · `failed` „Vorschau fehlgeschlagen: ‹Grund›“.
+
+| Methode und Pfad | Antwort |
+|---|---|
+| `GET /api/printers/{id}/preview` | 200 `{"preview": PreviewState}` – stößt Abruf und Berechnung an, wenn nötig |
+| `GET /api/printers/{id}/preview.bin?key=<key>` | `application/octet-stream` (vorgepackt `Content-Encoding: gzip`, wenn der Browser es kann), `ETag: "<key>"`, `Cache-Control: private, no-cache`, 304 bei gleichem `If-None-Match`; 404, wenn `key` nicht der aktuelle fertige ist |
+
+- Cache `CacheDirectory/preview/<key>.bin` + `<key>.bin.gz`; `key` = `sha256(printerId | path | size | mtime)[:32]`
+  (Bambu ohne `MDTM`: `taskId` statt mtime). Budget 64 MB, LRU nach mtime. Der heruntergeladene G-Code wird nach dem
+  Parsen gelöscht.
+- SSE `preview` bei jedem Zustandswechsel. Der Zuschauer-Link liefert dieselbe Datei unter `/live/<token>/preview.bin`, nur
+  wenn sie zur Datei der Freigabe gehört (17.3).
+
+### 19.6 Gemeinsame Dateien von Hub und Zuschauerseite
+
+`web/live/preview3d.js` und `web/live/vendor/three.module.min.js` gehören zur Zuschauerseite (deren eigener Ordner). Der
+Hub liefert genau diese zwei Dateien zusätzlich unter `/static/live/preview3d.js` und
+`/static/live/three.module.min.js` (feste Zuordnung in `app.py`, kein Verzeichnis-Mapping). Umgekehrt liest der
+Zuschauer-Listener nichts aus `web/static/`. `preview3d.js` importiert nur `./three.module.min.js` (der Hub-Pfad und der
+Zuschauer-Pfad haben beide die Datei daneben) und enthält keine Texte oder Pfade des Hubs.
+
+## 20. Sicherheits- und Testregeln (0.2)
+
+- Echte Drucker: nur in der abschließenden Leseprobe `GET`-Status/-Kamera; dazu **einmal** der G-Code des laufenden
+  U1-Drucks über `GET /server/files/gcodes/…` für die echte Vorschau. Nie drucken, heizen, pausieren, abbrechen,
+  hochladen oder löschen. Funktionstests nur gegen `tools/virtualprinters` auf den Nicht-Standard-Ports aus
+  `tests/support.py` (U1 27125; P1S MQTT 38883, FTPS 38990, HTTP 38884, Kamera 38600).
+- MakerWorld/Printables: normale Leseanfragen und wenige Test-Downloads kleiner Modelle; keine echten Zugangsdaten.
+- GitHub: ein Testauftrag (16.5), sonst Fake.
+- Spool: Tests schreiben nur in einen temporären Ordner (`--spool-dir`), nie nach `/var/spool/netzpi-meldungen`; die
+  Testmeldung im echten Betrieb löst nur der Nutzer aus.
+- Funnel: Tests prüfen nur die `wanted`-Datei und lesen eine Attrappe der Zustandsdatei; `tailscale` wird in Tests nie
+  aufgerufen. Auf netzpi schaltet allein der Root-Helfer, und nur 8443.
+- Untrusted Daten (Downloads, G-Code, 3MF) in eigenen Ordnern, Python mit `-I`.

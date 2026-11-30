@@ -14,18 +14,21 @@ import time
 
 from aiohttp import web
 
-from . import VERSION, constants, memguard
+from . import VERSION, constants, features, memguard
 from .config import Config
 from .drivers.base import close_http
 from .errors import FORBIDDEN_ORIGIN_TEXT, INTERNAL_TEXT, UNAUTHORIZED_TEXT, ApiError, not_found
 from .eventlog import EVENTLOG, EventLog
 from .eventlog import setup as log_routes
+from .features import OUTBOUND, VAULT
 from .hub import HUB, PrinterHub
 from .hub import setup as hub_routes
 from .sse import EventHub
+from .outbound import Outbound
 from .store import PrinterStore
 from .uploads import UPLOADS, UploadManager
 from .uploads import setup as upload_routes
+from .vault import Vault
 
 log = logging.getLogger("makerslice.app")
 
@@ -100,7 +103,10 @@ async def _security_headers(request: web.Request, response: web.StreamResponse) 
     h["Referrer-Policy"] = "no-referrer"
     h["X-Frame-Options"] = "DENY"
     if _is_api(request):
-        h["Cache-Control"] = "no-store"
+        # 0.2 exceptions (API.md 1): image proxy and preview data set their own caching.
+        own = request.path == "/api/img" or request.path.endswith("/preview.bin")
+        if not (own and "Cache-Control" in h):
+            h["Cache-Control"] = "no-store"
     else:
         h.setdefault("Cache-Control", "no-cache")
 
@@ -118,12 +124,14 @@ async def session(request: web.Request) -> web.Response:
         "version": VERSION,
         "publicOrigin": cfg.public_origin,
         **constants.session_constants(cfg.max_upload_bytes),
+        "features": features.session(request.app),
     })
 
 
-def _file(path: str, content_type: str | None = None):
+def _file(path: str, content_type: str | None = None, root: str = "static"):
     async def handler(request: web.Request) -> web.StreamResponse:
-        target = request.app[CONFIG].static_dir / path
+        cfg = request.app[CONFIG]
+        target = (cfg.live_dir if root == "live" else cfg.static_dir) / path
         if not target.is_file():
             raise not_found()
         resp = web.FileResponse(target)
@@ -142,6 +150,9 @@ def _prepare_dirs(cfg: Config) -> None:
     # Leftovers of an upload interrupted by a restart (API.md 11).
     shutil.rmtree(cfg.upload_dir, ignore_errors=True)
     cfg.upload_dir.mkdir(mode=0o700)
+    # 0.2: temporary folders of imports, cloud jobs and the preview download (API.md 11).
+    for sub in ("import", "cloud", "preview/tmp"):
+        shutil.rmtree(cfg.cache_dir / sub, ignore_errors=True)
 
 
 async def _memguard_ctx(app: web.Application):
@@ -171,13 +182,16 @@ async def _services_ctx(app: web.Application):
                      watchers=lambda: events.count)
     uploads = UploadManager(hub, cfg.upload_dir, cfg.max_upload_bytes)
     app[EVENTLOG], app[HUB], app[UPLOADS] = eventlog, hub, uploads
+    outbound = Outbound(cfg.test_endpoints)
+    app[OUTBOUND], app[VAULT] = outbound, Vault(cfg.state_dir)
 
     def counted(n: int) -> None:
         if n:
             hub.wake_all()  # first viewer: fresh state at once, then the fast polling cadence
     events.on_count_change = counted
     events.snapshot = lambda: {"printers": hub.printers_json(), "states": hub.states_json(),
-                               "uploads": uploads.list_json(), "lastLogId": eventlog.last_id, "serverTime": time.time()}
+                               "uploads": uploads.list_json(), "lastLogId": eventlog.last_id, "serverTime": time.time(),
+                               "features": features.snapshot(app)}
     eventlog.add("info", f"MakerSlice Web gestartet (Version {VERSION})", "MakerSlice")
     await hub.start()
     uploads.start()
@@ -190,6 +204,7 @@ async def _services_ctx(app: web.Application):
     await uploads.close()
     await hub.close()
     await eventlog.close()
+    await outbound.close()
     await close_http()
 
 
@@ -218,9 +233,14 @@ def create_app(cfg: Config) -> web.Application:
     hub_routes(app)
     upload_routes(app)
     log_routes(app)
+    features.install(app)
     app.router.add_get("/", _file("index.html"))
     app.router.add_get("/manifest.webmanifest", _file("manifest.webmanifest", "application/manifest+json"))
     app.router.add_get("/apple-touch-icon.png", _file("icons/apple-touch-icon.png"))
     app.router.add_get("/favicon.ico", _file("icons/icon-192.png", "image/png"))
+    # 0.2: the 3D renderer of the viewer page, two fixed files (API.md 19.6) – registered before /static.
+    app.router.add_get("/static/live/preview3d.js", _file("preview3d.js", "text/javascript", root="live"))
+    app.router.add_get("/static/live/three.module.min.js",
+                       _file("vendor/three.module.min.js", "text/javascript", root="live"))
     app.router.add_static("/static", cfg.static_dir, follow_symlinks=False, show_index=False)
     return app

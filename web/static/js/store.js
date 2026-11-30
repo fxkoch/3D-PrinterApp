@@ -1,4 +1,5 @@
-// Shared state of the page: session constants, printers, live states, upload jobs, event log, file lists.
+// Shared state of the page: session constants, printers, live states, upload jobs, event log, file lists, and (0.2)
+// library, imports, cloud slice jobs, shares, funnel and 3D-preview states plus lazily loaded documents.
 // Fed by GET requests at start and by the event stream (API.md 10); views re-render through onChange().
 
 import { get, connectEvents } from './api.js';
@@ -13,6 +14,10 @@ export const store = {
   files: {},           // printerId -> {loading, files, total, error, at}
   live: false,         // event stream connected
   sseFailures: 0,
+  // 0.2: live state of the new parts (hello.features + SSE, API.md 10). Constants stay in store.session.features.
+  features: { imports: {}, sliceJobs: {}, shares: {}, funnel: null, previews: {} },
+  library: null,       // {items, usedBytes, maxBytes} from GET /api/library and SSE "library"
+  res: {},             // lazily loaded documents: key -> {data, error, loading, at}
 };
 
 const listeners = new Set();
@@ -95,11 +100,99 @@ export function putState(state) {
   changed();
 }
 
+// ---------- lazily loaded documents (cloud config, account, alerts, shares …) ----------
+
+// Returns the cached document for `key` (or null) and loads it in the background when it is missing or older than
+// maxAge. A missing endpoint (older server) just leaves an error; views show "–" then.
+export function resource(key, path, { maxAge = 60000 } = {}) {
+  const cur = store.res[key];
+  if (!cur || (!cur.loading && Date.now() - cur.at > maxAge)) queueMicrotask(() => reloadResource(key, path));
+  return cur?.data ?? null;
+}
+
+export async function reloadResource(key, path) {
+  const cur = store.res[key];
+  if (cur?.loading) return cur.promise;
+  const promise = get(path).then(
+    (data) => { store.res[key] = { data, error: null, loading: false, at: Date.now() }; changed(); return data; },
+    (err) => { store.res[key] = { data: cur?.data ?? null, error: err, loading: false, at: Date.now() }; changed(); return null; });
+  store.res[key] = { data: cur?.data ?? null, error: null, loading: true, at: cur?.at ?? 0, promise };
+  return promise;
+}
+
+export function setResource(key, data) {
+  store.res[key] = { data, error: null, loading: false, at: Date.now() };
+  changed();
+}
+
+export const resourceError = (key) => store.res[key]?.error ?? null;
+
+// Library index (API.md 15.4); the SSE event "library" keeps it current.
+export function library() {
+  const r = store.res.library;
+  if (!store.library && !r?.loading && !(r?.error && Date.now() - r.at < 15000)) {
+    store.res.library = { loading: true, at: Date.now() };
+    get('/api/library').then(
+      (d) => { store.library = d; store.res.library = { loading: false, at: Date.now() }; changed(); },
+      (err) => { store.res.library = { loading: false, error: err, at: Date.now() }; store.library = store.library ?? null; changed(); });
+  }
+  return store.library;
+}
+export const libraryItem = (id) => store.library?.items?.find((i) => i.id === id) ?? null;
+export function putLibraryItem(item) {
+  if (!item?.id) return;
+  if (!store.library) store.library = { items: [], usedBytes: 0, maxBytes: store.session?.features?.library?.maxBytes ?? 0 };
+  const list = store.library.items;
+  const i = list.findIndex((x) => x.id === item.id);
+  if (i >= 0) list[i] = item; else list.unshift(item);
+  changed();
+}
+
 // ---------- event stream ----------
 
 let es = null;
 const uploadWatchers = new Set();
 export function onUpload(fn) { uploadWatchers.add(fn); return () => uploadWatchers.delete(fn); }
+
+// 0.2 events: onEvent('library' | 'import' | 'sliceJob' | 'share' | 'funnel' | 'preview', fn(data, prev)).
+const eventWatchers = new Map();
+export function onEvent(name, fn) {
+  if (!eventWatchers.has(name)) eventWatchers.set(name, new Set());
+  eventWatchers.get(name).add(fn);
+  return () => eventWatchers.get(name).delete(fn);
+}
+function emit(name, data, prev) {
+  for (const fn of eventWatchers.get(name) ?? []) {
+    try { fn(data, prev); } catch (err) { console.error(name, err); }
+  }
+}
+
+const byId = (list) => Object.fromEntries((list ?? []).filter((x) => x?.id).map((x) => [x.id, x]));
+
+// Store an ImportJob / SliceJob / Share (also used for the answers of POST requests).
+export function putFeature(kind, item) {
+  const map = store.features[kind];
+  if (!item?.id || !map) return;
+  const prev = map[item.id];
+  map[item.id] = item;
+  emit({ imports: 'import', sliceJobs: 'sliceJob', shares: 'share' }[kind], item, prev);
+  changed();
+}
+
+export function putPreview(p) {
+  if (!p?.printerId) return;
+  const prev = store.features.previews[p.printerId];
+  store.features.previews[p.printerId] = p;
+  emit('preview', p, prev);
+  changed();
+}
+
+export function putFunnel(f) {
+  const prev = store.features.funnel;
+  store.features.funnel = f;
+  emit('funnel', f, prev);
+  changed();
+}
 
 export function putUpload(job) {
   const prev = store.uploads[job.id];
@@ -115,6 +208,11 @@ export function connect() {
       setPrinters(d.printers);
       store.states = { ...d.states };
       for (const j of d.uploads || []) putUpload(j);
+      const f = d.features || {};
+      store.features.imports = byId(f.imports);
+      store.features.sliceJobs = byId(f.sliceJobs);
+      store.features.shares = byId(f.shares);
+      if ('funnel' in f) store.features.funnel = f.funnel;
       const newest = store.log[0]?.id ?? 0;
       if (store.logLoaded && d.lastLogId !== newest) loadLog().catch(() => {});
       store.live = true;
@@ -131,6 +229,17 @@ export function connect() {
       changed();
     },
     logCleared() { store.log = []; changed(); },
+    library(d) {
+      const prev = store.library;
+      store.library = d;
+      emit('library', d, prev);
+      changed();
+    },
+    import: (job) => putFeature('imports', job),
+    sliceJob: (job) => putFeature('sliceJobs', job),
+    share: (share) => putFeature('shares', share),
+    funnel: putFunnel,
+    preview: putPreview,
     error() {
       store.live = false;
       store.sseFailures += 1;

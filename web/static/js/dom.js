@@ -3,7 +3,7 @@
 // values are set only as CSS variables through el.style.setProperty.
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const EVENTS = ['onclick', 'oninput', 'onchange', 'onkeydown', 'onsubmit', 'onload', 'onerror'];
+const EVENTS = ['onclick', 'oninput', 'onchange', 'onkeydown', 'onsubmit', 'onload', 'onerror', 'onscroll', 'onfocus', 'onblur'];
 
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);

@@ -1,0 +1,110 @@
+"""Cloud slicing job (API.md 16.3): port of OrcaJob.swift for the settings subset of the web page – job id, job.json
+with the Orca keys on top of the official profiles (tools/cloudslice/orca_slice.py flattens them), settings text."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import secrets
+import time
+
+PRINTERS = ("snapmakerU1", "kobraS1")
+BED = {"snapmakerU1": (270.0, 270.0), "kobraS1": (250.0, 250.0)}
+QUALITIES = [
+    {"id": "draft", "name": "Schnell", "layerHeight": 0.28, "hint": "Schnell: kürzere Druckzeit, sichtbare Schichten."},
+    {"id": "standard", "name": "Standard", "layerHeight": 0.2, "hint": "Standard: gute Balance aus Zeit und Aussehen."},
+    {"id": "fine", "name": "Fein", "layerHeight": 0.12, "hint": "Fein: glatte Oberfläche, dauert deutlich länger."},
+]
+INFILL_PATTERNS = [{"id": "lines", "name": "Linien"}, {"id": "grid", "name": "Gitter"}, {"id": "triangles", "name": "Dreiecke"},
+                   {"id": "cubic", "name": "Kubisch"}, {"id": "gyroid", "name": "Gyroid"}]
+SUPPORTS = [{"id": "off", "name": "Aus"}, {"id": "buildPlateOnly", "name": "Nur vom Druckbett"}, {"id": "everywhere", "name": "Überall"}]
+PLATE_TYPES = [{"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte"}, {"id": "High Temp Plate", "name": "Glatte PEI-Platte"},
+               {"id": "Cool Plate", "name": "Cool Plate (glatt, kalt)"}, {"id": "Engineering Plate", "name": "Engineering Plate"}]
+MATERIALS = ["PLA", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"]
+WALL_LOOPS = {"min": 1, "max": 10}
+INFILL = {"min": 0, "max": 100, "step": 5}
+DEFAULTS = {"quality": "standard", "wallLoops": 2, "infillDensity": 15, "infillPattern": "grid", "support": "off",
+            "brim": False, "plateType": "Textured PEI Plate"}
+MAX_MODEL_BYTES = 75 * 1024 * 1024
+MAX_MESH_BYTES = 50 * 1024 * 1024
+JOB_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,24}-[0-9a-f]{6}$")
+COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def session_block() -> dict:
+    return {"printers": list(PRINTERS), "maxModelBytes": MAX_MODEL_BYTES, "qualities": QUALITIES,
+            "infillPatterns": INFILL_PATTERNS, "supports": SUPPORTS, "plateTypes": PLATE_TYPES, "materials": MATERIALS,
+            "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS}
+
+
+def num(v: float, digits: int = 3) -> str:
+    """OrcaJob.num / formatDecimal: at most `digits` decimals, no trailing zeros, "." as separator."""
+    s = f"{round(v, digits):.{digits}f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+def job_id(name: str, now: float | None = None) -> str:
+    """OrcaJob.init: yyyyMMdd-HHmmss (UTC) - slug - 6 hex."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now if now is not None else time.time()))
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in name.lower())
+    short = "-".join(p for p in slug.split("-") if p)[:24]
+    return f"{stamp}-{short or 'job'}-{secrets.token_hex(3)}"
+
+
+def layer_height(quality: str) -> float:
+    return next(q["layerHeight"] for q in QUALITIES if q["id"] == quality)
+
+
+def first_layer(printer: str, quality: str) -> float:
+    if printer == "snapmakerU1":
+        return 0.2 if quality == "fine" else 0.25
+    return 0.2
+
+
+def process_overrides(s: dict) -> dict:
+    """The chosen values as Orca keys (rules of PrintSettings.apply / OrcaJob.processOverrides)."""
+    h = layer_height(s["quality"])
+    infill = "line" if s["infillPattern"] == "lines" else s["infillPattern"]
+    o = {
+        "layer_height": num(h),
+        "initial_layer_print_height": num(first_layer(s["printerModel"], s["quality"])),
+        "top_shell_layers": str(math.ceil(1.0 / h - 1e-9)),
+        "bottom_shell_layers": str(math.ceil(0.6 / h - 1e-9)),
+        "wall_loops": str(s["wallLoops"]),
+        "sparse_infill_density": f"{s['infillDensity']}%",
+        "sparse_infill_pattern": infill,
+        "enable_support": "0" if s["support"] == "off" else "1",
+        "support_on_build_plate_only": "1" if s["support"] == "buildPlateOnly" else "0",
+        "brim_type": "outer_only" if s["brim"] else "no_brim",
+        "brim_width": "5" if s["brim"] else "0",
+        "curr_bed_type": s["plateType"],
+    }
+    if s["support"] != "off":
+        o["support_type"] = "normal(auto)"
+    return o
+
+
+def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filaments: list[dict]) -> bytes:
+    job = {
+        "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
+        "process": process_overrides(s), "machine": {},
+        "filaments": [{"preset": "", "type": f["type"],
+                       "overrides": {"filament_type": f["type"], "filament_colour": f["color"].upper()}}
+                      for f in filaments],
+    }
+    return (json.dumps(job, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
+
+
+def settings_text(s: dict) -> str:
+    h = f"{layer_height(s['quality']):.2f}".replace(".", ",")
+    walls = f"{s['wallLoops']} Wand" if s["wallLoops"] == 1 else f"{s['wallLoops']} Wände"
+    pattern = next(p["name"] for p in INFILL_PATTERNS if p["id"] == s["infillPattern"])
+    support = {"off": "Stützen aus", "buildPlateOnly": "Stützen vom Druckbett", "everywhere": "Stützen überall"}[s["support"]]
+    return f"{h} mm · {walls} · {s['infillDensity']} % {pattern} · {support} · {'mit Brim' if s['brim'] else 'ohne Brim'}"
+
+
+def result_name(model_name: str, quality: str) -> tuple[str, str]:
+    """(library name, file name): „‹Modellname›_‹0.20›mm“."""
+    tag = f"{layer_height(quality):.2f}mm"
+    base = re.sub(r"[^A-Za-z0-9 ._()+\-äöüÄÖÜß]", "_", model_name).strip(" .")[:80] or "Modell"
+    return f"{model_name[:110]}_{tag}", f"{base}_{tag}.gcode"

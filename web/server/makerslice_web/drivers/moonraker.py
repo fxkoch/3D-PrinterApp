@@ -17,7 +17,8 @@ import aiohttp
 from .. import constants
 from ..errors import PrinterError, UnreachableError
 from ..status import QUERY_OBJECTS, PrinterStatus, num
-from .base import Driver, Event, MultipartFile, Progress, http, read_body, wrap_network
+from .base import (NOT_READABLE, Driver, Event, GcodeTooLarge, GcodeUnavailable, MultipartFile, Progress, http, read_body,
+                   wrap_network)
 
 log = logging.getLogger("makerslice.moonraker")
 
@@ -164,6 +165,49 @@ class MoonrakerDriver(Driver):
         if start_print and result.get("print_started") is False and not result.get("print_queued"):
             raise PrinterError("Die Datei ist hochgeladen, aber der Drucker hat den Druck nicht gestartet. "
                                "Druckt er schon oder meldet er einen Fehler?")
+
+    # --- 3D preview (API.md 19.1, read only) ------------------------------------------------------------------------
+    async def stat_gcode(self, path: str) -> tuple[int, float | None] | None:
+        try:
+            data = await self._get("/server/files/metadata?filename=" + quote(path, safe="/"))
+        except PrinterError as e:
+            if str(e).startswith("Drucker meldet Fehler 404"):
+                return None
+            raise
+        r = data.get("result") if isinstance(data.get("result"), dict) else {}
+        size = num(r.get("size"))
+        if size is None:
+            return None
+        return int(size), num(r.get("modified"))
+
+    async def download_gcode(self, path: str, target: Path, limit: int, progress: Progress) -> Path:
+        """GET /server/files/gcodes/<path> streamed to `target` in 256 KB blocks (never in memory)."""
+        url = self.base + "/server/files/gcodes/" + quote(path, safe="/")
+        t = aiohttp.ClientTimeout(total=None, connect=8, sock_connect=8, sock_read=60)
+        try:
+            async with http().get(url, headers=self._headers(), timeout=t) as r:
+                if r.status in (403, 404):
+                    raise GcodeUnavailable(NOT_READABLE)
+                if r.status != 200:
+                    raise PrinterError(f"Drucker meldet Fehler {r.status}: HTTP {r.status}")
+                total = r.content_length
+                if total is not None and total > limit:
+                    raise GcodeTooLarge()
+                done = 0
+                with open(target, "wb") as f:
+                    async for chunk in r.content.iter_chunked(256 * 1024):
+                        done += len(chunk)
+                        if done > limit:
+                            raise GcodeTooLarge()
+                        f.write(chunk)
+                        progress(done, total or 0)
+        except PrinterError:
+            target.unlink(missing_ok=True)
+            raise
+        except Exception as e:  # noqa: BLE001
+            target.unlink(missing_ok=True)
+            raise wrap_network(e) from e
+        return target
 
     # --- console -----------------------------------------------------------------------------------------------------
     async def recent_events(self) -> list[Event]:

@@ -1,0 +1,35 @@
+/* Public viewer page (DESIGN.md 3.21): dark look of tools/remote-access/u1-live.py, plus the 3D preview card. */
+
+:root { color-scheme: dark; --bg: #111315; --card: #1b1e21; --text: #e8eaec; --muted: #9aa1a8; --accent: #4fb37a; --track: #2a2e33; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.4 system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
+main { max-width: 900px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+h1 { font-size: 1.2rem; margin: 0 0 12px; overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 0 0 10px; font-weight: 600; }
+[hidden] { display: none !important; }
+.num { font-variant-numeric: tabular-nums; }
+.cam { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 16 / 9; }
+.cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.cam span { position: absolute; right: 8px; bottom: 8px; background: #000a; padding: 2px 8px; border-radius: 6px; font-size: .8rem; color: var(--muted); }
+.card { background: var(--card); border-radius: 12px; padding: 14px 16px; margin-top: 12px; }
+.note { color: var(--text); }
+.bar { height: 10px; background: var(--track); border-radius: 5px; overflow: hidden; margin: 8px 0 4px; }
+.bar div { height: 100%; background: var(--accent); width: 0; transition: width .35s ease-in-out; }
+.row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.big { font-size: 1.6rem; font-weight: 600; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 10px; }
+.grid div { color: var(--muted); font-size: .85rem; }
+.grid b { display: block; color: var(--text); font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.small { font-size: .8rem; margin: 8px 0 0; }
+footer { color: var(--muted); font-size: .8rem; margin-top: 12px; }
+
+.pv-stage { position: relative; height: min(75vw, 420px); border-radius: 8px; overflow: hidden; background: #15181b; }
+.pv-host { position: absolute; inset: 0; }
+.pv-canvas { display: block; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pv-reset { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; border: 0; border-radius: 50%; padding: 0; display: grid; place-items: center;
+  color: var(--text); background: #2a2e33cc; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); cursor: pointer; }
+.pv-reset:active { opacity: .6; }
+.pv-layer { position: absolute; left: 8px; bottom: 8px; padding: 2px 9px; border-radius: 9999px; font-size: .72rem; color: var(--text);
+  background: #2a2e33cc; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); pointer-events: none; }

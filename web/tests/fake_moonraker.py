@@ -43,8 +43,25 @@ class FakeMoonraker:
         r.add_get("/server/gcode_store", self.gcode_store)
         r.add_get("/server/webcams/list", self.webcams)
         r.add_get("/server/files/camera/monitor.jpg", self.monitor)
+        r.add_get("/server/files/gcodes/{name:.+}", self.download)
+        r.add_get("/server/files/metadata", self.metadata)
         r.add_get("/websocket", self.websocket)
         return app
+
+    async def metadata(self, request: web.Request) -> web.Response:
+        info = self.uploads.get(request.query.get("filename", ""))
+        if info is None:
+            return web.json_response({"error": {"code": 404, "message": "Metadata not available"}}, status=404)
+        return web.json_response({"result": {"filename": info["name"], "size": info["size"],
+                                             "modified": info["modified"]}})
+
+    async def download(self, request: web.Request) -> web.StreamResponse:
+        """Read-only G-code download (the 3D preview fetches the running file this way)."""
+        info = self.uploads.get(request.match_info["name"])
+        if info is None:
+            return web.json_response({"error": {"code": 404, "message": "Not found"}}, status=404)
+        self.calls.append(f"download:{info['name']}")
+        return web.FileResponse(info["path"])
 
     async def serve(self) -> int:
         self.runner = web.AppRunner(self.app())

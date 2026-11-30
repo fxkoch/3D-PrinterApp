@@ -3,13 +3,27 @@
 Der **Drucker-Teil** der MakerSlice-App als Website auf dem Raspberry Pi **netzpi**. Sie läuft ohne Ablaufdatum: Die
 iPhone-App aus dem kostenlosen Entwicklerkonto muss alle 7 Tage neu installiert werden, die Website nicht.
 
-- Adresse: **https://netzpi.taild99820.ts.net/** – nur im Tailnet (Tailscale an), nie öffentlich (kein Funnel).
+- Adresse: **https://netzpi.taild99820.ts.net/** – nur im Tailnet (Tailscale an). Öffentlich ist allein der
+  Zuschauer-Link einer aktiven Livestream-Freigabe (eigener Listener, Funnel nur auf HTTPS 8443, nur solange geteilt wird).
 - Umfang „Drucker-Zentrale“: Druckerliste und -details (Status, Fortschritt, Restzeit, Schicht, Temperaturen,
   Filament/multiACE, Kamera, Protokoll), Steuern (Pause, Fortsetzen, Abbrechen, Temperaturen, Licht, Tempo), Dateien auf dem
   Drucker starten, G-Code oder geslictes 3MF senden, Drucker anlegen und bearbeiten.
-- Nicht enthalten: Slicen, Bibliothek, MakerWorld, Assistent, Bambu Cloud, Push-Mitteilungen.
-> Stand 29.11.2026: läuft auf netzpi (`makerslice-web.service`), Server und Oberfläche fertig und gegen die
-> virtuellen Drucker getestet; am echten U1 nur gelesen (Status, Kamerabild).
+- Neu in 0.2 (API.md 13–20):
+  - **Entdecken**: MakerWorld und Printables durchsuchen, Modelldetails, Bilder über den Pi (Bild-Proxy nur für die
+    Portal-Bildserver).
+  - **Bibliothek**: Hochladen und Import (Printables ohne Konto; MakerWorld nur mit Bambu-Konto), höchstens 2 GB,
+    älteste Einträge machen Platz.
+  - **Profi-Slicing in der Cloud**: echter OrcaSlicer auf GitHub Actions (`cloud-slice.yml`, Repository
+    `fxkoch/3D-PrinterApp`); Token unter Einstellungen → Profi-Slicing. Das Ergebnis landet als G-Code in der Bibliothek.
+  - **Livestream teilen**: öffentlicher Zuschauer-Link (Kamera, Status, 3D-Vorschau), höchstens 3 Zuschauer, endet
+    automatisch; der Root-Helfer `makerslice-funnel` schaltet den Funnel auf 8443 nur bei aktiver Freigabe ein.
+  - **Auffälligkeiten**: Fehler, Abbruch, Pause/Filament, Stillstand, Temperatur, fertig → netzpi meldet per Telegram
+    (Spool-Ordner `/var/spool/netzpi-meldungen`, kein eigener Telegram-Code).
+  - **3D-Vorschau „So wird es fertig“**: aus dem G-Code des laufenden Drucks (Außenwände, auch G2/G3-Bögen), three.js
+    liegt selbst gehostet in `live/vendor/`.
+- Nicht enthalten: lokales Slicen auf dem Pi, Assistent, Bambu Cloud, Push-Mitteilungen.
+> Stand 30.11.2026: 0.2 läuft auf netzpi, gegen die virtuellen Drucker und echte Portale getestet (siehe „Gemessen“);
+> am echten U1 nur gelesen (Status, Kamerabild, ein G-Code-Download für die Vorschau).
 
 ## Benutzen
 
@@ -31,6 +45,8 @@ Tailscale-Relays geht so nur rund ein Viertel der Größe) und zeigt zwei Fortsc
 | `DESIGN.md` | Aussehen, Texte und Abläufe wie in der iPhone-App (Tokens, Symbole, alle Bildschirme, Bestätigungen, Grenzen) |
 | `API.md` | Schnittstelle Pi ↔ Oberfläche (REST, Server-Sent Events, Upload, Kamera, Fehlerformat) |
 | `deploy/makerslice-web.service` | systemd-Unit (gehärtet nach dem Vorbild von `netzpi-web.service`) |
+| `deploy/makerslice-funnel.{path,service,sh}` | Root-Helfer: Funnel 8443 an/aus nach dem Wunsch des Dienstes |
+| `live/` | Öffentliche Zuschauer-Seite (eigener Listener 127.0.0.1:8096) und 3D-Renderer mit three.js r160 |
 | `deploy-netzpi.sh` | Einspielen vom Mac aus |
 
 ## Aufbau
@@ -80,6 +96,12 @@ Umgebungsvariablen (in der Unit) oder Schalter:
 | `MAKERSLICE_MAX_UPLOAD_MB` | `--max-upload-mb` | 512 |
 | `MAKERSLICE_RSS_LIMIT_MB` | `--rss-limit-mb` | 150 |
 | `MAKERSLICE_SEED` | `--seed` | auf netzpi `snapmakerU1:moonraker:192.168.68.57` (nur beim allerersten Start) |
+| `MAKERSLICE_LIBRARY_MB` | `--library-mb` | 2048 |
+| `MAKERSLICE_VIEWER_LISTEN` | `--viewer-listen` | `127.0.0.1:8096` (Zuschauer-Seite) |
+| `MAKERSLICE_VIEWER_ORIGIN` | `--viewer-origin` | `https://netzpi.taild99820.ts.net:8443` |
+| `MAKERSLICE_SPOOL_DIR` | `--spool-dir` | `/var/spool/netzpi-meldungen` |
+| `MAKERSLICE_FUNNEL_STATE` | `--funnel-state` | `/run/makerslice-funnel/state` (schreibt der Root-Helfer) |
+| `MAKERSLICE_CLOUD_REPO` | `--cloud-repo` | `fxkoch/3D-PrinterApp` |
 | – | `--dev-user <login>` | **nur lokale Tests**: ersetzt den Tailscale-Kopf |
 | – | `--allow-loopback-printers` | **nur lokale Tests**: Simulatoren auf 127.0.0.1 |
 
@@ -89,8 +111,12 @@ Umgebungsvariablen (in der Unit) oder Schalter:
   (systemd `StateDirectory`, eigener Benutzer per `DynamicUser`), Zwischendateien beim Senden in
   `/var/cache/makerslice-web` (SD-Karte; `/tmp` liegt auf dem Pi im RAM).
 - Veröffentlicht mit `sudo tailscale serve --bg --https=443 http://127.0.0.1:8095`.
-- Meldungen nur im Journal: `journalctl -u makerslice-web -f`. Keine eigenen Logdateien, keine Telegram-Meldungen
-  (die Überwachung übernimmt netzpi).
+- Meldungen nur im Journal: `journalctl -u makerslice-web -f`. Keine eigenen Logdateien. Auffälligkeiten gehen als
+  JSON (+ Kamerabild) in `/var/spool/netzpi-meldungen`; netzpi holt sie alle 30 s ab und schickt sie per Telegram.
+- Funnel: `makerslice-funnel.path` beobachtet `/var/lib/private/makerslice-web/funnel/wanted`; der Helfer führt nur
+  `tailscale funnel --bg --https=8443 http://127.0.0.1:8096` bzw. `tailscale funnel --https=8443 off` aus und schreibt
+  das Ergebnis nach `/run/makerslice-funnel/state`. Port 443 (`tailscale serve`) bleibt immer „tailnet only“.
+  Prüfen: `./deploy-netzpi.sh --check`.
 - Speicher: `MemoryMax=` wirkt auf diesem Kernel nicht. Der Dienst misst seinen Speicher selbst und beendet sich über
   150 MB; systemd startet ihn neu. Ziel im Betrieb: unter 120 MB.
 - Geheimnisse (Moonraker-API-Schlüssel, Bambu-Zugangscodes) nur in `printers.json` (0600) und in den Sicherungen (0600);
@@ -132,6 +158,8 @@ sudo systemctl stop makerslice-web                 # anhalten (startet beim näc
 sudo systemctl disable --now makerslice-web        # anhalten und nicht mehr automatisch starten
 sudo systemctl enable --now makerslice-web         # wieder einschalten
 sudo tailscale serve --https=443 off               # Adresse im Tailnet abschalten
+sudo tailscale funnel --https=8443 off             # Zuschauer-Link sofort abschalten (Notbremse)
+sudo systemctl disable --now makerslice-funnel.path  # Funnel-Helfer abschalten
 ```
 
 Ganz entfernen (zusätzlich): `sudo rm /etc/systemd/system/makerslice-web.service && sudo systemctl daemon-reload`,
@@ -145,6 +173,20 @@ Ganz entfernen (zusätzlich): `sudo rm /etc/systemd/system/makerslice-web.servic
 - `systemd-analyze security makerslice-web`: 1.3 OK (netzpi-web: 1.4).
 - `tailscale serve status`: `https://netzpi.taild99820.ts.net (tailnet only)` → `http://127.0.0.1:8095`. Ein mitgeschickter
   falscher `Tailscale-User-Login`-Kopf wird von Tailscale überschrieben; direkt auf 127.0.0.1:8095 ohne Kopf → 401.
+
+### Gemessen auf netzpi (30.11.2026, Version 0.2)
+
+- RSS im Leerlauf 40 MB. 3D-Vorschau aus einem 24-MB-G-Code (U1, 200 Schichten, 37 866 G2/G3-Bögen): Download über
+  das LAN + Berechnung 27 s (Parser 23 s), Spitze Dienst 40 MB + Parser-Kindprozess 38 MB (zusammen < 80 MB).
+- Listener nur `127.0.0.1:8095` und `127.0.0.1:8096`; AdGuardHome, tailscaled, opencanary und die netzpi-Dienste liefen
+  weiter.
+- Funnel-Test mit einem temporären Test-Drucker: Freigabe → Funnel 8443 nach ~1 s an; aus dem Internet (über
+  1.1.1.1 aufgelöst) Seite, `status.json` und three.js 200, fremde Tokens und alle anderen Pfade leeres 404 mit
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Robots-Tag: noindex`, CSP; 443 aus dem Internet nicht
+  erreichbar. Widerruf → Funnel nach 0,7 s aus, 8443 nicht mehr erreichbar.
+- Eine Testmeldung (`stufe` info) über `POST /api/alerts/test` in den Spool geschrieben; netzpi hat sie abgeholt.
+- Cloud-Slicing: 20-mm-Würfel für den U1 in 66 s (GitHub-Rechner) fertig, 255 KB G-Code mit 11 min / 3,7 g in der
+  Bibliothek.
 
 ## Tests
 
@@ -160,6 +202,7 @@ python3.13 -m venv <venv> && <venv>/bin/pip install -r web/requirements-dev.txt
 | `test_app.py` | Zugangsschutz (Host, Tailscale-Login, Origin + `X-MakerSlice`), Fehlerformat, Sicherheitsköpfe, statische Dateien |
 | `test_units.py` | Status-Parser (Moonraker mit multiACE und Haube, Kobra, Bambu), Druckschritt und Ratschlag, Modellprüfung, Dateinamen, 3MF-Platten, Bambu-Paket, Eingaben, Adressregeln, Sicherungen |
 | `test_protocols.py` | Treiber gegen die Simulatoren: U1 (multiACE, G-Code der Befehle), Bambu P1S/A1 (MQTT, FTPS mit Sitzungsübernahme, Start, Steuerung, Kamera, falscher Zugangscode), Kobra S1 (Handshake, Upload, Start, Steuerung, FLV); `fake_moonraker.py` für Upload, Dateiliste und das Kamera-Wecken über den WebSocket |
+| `test_v02.py` | 0.2: Melde-Erkennung (Übergänge, eigene Pause, Stillstand, Temperatur, Entprellen) und Spool-Format; Zuschauer-Listener (leeres 404 überall sonst, Köpfe, falscher Host/Methode, höchstens 3 Zuschauer, Grenze je IP über `X-Forwarded-For`); G-Code-Vorschau (Bögen, großer G-Code: Zeit und Speicher); Bibliothek (Dateinamen, Größengrenze); Bild-Proxy (nur Portal-Hosts, keine IP-Adressen) |
 | `test_api.py` | Der ganze Dienst: Drucker anlegen/ändern/löschen (Geheimnis bleibt im Server), Befehle mit Grenzen und Bestätigung, gzip-Upload mit Druckstart, Ablehnungen (falsches Modell, ZIP statt G-Code, abgeschnittenes gzip, gzip-Bombe, zu groß – ohne Reste im Cache), 3MF-Plattenwahl mit Vorschaubild, Kamera (204/200/304), SSE, Protokoll, Bambu-Strecke bis zum Druckstart |
 
 Funktionstests laufen **nur gegen die virtuellen Drucker** in `tools/virtualprinters`, auf eigenen Ports

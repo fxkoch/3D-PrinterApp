@@ -1,0 +1,14 @@
+/* 3D-Vorschau "So wird es fertig" (DESIGN.md 3.20). The canvas host is kept out of the page patcher (data-keep). */
+
+.pv-wrap { position: relative; }
+.pv-stage { position: relative; height: min(75vw, 360px); border-radius: var(--r-card); overflow: hidden; background: var(--fill-3); }
+.pv-host { position: absolute; inset: 0; }
+.pv-canvas { display: block; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pv-reset { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; border: 0; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; color: var(--label); }
+.pv-reset .icon { width: 18px; height: 18px; vertical-align: 0; }
+.pv-reset:active { opacity: .6; }
+.pv-layer { position: absolute; left: 8px; bottom: 8px; padding: 3px 9px; border-radius: 9999px; font-size: 11px; line-height: 13px; pointer-events: none; }
+.pv-wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  color: var(--label-2); text-align: center; padding: 0 24px; pointer-events: none; }
+.pv-wrap.waiting .pv-host { opacity: .25; }

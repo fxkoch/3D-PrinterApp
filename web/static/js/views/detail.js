@@ -1,5 +1,6 @@
-// Printer detail (DESIGN.md 3.2): head, offline panel, job + recovery card + controls, live button, temperatures,
-// material, device (+ speed panel 3.7), print files and sending (3.5), Bambu hint, link block.
+// Printer detail (DESIGN.md 3.2): head, offline panel, job + recovery card + controls, live button, 3D preview (3.20)
+// and live-stream sharing (3.18), temperatures, material, device (+ speed panel 3.7), print files and sending (3.5),
+// Bambu hint, link block.
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
@@ -7,6 +8,8 @@ import * as fmt from '../format.js';
 import { store, prefs, modelById, loadFiles, changed } from '../store.js';
 import * as act from '../actions.js';
 import { pickAndSend, sendCard, isSending } from '../send.js';
+import { previewPanel } from './preview.js';
+import { sharePanel } from './share.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
 const expandedFiles = new Set();
@@ -24,6 +27,8 @@ export function detailBody(printer) {
   } else {
     parts.push(jobPanel(printer, st));
     parts.push(ui.button('Live-Ansicht mit Kamera', { iconName: 'video', prominent: true, wide: true, onClick: () => { location.hash = `#/drucker/${printer.id}/live`; } }));
+    parts.push(slot(previewPanel, printer, st));
+    parts.push(slot(sharePanel, printer, st));
     parts.push(temperaturePanel(printer, st));
     parts.push(materialPanel(printer, st));
     parts.push(devicePanel(printer, st));
@@ -36,6 +41,11 @@ export function detailBody(printer) {
   parts.push(h('div', { class: 'linkblock' },
     h('a', { class: 'linkrow', href: `#/drucker/${printer.id}/protokoll` }, icon('list-rect'), h('span', null, 'Protokoll & Fehler'), icon('chev-r', 'chev'))));
   return h('div', { class: 'stack' }, parts);
+}
+
+// A part's panel must never break the detail page.
+function slot(fn, printer, st) {
+  try { return fn(printer, st); } catch (err) { console.error(err); return null; }
 }
 
 function head(printer, st) {

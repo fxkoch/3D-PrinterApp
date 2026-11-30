@@ -1,0 +1,366 @@
+"""The library on the Pi (API.md 15.1–15.3): StateDirectory/library/ (0700) with `<id>.<ext>` files and `<id>.cover`
+pictures (0600), index library.json (atomic), a 2 GB cap that deletes the oldest entries first, content checks and the
+metadata of G-code and 3MF files. New files arrive in library/.incoming/ (same file system → a rename, no copy)."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import re
+import secrets
+import time
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+from .. import filecheck, threemf
+from ..errors import ApiError, not_found
+from ..eventlog import EventLog
+from ..store import write_atomic
+
+log = logging.getLogger("makerslice.library")
+
+ID_RE = re.compile(r"^l[0-9a-f]{16}$")
+EXTENSIONS = (".stl", ".3mf", ".obj", ".gcode", ".gco", ".g")
+FORMAT = {".stl": "stl", ".obj": "obj", ".3mf": "3mf", ".gcode": "gcode", ".gco": "gcode", ".g": "gcode"}
+SOURCES = {"upload": "Hochgeladen", "printables": "Printables", "makerWorld": "MakerWorld", "cloud": "OrcaSlicer (Cloud)"}
+COVER_LIMIT = 300 * 1024
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+SOURCE = "Bibliothek"
+
+
+class BadContent(Exception):
+    pass
+
+
+def item_not_found() -> ApiError:
+    return not_found("Eintrag nicht gefunden.")
+
+
+def not_a_model(name: str) -> ApiError:
+    return ApiError(415, "not_gcode", f"„{name}“ ist kein Modell. Erlaubt sind STL, 3MF, OBJ und G-Code.",
+                    title="Datei nicht geeignet")
+
+
+def library_full() -> ApiError:
+    return ApiError(413, "library_full", "In der Bibliothek ist kein Platz mehr frei (2 GB), auch nach dem Löschen alter "
+                                         "Einträge. Bitte Einträge löschen.", title="Bibliothek voll")
+
+
+def clean_name(s: str | None, limit: int = 120) -> str:
+    s = re.sub(r"\s+", " ", CONTROL.sub("", s or "")).strip()
+    return s[:limit].strip()
+
+
+def extension(name: str) -> str | None:
+    low = name.lower()
+    return next((e for e in sorted(EXTENSIONS, key=len, reverse=True) if low.endswith(e)), None)
+
+
+def safe_file_name(name: str) -> str:
+    """API.md 7.6 rules for the visible file name (the disk uses ids)."""
+    ext = extension(name) or ""
+    base = Path(name.replace("\\", "/")).name
+    base = base[: len(base) - len(ext)] if ext else base
+    base = re.sub(r"[^A-Za-z0-9 ._()+\-äöüÄÖÜß]", "_", base).strip(" .")[:80] or "Datei"
+    return base + ext.lower()
+
+
+# --- content checks and metadata (blocking: run in a thread) ------------------------------------------------------------
+
+def _layers_from_text(text: str) -> int | None:
+    m = re.search(r"^; total layer number: (\d+)", text, re.M) or re.search(r"^; total layers count = (\d+)", text, re.M)
+    return int(m.group(1)) if m else None
+
+
+def _estimate(seconds, grams, layers) -> dict | None:
+    if not seconds and not grams and not layers:
+        return None
+    return {"seconds": int(seconds) if seconds else None, "grams": round(grams, 2) if grams else None,
+            "layers": int(layers) if layers else None}
+
+
+def inspect(path: Path, fmt: str) -> dict:
+    """kind, printerModel, estimate, plates, projectFilaments of a file; BadContent if it is not what it claims."""
+    size = path.stat().st_size
+    out = {"kind": "model", "printerModel": None, "estimate": None, "plates": None, "projectFilaments": None}
+    if size == 0:
+        raise BadContent("leer")
+    with open(path, "rb") as f:
+        head = f.read(65536)
+    if fmt == "stl":
+        n = int.from_bytes(head[80:84], "little") if len(head) >= 84 else -1
+        if size == 84 + 50 * n:
+            return out
+        if head.lstrip()[:5].lower() == b"solid" and b"\0" not in head[:4096]:
+            return out
+        raise BadContent("kein STL")
+    if fmt == "obj":
+        text = head.decode("utf-8", "replace")
+        if b"\0" in head or not re.search(r"^v\s", text, re.M) or not re.search(r"^f\s", text, re.M):
+            raise BadContent("kein OBJ")
+        return out
+    if fmt == "gcode":
+        h, t = filecheck.read_head_tail(path)
+        if filecheck.looks_binary(h):
+            raise BadContent("kein G-Code")
+        text = h.decode("utf-8", "replace") + "\n" + t.decode("utf-8", "replace")
+        if not re.search(r"^\s*G[0-3]\b", text, re.M):
+            raise BadContent("kein G-Code")
+        info = filecheck.info_from_text(text)
+        out.update(kind="gcode", printerModel=info.printer_model,
+                   estimate=_estimate(info.seconds, info.grams, _layers_from_text(text)))
+        return out
+    # 3MF
+    if head[:2] != b"PK":
+        raise BadContent("kein 3MF")
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "3D/3dmodel.model" not in names:
+                raise BadContent("kein 3MF")
+            settings = _small(z, "Metadata/project_settings.config", 8 * 1024 * 1024)
+            model_settings = _small(z, "Metadata/model_settings.config", 8 * 1024 * 1024)
+    except (zipfile.BadZipFile, OSError) as e:
+        raise BadContent(str(e)) from None
+    try:
+        plates = threemf.read_plates(path)
+    except threemf.ThreeMFError as e:
+        raise BadContent(str(e)) from None
+    filaments = None
+    if settings:
+        with contextlib.suppress(ValueError, AttributeError, TypeError):
+            cfg = json.loads(settings)
+            types = cfg.get("filament_type") or []
+            colors = cfg.get("filament_colour") or []
+            if isinstance(types, list) and types:
+                filaments = [{"type": str(t)[:20], "color": (str(colors[i]) if i < len(colors) else None)}
+                             for i, t in enumerate(types[:16])]
+    sliced = [p for p in plates if p["hasGcode"]]
+    if not sliced and not plates and model_settings:
+        count = len(re.findall(rb"<plate>", model_settings))
+        plates = [{"index": i + 1, "hasGcode": False, "seconds": None, "filaments": [], "printerModel": None,
+                   "modelId": None, "hasThumbnail": f"Metadata/plate_{i + 1}.png" in names} for i in range(count)]
+    out["plates"] = plates or None
+    out["projectFilaments"] = filaments
+    if sliced:
+        out["kind"] = "slicedProject"
+        out["printerModel"] = sliced[0].get("printerModel")
+        out["estimate"] = _estimate(sliced[0].get("seconds"), None, None)
+    else:
+        out["kind"] = "project"
+    return out
+
+
+def _small(z: zipfile.ZipFile, name: str, limit: int) -> bytes | None:
+    try:
+        info = z.getinfo(name)
+    except KeyError:
+        return None
+    if info.file_size > limit:
+        return None
+    with z.open(info) as f:
+        return f.read(limit)
+
+
+# --- the library -------------------------------------------------------------------------------------------------------
+
+class Library:
+    def __init__(self, root: Path, max_bytes: int, max_file_bytes: int, eventlog: EventLog,
+                 broadcast: Callable[[str, dict], None]) -> None:
+        self.dir = root
+        self.incoming_dir = root / ".incoming"
+        self.index_path = root / "library.json"
+        self.max_bytes = max_bytes
+        self.max_file_bytes = max_file_bytes
+        self.eventlog = eventlog
+        self.broadcast = broadcast
+        self.items: dict[str, dict] = {}
+        self.busy: dict[str, str] = {}
+
+    # --- loading and saving ----------------------------------------------------------------------------------------
+    def load(self) -> None:
+        self.dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.dir, 0o700)
+        if self.incoming_dir.exists():
+            for f in self.incoming_dir.iterdir():
+                f.unlink(missing_ok=True)
+        self.incoming_dir.mkdir(mode=0o700, exist_ok=True)
+        try:
+            raw = json.loads(self.index_path.read_text(encoding="utf-8"))
+            items = raw.get("items", []) if isinstance(raw, dict) else []
+        except FileNotFoundError:
+            items = []
+        except (OSError, ValueError) as e:
+            log.error("library.json nicht lesbar (%s) – Bibliothek startet leer, Dateien bleiben", e)
+            aside = self.index_path.with_name(f"library.unreadable-{time.strftime('%Y%m%d-%H%M%S')}.json")
+            with contextlib.suppress(OSError):
+                os.replace(self.index_path, aside)
+            items = []
+        for it in items:
+            if not isinstance(it, dict) or not ID_RE.match(str(it.get("id", ""))) or it.get("format") not in FORMAT.values():
+                continue
+            if not self.path_of(it).is_file():
+                log.warning("Bibliothek: Datei von %s fehlt – Eintrag entfernt", it["id"])
+                continue
+            self.items[it["id"]] = it
+        known = set()
+        for it in self.items.values():
+            known.add(self.path_of(it).name)
+            known.add(f"{it['id']}.cover")
+        for f in self.dir.iterdir():
+            if f.is_file() and f.name not in known and f.name != "library.json" and not f.name.startswith("."):
+                log.warning("Bibliothek: Datei ohne Eintrag gelöscht: %s", f.name)
+                f.unlink(missing_ok=True)
+        self.save()
+
+    def save(self) -> None:
+        ordered = sorted(self.items.values(), key=lambda i: i["added"])
+        write_atomic(self.index_path, json.dumps({"version": 1, "items": ordered}, ensure_ascii=False).encode())
+
+    def emit(self) -> None:
+        self.broadcast("library", self.list_json())
+
+    # --- access ----------------------------------------------------------------------------------------------------
+    def path_of(self, it: dict) -> Path:
+        ext = {"stl": ".stl", "obj": ".obj", "3mf": ".3mf", "gcode": ".gcode"}[it["format"]]
+        return self.dir / f"{it['id']}{ext}"
+
+    def cover_path(self, it: dict) -> Path:
+        return self.dir / f"{it['id']}.cover"
+
+    def get(self, iid: str) -> dict:
+        it = self.items.get(iid) if ID_RE.match(iid or "") else None
+        if it is None:
+            raise item_not_found()
+        return it
+
+    def used_bytes(self) -> int:
+        return sum(it["size"] + it.get("coverSize", 0) for it in self.items.values())
+
+    def item_json(self, it: dict) -> dict:
+        iid = it["id"]
+        plates = None
+        if it.get("plates"):
+            plates = [{"index": p["index"], "hasGcode": p["hasGcode"], "seconds": p.get("seconds"),
+                       "filaments": p.get("filaments", []), "printerModel": p.get("printerModel"),
+                       "modelId": p.get("modelId"),
+                       "thumbnail": f"/api/library/{iid}/plates/{p['index']}.png" if p.get("hasThumbnail") else None,
+                       "problem": None} for p in it["plates"]]
+        return {"id": iid, "name": it["name"], "fileName": it["fileName"], "format": it["format"], "kind": it["kind"],
+                "size": it["size"], "added": it["added"], "source": it["source"],
+                "sourceName": SOURCES.get(it["source"], it["source"]), "sourceId": it.get("sourceId"),
+                "pageUrl": it.get("pageUrl"), "author": it.get("author"), "license": it.get("license"),
+                "cover": f"/api/library/{iid}/cover" if it.get("coverSize") else None,
+                "printerModel": it.get("printerModel"), "estimate": it.get("estimate"), "plates": plates,
+                "projectFilaments": it.get("projectFilaments"), "parentId": it.get("parentId"),
+                "busy": self.busy.get(iid)}
+
+    def list_json(self) -> dict:
+        items = sorted(self.items.values(), key=lambda i: i["added"], reverse=True)
+        return {"items": [self.item_json(i) for i in items], "usedBytes": self.used_bytes(), "maxBytes": self.max_bytes}
+
+    # --- busy ------------------------------------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def using(self, iid: str, label: str):
+        it = self.get(iid)
+        if iid in self.busy:
+            raise ApiError(409, "item_busy", f"„{it['name']}“ wird gerade benutzt (Import, Slicen oder Senden). Bitte warten.")
+        self.busy[iid] = label
+        self.emit()
+        try:
+            yield it
+        finally:
+            self.busy.pop(iid, None)
+            if iid in self.items:
+                self.emit()
+
+    # --- space (15.2) ----------------------------------------------------------------------------------------------
+    def make_room(self, need: int) -> None:
+        """Deletes the oldest entries that are not busy until `need` more bytes fit; else 413 library_full."""
+        if need > self.max_bytes:
+            raise library_full()
+        changed = False
+        while self.used_bytes() + need > self.max_bytes:
+            candidates = sorted((i for i in self.items.values() if i["id"] not in self.busy), key=lambda i: i["added"])
+            if not candidates:
+                if changed:
+                    self.save()
+                    self.emit()
+                raise library_full()
+            victim = candidates[0]
+            self._remove(victim)
+            changed = True
+            self.eventlog.add("warning", f"Bibliothek voll – gelöscht: {victim['name']}", SOURCE)
+        if changed:
+            self.save()
+            self.emit()
+
+    # --- changes ---------------------------------------------------------------------------------------------------
+    def incoming(self, suffix: str = ".part") -> Path:
+        self.incoming_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return self.incoming_dir / f"{secrets.token_hex(8)}{suffix}"
+
+    async def add_file(self, tmp: Path, *, name: str, file_name: str, source: str, source_id: str | None = None,
+                       page_url: str | None = None, author: str | None = None, license: str | None = None,  # noqa: A002
+                       cover: bytes | None = None, parent_id: str | None = None, estimate: dict | None = None) -> dict:
+        """Checks the arrived file, makes room and moves it into the library. The temp file is gone afterwards."""
+        try:
+            ext = extension(file_name)
+            if ext is None:
+                raise not_a_model(file_name)
+            fmt = FORMAT[ext]
+            size = tmp.stat().st_size
+            if size > self.max_file_bytes:
+                raise filecheck.too_large(file_name, size, self.max_file_bytes)
+            try:
+                meta = await asyncio.to_thread(inspect, tmp, fmt)
+            except BadContent:
+                raise not_a_model(file_name) from None
+            cover = cover if cover and len(cover) <= COVER_LIMIT else None
+            self.make_room(size + (len(cover) if cover else 0))
+            iid = "l" + secrets.token_hex(8)
+            it = {"id": iid, "name": clean_name(name) or Path(file_name).stem[:120] or "Modell",
+                  "fileName": safe_file_name(file_name), "format": fmt, "kind": meta["kind"], "size": size,
+                  "added": round(time.time(), 3), "source": source, "sourceId": source_id, "pageUrl": page_url,
+                  "author": clean_name(author, 80) or None, "license": clean_name(license, 120) or None,
+                  "printerModel": meta["printerModel"], "estimate": estimate or meta["estimate"],
+                  "plates": meta["plates"], "projectFilaments": meta["projectFilaments"], "parentId": parent_id,
+                  "coverSize": 0}
+            target = self.path_of(it)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+            if cover:
+                write_atomic(self.cover_path(it), cover)
+                it["coverSize"] = len(cover)
+            self.items[iid] = it
+            self.save()
+            self.emit()
+            return it
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _remove(self, it: dict) -> None:
+        self.path_of(it).unlink(missing_ok=True)
+        self.cover_path(it).unlink(missing_ok=True)
+        self.items.pop(it["id"], None)
+
+    def delete(self, iid: str) -> None:
+        it = self.get(iid)
+        if iid in self.busy:
+            raise ApiError(409, "item_busy", f"„{it['name']}“ wird gerade benutzt (Import, Slicen oder Senden). Bitte warten.")
+        self._remove(it)
+        self.save()
+        self.emit()
+
+    def rename(self, iid: str, name) -> dict:
+        it = self.get(iid)
+        if not isinstance(name, str) or not (clean := clean_name(name)) or len(name.strip()) > 120:
+            from ..errors import invalid
+            raise invalid("Der Name muss 1–120 Zeichen lang sein.", "name")
+        it["name"] = clean
+        self.save()
+        self.emit()
+        return it

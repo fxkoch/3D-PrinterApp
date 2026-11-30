@@ -2,6 +2,8 @@
 
 Verbindliche Vorgabe für Aussehen, Texte und Abläufe der Website „MakerSlice“ auf dem Pi (netzpi). Die Website ersetzt den
 **Drucker-Teil** der iPhone-App und soll auf dem iPhone (Safari, auch als Home-Bildschirm-App) genauso aussehen.
+Version 0.2 ergänzt die Tabs **Entdecken** und **Bibliothek**, Slicen in der Cloud, Livestream teilen, Meldungen und die
+3D-Vorschau (Abschnitte 2, 3.2, 3.10–3.21; Schnittstelle API.md 13–20).
 
 ## 0. Referenz
 
@@ -10,6 +12,9 @@ Verbindliche Vorgabe für Aussehen, Texte und Abläufe der Website „MakerSlice
 | Aussehen, Texte, Reihenfolge | `App/MakerSlice/Views/Printer/` (PrintersView, PrinterDetailView, LivePrintView, PrinterEditView, LogView), `Views/Components/Theme.swift`, `Views/Components/ActivePrintBanner.swift`, `Views/Settings/SettingsView.swift` |
 | Abgeleitete Werte (Schritt, Ratschlag, Restzeit) | `Packages/MakerSliceCore/Sources/PrinterKit/PrintPhase.swift`, `PrintRecovery.swift`, `PrinterStatus.swift` |
 | Was die iPhone-App nicht hat (Temperatur einstellen, Dateien auf dem Drucker, Datei senden) | Android-Port `android/app/src/main/kotlin/de/makerslice/app/ui/PrinterDetailScreen.kt` (Texte und Grenzen), dargestellt im iOS-Look |
+| 0.2: Entdecken, Bibliothek | `Views/Discover/DiscoverView.swift` (Suche, Quelle, Sortierung, Ergebnis-Karten, Portal-Menü), `Views/Discover/ModelDetailView.swift` (Detail, Druckprofile, Dateien), `Model/Portals.swift`, `Views/Library/LibraryView.swift` |
+| 0.2: Slicen | `Views/Prepare/PrepareView.swift` (Panels „Drucker“, „Material (Druckköpfe)“, „Druck“, untere Leiste), `Views/Settings/CloudSetupView.swift` („Profi-Slicing“) |
+| 0.2: Zuschauerseite | `tools/remote-access/u1-live.py` (Aufbau, Texte, dunkles Aussehen) |
 | Systemoptik | Die App wird mit Xcode 26.3 (iOS-26-SDK) gebaut und läuft auf dem iPhone 16 Pro des Nutzers (iOS 27) im **Liquid-Glass-Look**. Gemessen im iOS-26.3-Simulator (iPhone 16 Pro, 402 × 874 pt, 3x): Systemfarben, Seitenrand 16 pt, Abschnittsradius 26 pt, Listenzeile 52 pt, Trennlinie 1 pt. |
 
 Regel: Ein CSS-Pixel entspricht einem iOS-Punkt (Safari, `width=device-width`). Alle Maße unten sind in px = pt.
@@ -157,7 +162,7 @@ Swatch-Ziffer: gerundet, 700, `Größe × 0.38` (36 → 13.7 px, 30 → 11.4 px)
   Bestätigen „Sichern“ 600). Zurück: Glas-Kreis mit `chevron.left`, ohne Text (Bedienhilfe-Name = Titel davor).
   Unter der Leiste weicher Übergang (Unschärfe + Ausblenden), wenn Inhalt darunter scrollt.
 - **Tab-Leiste** (iOS 26): schwebende Glas-Kapsel, 16 Rand seitlich, Höhe 62, Unterkante `max(env(safe-area-inset-bottom) − 12px, 8px)`
-  über dem Rand. Zwei Einträge gleich breit: Symbol 24 + Beschriftung 10/500. Gewählt: `--accent` mit heller Kapsel
+  über dem Rand. Zwei Einträge (ab 0.2 vier, Abschnitt 2) gleich breit: Symbol 24 + Beschriftung 10/500. Gewählt: `--accent` mit heller Kapsel
   (`--fill-3`) dahinter; sonst `--label`. Badge: roter Kreis 18 px mit weißem „!“ (11/700) oben rechts am Symbol.
 - **Blatt (Sheet)**: kommt von unten, oben ≈ 38 Radius, 10 px Abstand zum oberen sicheren Bereich, Hintergrund `--bg`,
   eigene Navigationsleiste; dahinter `--dim`. **Vollbild** (fullScreenCover, Live-Ansicht): deckt alles ab, eigene Leiste.
@@ -218,6 +223,28 @@ wie ein SF Symbol neben Text gleicher Größe. Farbe immer über `color`.
 | checkmark / checkmark.circle.fill / xmark.circle.fill | `check`, `check-circle-fill`, `xmark-circle-fill` | Auswahl, Erfolg, Fehler (Verbindungstest, Senden) | |
 | arrow.clockwise | `reload` | Erneut versuchen (optional als Symbol) | Pfeilkreis |
 | lock | `lock` | Hinweise (z. B. gesperrt) | Schloss |
+| magnifyingglass | `search` | Tab „Entdecken“, Suchfeld, „Keine Treffer“ | Lupe |
+| square.stack.3d.up | `stack` | Tab „Bibliothek“ | drei gestapelte Platten |
+| arrow.up.arrow.down | `sort` | Sortieren | zwei Pfeile gegenläufig |
+| safari | `compass` | Portale | Kompass |
+| globe | `globe` | Portal ohne eigenes Symbol | Globus |
+| heart | `heart` | Likes auf Karten | Herz |
+| arrow.down.circle | `download-circle` | Profil/Datei laden | Kreis mit Pfeil nach unten |
+| doc.badge.plus | `doc-plus` | Datei hochladen | Blatt mit Plus |
+| scalemass | `scale` | Gewicht (g) | Gewichtsstein |
+| square.grid.2x2 | `grid` | Platten | 2×2 Quadrate |
+| slider.horizontal.3 | `sliders` | Panel „Druck“ | drei Regler |
+| square.stack.3d.down.forward | `slice` | Slicen | gestapelte Schichten mit Pfeil |
+| cloud | `cloud` | Profi-Slicing | Wolke |
+| checkmark.shield | `shield-check` | Verbindung prüfen | Schild mit Haken |
+| antenna.radiowaves.left.and.right | `broadcast` | Livestream teilen | Antenne mit Wellen |
+| link | `link` | öffentlicher Link | Kettenglied |
+| doc.on.doc | `copy` | Link kopieren | zwei Blätter |
+| bell / bell.badge | `bell`, `bell-badge` | Meldungen, Protokolleintrag einer Meldung | Glocke; mit Punkt |
+| person.crop.circle | `person` | MakerWorld-Konto | Kopf im Kreis |
+| pencil | `pencil` | Umbenennen | Stift |
+| rotate.3d | `rotate3d` | 3D-Ansicht zurücksetzen | Würfel mit Drehpfeil |
+| arrow.down.doc | `doc-down` | Auf das iPhone laden | Blatt mit Pfeil nach unten |
 
 App-Symbol (`printer.fill` auf Blau) siehe 5.
 
@@ -252,6 +279,27 @@ nur Überblenden.
   `#/neu` Blatt „Drucker hinzufügen“ · `#/protokoll` · `#/drucker/<id>/protokoll` · `#/einstellungen`.
 - Tab-Leiste mit zwei Einträgen: **Drucker** (`printer`, Badge „!“ bei ungesehenen Fehlern der letzten 24 h) und
   **Einstellungen** (`gearshape`). Die übrigen App-Tabs (Entdecken, Bibliothek, Claude) gibt es hier nicht.
+  **Ab 0.2** (wie die Tab-Leiste der App, ohne „Claude“): vier gleich breite Einträge in der Reihenfolge der App –
+  **Entdecken** (`search`), **Bibliothek** (`stack`, ohne Badge), **Drucker** (`printer`, Badge wie bisher),
+  **Einstellungen** (`gear`, Badge „!“ in `--orange` statt rot, wenn der
+  GitHub-Token in ≤ 14 Tagen abläuft oder abgelaufen ist). Start bleibt `#/` = Drucker (Lesezeichen und Home-Bildschirm
+  bleiben gültig).
+- Neue Routen (0.2): `#/entdecken` Tab · `#/entdecken/makerworld/<id>` bzw. `#/entdecken/printables/<id>` Blatt
+  Modelldetail · `#/bibliothek` Tab · `#/bibliothek/<id>` Blatt Eintrag · `#/bibliothek/<id>/slicen` Blatt Slicen ·
+  `#/drucker/<id>/teilen` Blatt Livestream teilen · `#/einstellungen/profi-slicing` · `#/einstellungen/makerworld` ·
+  `#/einstellungen/meldungen` · `#/einstellungen/freigaben`.
+
+### 2.1 Einsatzstellen für die neuen Views (F0, siehe API.md 13.2)
+
+| Wer ruft | Funktion | Datei |
+|---|---|---|
+| `app.js` (Tab Entdecken) | `discoverView()` → `{nav, body}`; Blatt: `openModel(source, id, {onClose})` | `views/discover.js`, `views/model.js` |
+| `app.js` (Tab Bibliothek) | `libraryView()`; Blätter `openItem(id, {onClose})`, `openSlice(id, {onClose})` | `views/library.js`, `views/item.js`, `views/slice.js` |
+| `app.js` (Blatt Teilen) | `openShare(printerId, {onClose})` | `views/share.js` |
+| `app.js` (Unterseiten Einstellungen) | `cloudSetupView()`, `accountView()`, `alertsView()`, `sharesView()` → `{nav, body}` | `cloudsetup.js`, `account.js`, `alerts.js`, `share.js` |
+| `views/settings.js` | `settingsRows()` je Datei → Array von Abschnitten (`ui.group`) | `cloudsetup.js`, `account.js`, `alerts.js`, `share.js`, `library.js` |
+| `views/detail.js` | `previewPanel(printer, state)`, `sharePanel(printer, state)` → Panel oder `null` | `preview.js`, `share.js` |
+| alle | `onEvent('library' \| 'import' \| 'sliceJob' \| 'share' \| 'funnel' \| 'preview', fn)`, `store.features` | `store.js` |
 - **Genau ein Drucker**: der Drucker-Tab zeigt sofort die Detailseite (wie `PrintersView`), ohne Zurück-Knopf. Werkzeugleiste
   dann: links „Protokoll“, rechts „Bearbeiten“ und „+“.
 - Daten kommen live per Server-Sent Events (siehe API.md); „Ziehen zum Aktualisieren“ entfällt (die App braucht es nur, weil sie
@@ -305,6 +353,8 @@ Abstand 12, in dieser Reihenfolge:
      printing → „Pause“ (`pause`), paused → „Fortsetzen“ (`play`); immer destruktiv „Abbrechen“ (`stop`).
    - Während ein Befehl läuft (`busy`): Knöpfe deaktiviert, darunter Kreisel + „‹Befehl› …“ caption (aus Android).
 4. Knopf `.borderedProminent` volle Breite „Live-Ansicht mit Kamera“ (`video`) → 3.3.
+   - **Neu 0.2, danach:** Panel „So wird es fertig“ (3D-Vorschau, 3.20) und Panel „Livestream teilen“ (3.18) – beide
+     nur bei laufendem/pausiertem Druck (nicht `isIdle`).
 5. **Panel „Temperaturen“** (`thermo`): Raster 3 Spalten: je Düse Metric „‹ist›° / ‹ziel›°“, Beschriftung „Düse T‹n›“ bei mehreren
    Düsen, sonst „Düse“ (`flame`); „Bett“ (`square-fill`); „Kammer“ mit Einzeltemperatur (`cube`), falls gemeldet.
    - Haube (U1 `purifier`): Trennlinie; „Haube: ‹Modus›“ subheadline 600 mit `wind`; Zeile Metric „‹n› %“ „Filterlüfter“
@@ -489,6 +539,282 @@ Großer Titel „Einstellungen“, Formular:
   anycubic-lan, anycubic_ha_local und Rinkhals.“; „Bambu-LAN-Protokoll nach OpenBambuAPI, bambulabs_api und ha-bambulab.“
 - Entfallen (gehören nicht zum Drucker-Teil oder brauchen die iPhone-App): Einstellungen ans Modell anpassen,
   Fernzugriff, Benachrichtigungen, KI-Assistent, Profi-Slicing, Standard-Einstellungen, Bibliothek.
+- **Ab 0.2** zwischen „Expertenmodus“ und „Zugang“ (Zeilen als **NavRow**: Beschriftung body, Wert rechts `--label-2`,
+  `chev-r` `--label-3`; ganze Zeile tippbar):
+  - Abschnitt „Slicen“: NavRow `cloud` „Profi-Slicing (OrcaSlicer)“ → „Eingerichtet“ / „Nicht eingerichtet“; bei
+    Token-Warnung zusätzlich `warn-fill` orange vor dem Wert → 3.16.
+  - Abschnitt „Modelle“: NavRow `person` „MakerWorld-Konto“ → „Angemeldet“ / „Nicht angemeldet“ → 3.17; Zeile `stack`
+    „Bibliothek“ → „‹1,2 GB› von 2 GB“ (ohne Chevron). Fuß: „Ist der Platz voll, löscht netzpi die ältesten Einträge.“
+  - Abschnitt „Meldungen“: NavRow `bell` „Meldungen über netzpi“ → „An“ / „Teilweise“ / „Aus“ → 3.19.
+  - Abschnitt „Livestream“ (nur wenn es Freigaben gibt): NavRow `broadcast` „Freigaben“ → „‹n› aktiv“ → Liste der
+    Freigaben (Zeilen wie 3.18 Kopf, rechts destruktiv „Beenden“).
+  - „Über“ zusätzlich: „Modelle von MakerWorld (Bambu Lab) und Printables (Prusa Research). Bilder und Dateien laufen über
+    netzpi.“ und „3D-Vorschau mit three.js (MIT-Lizenz).“
+  - Aus „Entfallen“ fallen damit Profi-Slicing, Bibliothek und Benachrichtigungen (als Meldungen über netzpi) weg.
+
+### 3.11 Entdecken (Tab)
+
+Wie `DiscoverView`:
+
+- Navigationsleiste: großer Titel „Entdecken“. Links Symbolknopf `sort` (Bedienhilfe „Sortieren“) → Aktionsblatt
+  „Sortierung“ mit „Relevanz“, „Beliebt“, „Neu“, „Bewertung“ (Häkchen vor der aktuellen; Vorgabe „Beliebt“). Rechts
+  Symbolknopf `compass` („Portale“) → 3.13.
+- Darunter Suchfeld (iOS-Suchleiste: Kapsel `--fill-3`, Höhe 36, `search` links, Platzhalter „Kostenlose Modelle suchen“,
+  `type="search"`, `enterkeyhint="search"`); Suchen beim Absenden, Leeren-Knopf rechts.
+- Segmentierte Auswahl „Alle“ · „MakerWorld“ · „Printables“ (Wechsel sucht neu).
+- Hinweise je Quelle (wenn eine ausfällt): Zeile `info` footnote `--label-2` „‹MakerWorld: Meldung›“.
+- **Ergebnis-Raster**: Spalten `repeat(auto-fill, minmax(160px, 1fr))`, Abstand 12, Rand 16. **Karte** (`ResultCard`):
+  `--surface`, Radius 12, Innenabstand 8; Bild 4:3 Radius 8 auf `--fill-3` (bis geladen; Fehler: `cube` `--label-3`
+  mittig), `loading="lazy"`; Titel subheadline 500, 2 Zeilen (Platz immer für 2); Zeile caption2 `--label-2`: Quelle links,
+  rechts `heart` + „4k“ (≥ 1000 → „‹n,n›k“ mit einer Nachkommastelle, sonst Zahl). Tippen → 3.12.
+- Mehr laden: beim Erreichen des Endes (IntersectionObserver), solange `more`; Kreisel unten.
+- Erster Aufruf: leere Suche (Trending/Beliebt). Keine Treffer: ContentUnavailableView `search` „Keine Treffer“ –
+  „Suche nach einem Begriff, z. B. „Kabelhalter“ oder „Vase“.“
+- Laufende Importe (von hier gestartet) zeigt die Bibliothek; nach dem Start eines Imports erscheint unten über der
+  Tab-Leiste kurz ein Glas-Hinweis „Wird in die Bibliothek geladen …“ (2,5 s).
+
+### 3.12 Modelldetail (Blatt)
+
+Wie `ModelDetailView`. Leiste: links „Schließen“, Titel „‹MakerWorld|Printables›“ (inline), rechts Symbolknopf `share`
+(Web Share mit `pageUrl`, sonst kopieren).
+
+- **Bilder**: waagrechtes Karussell (Scroll-Snap, je Bild volle Breite, 4:3, Radius 12, `--fill-3` bis geladen), kleine
+  Seitenpunkte darunter bei mehreren Bildern.
+- Titel title3 600; Zeile subheadline `--label-2`: „von ‹Autor›“ links, rechts StatusBadge „Kostenlos“ grün (bei `paid`
+  „Kostenpflichtig“ orange). Darunter caption `--label-2`: `heart` „‹4027›“ · `download-circle` „‹20 446›“ (Tausenderpunkt).
+- Abschnitt „Lizenz“ (footnote): Name; bei MakerWorld der Lizenztext (zuerst 3 Zeilen, schlichter Knopf „Mehr“).
+- Abschnitt „Beschreibung“: Text callout, zuerst 6 Zeilen, „Mehr“ klappt auf (Text nur als `textContent`).
+- **MakerWorld** – Abschnitt „Druckprofile“ (insetGrouped), je Profil (`ProfileRow`): Bild 56 × 56 Radius 8; Titel
+  subheadline 500 (2 Zeilen) + Badge „Standard“ blau bei `isDefault`; Zeile caption `--label-2` mit `clock` „‹1 h 47 min›“,
+  `grid` „‹3› Platten“ (nur > 1), `scale` „‹26› g“, Größe „‹1,1 MB›“; caption2 `--label-3` „Erstellt für ‹A1› – beim Slicen
+  wird es an deinen Drucker angepasst“; rechts `download-circle` `--accent` bzw. Kreisel/Fortschritt „‹42 %›“ während des
+  Imports. Ohne Konto: Abschnittsfuß „Zum Herunterladen von MakerWorld ist ein Bambu-Konto nötig.“ + schlichter Knopf
+  „Anmelden …“ → 3.17; Tippen auf ein Profil zeigt dann Dialog „Anmeldung nötig“ – Text `login_required` – „Anmelden“ /
+  „Abbrechen“.
+- **Printables** – Abschnitt „Dateien“: je Datei `doc` `--label-2`, Name (2 Zeilen), caption „‹0,6 MB›“ + bei G-Code Badge
+  „G-Code“; rechts subheadline 600 `--accent` „Laden“ bzw. Fortschritt. Nicht druckbare Dateien ausgegraut ohne „Laden“.
+  Keine druckbaren: `warn` orange „Keine druckbaren Dateien (STL/3MF/OBJ) gefunden.“
+- Laden: Ladezeile „Lade Details …“ mit Kreisel; Fehler: `warn` orange Meldung + schlichter Knopf „Im Browser öffnen“.
+- **Import fertig** (SSE `import` `done`): Dialog „In der Bibliothek“ – „„‹Name›“ liegt jetzt auf netzpi.“ – Knöpfe
+  „Slicen“ (Modell/Projekt, Standard) bzw. „Senden“ (G-Code), „Zur Bibliothek“, „OK“. Fehler: Dialog „Import
+  fehlgeschlagen“ mit der Meldung.
+
+### 3.13 Portale (Aktionsblatt)
+
+Glas-Aktionsblatt „Portale“, gruppiert mit Zwischentiteln footnote 600 `--label-2`: „Von den Druckerherstellern“,
+„Beliebt“, „Weitere Quellen“ (Reihenfolge und Texte aus `features.discover.portals`; in der ersten Gruppe kommt das Portal
+eines eingerichteten Druckermodells zuerst). Zeile: Symbol + Name (17 px `--accent`), darunter Notiz caption `--label-2`
+(2 Zeilen). Tippen öffnet die Seite in Safari (neuer Tab). Fuß footnote `--label-2`: „Was du dort herunterlädst, landet
+auf dem iPhone. In der Bibliothek über „+“ → „Datei hochladen“ auf netzpi legen.“ Letzte Zeile „Abbrechen“.
+
+### 3.14 Bibliothek (Tab)
+
+Wie `LibraryView`:
+
+- Großer Titel „Bibliothek“, rechts Symbolknopf `plus` („Datei hochladen“) → Dateiauswahl
+  (`accept=".stl,.3mf,.obj,.gcode,.gco,.g"`, mehrere erlaubt). Suchfeld „Bibliothek durchsuchen“ (filtert im Browser).
+- **Laufende Importe/Hochladen** oben als eigener Abschnitt „Wird geladen“: Zeile mit Kreisel, Name, lineare Anzeige und
+  Text footnote (`ImportJob.text` bzw. „Zum Pi hochladen … ‹n› % · ‹a› von ‹b›“), rechts schlichter Knopf „Abbrechen“.
+  Fehler bleiben mit `xmark-octagon` rot und „OK“ stehen.
+- Liste insetGrouped, neueste zuerst, Zeile (`LibraryRow`): Bild 52 × 52 Radius 8 (ohne Bild: `cube` title3 `--label-3` auf
+  `--fill-3`); Name body 500 (2 Zeilen); caption `--label-2` „‹Printables› · ‹29.11.26› · ‹STL› · ‹0,6 MB›“; bei G-Code
+  zusätzlich caption2 `--label-2` „für ‹Snapmaker U1› · ‹1 h 5 min› · ‹12 g›“; rechts `chev-r`. Tippen → 3.15.
+- Fuß: „‹1,2 GB› von 2 GB belegt. Ist der Platz voll, werden die ältesten Einträge automatisch gelöscht.“
+- Leer: ContentUnavailableView `cube` „Noch keine Modelle“ – „Suche unter „Entdecken“ kostenlose Modelle oder lade 3MF-,
+  STL-, OBJ- oder G-Code-Dateien hoch.“ – Knopf „Datei hochladen“.
+- Hochladen: STL/OBJ/G-Code mit gzip gepackt (wie 3.5), 3MF ungepackt; je Datei ein Eintrag in „Wird geladen“. Ungeeignete
+  Endung: Dialog „Datei nicht geeignet“ – „„‹Name›“ ist kein Modell. Erlaubt sind STL, 3MF, OBJ und G-Code.“ Während des
+  Hochladens „Seite bitte offen lassen, bis der Pi die Datei hat.“
+
+### 3.15 Bibliothekseintrag (Blatt)
+
+Leiste: links „Fertig“, Titel „‹Name›“ (inline, gekürzt), rechts Symbolknopf `pencil` („Umbenennen“) → Dialog
+„Umbenennen“ mit Textfeld, „Sichern“ / „Abbrechen“.
+
+- Großes Bild (4:3, Radius 12; ohne Bild `cube` auf `--fill-3`; bei 3MF mit Plattenbild das Bild der Platte 1).
+- Liste „Angaben“: „Quelle“ → „‹Printables›“ (mit `pageUrl`: schlichter Knopf „Seite öffnen“), „Autor“, „Lizenz“,
+  „Format“ → „‹STL› · ‹0,6 MB›“, „Hinzugefügt“ → „‹29.11.26, 14:05›“; G-Code: „Für“ → „‹Snapmaker U1›“, „Schätzung“ →
+  „‹1 h 5 min› · ‹12 g› · ‹120› Schichten“; Cloud-Ergebnis: „Geslict aus“ → „‹Modellname›“.
+- **Aktionen**:
+  - `kind` `model`/`project`: `.borderedProminent` groß volle Breite „Slicen“ (`slice`) → 3.16. Darunter caption
+    `--label-2` „Mit dem echten OrcaSlicer in der Cloud (GitHub). Für Bambu-Drucker in Bambu Studio slicen.“ Ist
+    Cloud-Slicing nicht eingerichtet: Knopf deaktiviert und schlichter Knopf „Profi-Slicing einrichten …“.
+  - `kind` `gcode`/`slicedProject`: `.borderedProminent` groß „An Drucker senden“ (`printer-fill`) → Aktionsblatt „An welchen
+    Drucker?“ (Zeilen „‹Name› · ‹Zustand›“, Offline ausgegraut) → bei mehreren Platten Blatt „Platte wählen“ (3.5 Nr. 2) →
+    Dialog „„‹Name›“ senden?“ (3.5 Nr. 3, ohne den Hinweis zum Hochladen vom iPhone) → Fortschrittskarte im Blatt
+    (3.5 Nr. 4 ab „An den Drucker senden …“). Modellprüfung vorher über `POST /api/library/{id}/check`.
+  - schlichte Knöpfe untereinander: `doc-down` „Auf das iPhone laden“ (Download), destruktiv `trash` „Löschen“ → Aktionsblatt
+    „„‹Name›“ löschen?“ – „Die Datei wird auf netzpi gelöscht.“ – destruktiv „Löschen“. Während `busy`: Aktionen
+    deaktiviert, Kreisel + „‹Import|Slicen|Senden› läuft …“ caption.
+
+### 3.16 Slicen (Blatt) und Profi-Slicing (Einstellungen)
+
+**Blatt „Slicen“** (Aufbau wie `PrepareView`, Teilmenge). Leiste: links „Abbrechen“, Titel „Slicen“. Inhalt auf `--bg`,
+Panels mit Abstand 12:
+
+1. **Kopf** (ohne Panel): Bild 56 × 56 Radius 8, „‹Name›“ headline, caption `--label-2` „‹STL› · ‹0,6 MB›“.
+2. **Panel „Drucker“** (`printer`): Segmente „U1“ · „Kobra S1“ (`features.cloud.printers`, Kurznamen aus `models`); darunter
+   der passende eingerichtete Drucker: Punkt grün/grau + „‹Name›“ subheadline + rechts „‹Zustand›“ caption `--label-2`;
+   gibt es mehrere dieses Modells, Menü-Picker. Ohne: caption `--label-2` „Kein ‹Snapmaker U1› eingerichtet – du kannst
+   trotzdem slicen und den G-Code später senden.“
+3. **Panel „Material (Druckköpfe)“** (U1) bzw. „Material (ACE Pro)“ (Kobra S1) (`hexgrid`): vier Swatches 34 nebeneinander
+   (Farbe, Ziffer „1“–„4“, ausgewählt = genutzt), darunter Typ caption2 500. Tippen → Aktionsblatt „Kopf ‹n›“ bzw. „Fach
+   ‹n›“ mit den Typen aus `features.cloud.materials` (Häkchen) und „Nicht genutzt“ (nur wenn nicht gebraucht). Weicht die
+   Wahl vom eingelegten Material ab: schlichter Knopf caption mit `download-circle` „Eingelegtes Material übernehmen: ‹PLA ·
+   PETG · leer · PLA›“. Vorgabe = eingelegte Filamente aus dem Status (Typ und Farbe), sonst PLA `#FCE94F`. Text caption
+   `--label-2` „Tippe auf einen Kopf, um das Material zu wählen.“
+   - STL/OBJ: Zeile „Druckt mit“ + Segmente „1“ „2“ „3“ „4“ (Vorgabe: erster belegter Kopf).
+   - 3MF-Projekt: je Projektfilament caption „Filament ‹i› (‹PLA›, Swatch 16 in Projektfarbe) → Kopf ‹i›“; mehr als vier:
+     Text `too_many_filaments` rot, Knopf „Slicen“ aus.
+4. **Panel „Druck“** (`sliders`):
+   - „Oberfläche“ subheadline + Segmente „Schnell“ „Standard“ „Fein“; darunter Hinweis caption `--label-2` (Texte aus
+     `features.cloud.qualities[].hint`).
+   - Stepper-Zeile „‹2› Wände“ (1–10).
+   - Zeile „Füllung“: rechts Menü „‹Gitter›“ (Muster) und „‹15› %“; darunter Schieberegler 0–100 in 5er-Schritten
+     (`<input type="range">` im iOS-Look: Spur 4 px `--fill-1`, gefüllt `--accent`, Griff weiß 28 px mit Schatten).
+   - Menü-Picker „Stützen“ („Aus“, „Nur vom Druckbett“, „Überall“).
+   - Toggle „Brim (Haftrand)“.
+   - Menü-Picker „Druckplatte“ (`features.cloud.plateTypes`).
+   - Nur 3MF: Menü-Picker „Platte“ („Platte 1“ … mit Bild 24 × 24), Toggle „Auf der Platte neu anordnen“ mit Fuß „Nur
+     nötig, wenn das Projekt für einen anderen Drucker angelegt wurde und Teile über den Rand ragen.“
+   - Zeile caption2 tabular `--label-3`: „0,20 mm Schichten · 2 Wände · 15 % Gitter“.
+5. **Hinweis** caption `--label-2` mit `cloud`: „Wird mit dem echten OrcaSlicer auf GitHub geslict – meist 1–3 Minuten.
+   Die Seite darf dabei zu sein.“ Bei öffentlichem Repository zusätzlich `warn` orange: „Das Repository ist öffentlich:
+   Modell, Einstellungen und G-Code sind dort drei Tage lang für alle sichtbar.“
+
+**Untere Leiste** (Glas `--material`, wie `bottomBar`): Zustand
+- bereit: `.borderedProminent` groß volle Breite „In der Cloud slicen“ (`slice`);
+- läuft: lineare Anzeige (`progress`) mit Text footnote („OrcaSlicer rechnet … 74 s“), rechts schlichter Knopf „Abbrechen“;
+  schlichter Knopf caption „Lauf auf GitHub ansehen“ (öffnet `runUrl`), sobald bekannt;
+- Fehler: `xmark-octagon` rot callout mit der Meldung, `.bordered` „Erneut versuchen“;
+- fertig: Zeile Metrics `clock` „‹1 h 5 min›“ · `scale` „‹12,4 g›“ · `layers` „‹120› Schichten“; caption2 `--label-2`
+  „Gesliced mit OrcaSlicer (Cloud) · in der Bibliothek als „‹KLAMMA_0.20mm.gcode›““; Warnungen (falls `warnings`) als
+  schlichter Knopf „‹n› Hinweise von OrcaSlicer“ → Dialog mit der Liste; Knöpfe `.borderedProminent` groß „Drucken“
+  (`printer-fill`) und `.bordered` „Nur hochladen“ (`doc-up`) → wie 3.15 „An Drucker senden“ mit dem gewählten Drucker.
+  Ohne eingerichteten Drucker nur „Zur Bibliothek“.
+
+**Einstellungen → „Profi-Slicing“** (`#/einstellungen/profi-slicing`, Navigationstitel „Profi-Slicing“, Formular wie
+`CloudSetupView`):
+
+- Abschnitt ohne Titel, callout: „Für knifflige Modelle nutzt MakerSlice den echten OrcaSlicer – er läuft kostenlos auf
+  einem GitHub-Rechner. netzpi lädt das Modell mit deinen Einstellungen hoch, OrcaSlicer rechnet mit den offiziellen
+  Profilen von Snapmaker bzw. Anycubic und der fertige G-Code kommt zurück in die Bibliothek (ca. 1–3 Minuten).“
+- Abschnitt „GitHub“: Textfeld „Repository (Besitzer/Name)“ (Vorgabe „fxkoch/3D-PrinterApp“), Geheimfeld „Zugangs-Token“
+  (gespeichert: Platzhalter „Gespeichert – leer lassen zum Behalten“ + schlichter Knopf „Entfernen“, wie 3.4), Textfeld
+  „Branch mit dem Workflow (leer = Standard)“. Fuß: „Der Token liegt nur auf netzpi (nur für den Dienst lesbar) und wird nie
+  angezeigt oder an den Browser geschickt.“ Rechts oben in der Leiste „Sichern“ (600).
+- Abschnitt „Token“ (nach dem ersten Prüfen): Zeile „Gültig bis“ → „‹31.12.26› (noch ‹31› Tage)“ bzw. „ohne
+  Ablaufdatum“; `tokenWarning` als Zeile `warn-fill` orange footnote. Zeile „Sichtbarkeit“ → „Privat“ / „Öffentlich“; bei
+  öffentlich Fuß orange: „Aufträge in einem öffentlichen Repository sind für alle sichtbar (Modell, Einstellungen und
+  G-Code, drei Tage lang). Besser ein privates Repository nehmen – dort sind 2000 Minuten im Monat kostenlos.“
+- Abschnitt: Knopf-Zeile `shield-check` „Verbindung prüfen“ (Kreisel während der Prüfung; deaktiviert ohne Repository oder
+  Token); Ergebnis callout `check-circle-fill` grün „‹Bereit – Workflow gefunden (Branch „main“).›“ bzw. `warn-fill` orange
+  mit der Meldung.
+- Abschnitt „So richtest du es ein (einmalig)“, Schritte mit Nummernkreis 20 (caption 700 auf `--accent` 15 %):
+  1. „Ein Repository mit dem Workflow „Cloud slice“ (.github/workflows/cloud-slice.yml und tools/cloudslice/) in deinem
+     GitHub-Konto, z. B. „fxkoch/3D-PrinterApp“ – am besten privat. Liegt der Workflow noch nicht im Haupt-Branch, oben
+     den Branch eintragen.“
+  2. „Auf github.com: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.“
+  3. „Nur dieses Repository auswählen. Berechtigungen: „Contents“ und „Actions“ jeweils Read and write. Ein Ablaufdatum
+     setzen (z. B. 90 Tage) – netzpi erinnert rechtzeitig.“
+  4. „Token kopieren, oben einfügen, „Verbindung prüfen“ tippen.“
+  5. „In der Bibliothek ein Modell öffnen und „Slicen“ tippen.“
+- Abschnitt „Gut zu wissen“ footnote `--label-2`: „• Für private Repositories sind 2000 Minuten pro Monat kostenlos,
+  öffentliche unbegrenzt. Ein Auftrag dauert meist 1–3 Minuten.“ „• Aufträge liegen im Branch „slice-jobs“ und werden nach
+  drei Tagen automatisch gelöscht.“ „• Für Bambu-Drucker hat der Cloud-Slicer noch keine Profile.“
+
+### 3.17 MakerWorld-Konto (Einstellungen)
+
+`#/einstellungen/makerworld`, Navigationstitel „MakerWorld-Konto“. Formular:
+
+- Nicht angemeldet: Abschnitt „Bambu-Lab-Konto“: Textfeld „E-Mail“ (`type="email"`, `autocomplete="username"`),
+  Geheimfeld „Passwort“ (`autocomplete="current-password"`); Knopf-Zeilen „Anmelden“ (600) und „Stattdessen Code per
+  E-Mail“ (für Konten mit Google/Apple-Anmeldung). Fuß: „MakerWorld gibt Modelle nur angemeldet heraus. Die Anmeldung läuft
+  über dein Bambu-Lab-Konto; netzpi speichert nur den Zugangs-Token (nur für den Dienst lesbar), nie das Passwort.“
+- Schritt Code: Abschnitt mit Text „Bambu Lab hat einen Code an ‹E-Mail› geschickt.“ bzw. „Code aus deiner
+  Authenticator-App (Zwei-Faktor-Anmeldung).“, Zahlenfeld „Code“ (`inputmode="numeric"`, `autocomplete="one-time-code"`),
+  Knopf „Bestätigen“, schlichter Knopf „Neuen Code schicken“ (nur E-Mail-Code).
+- Angemeldet: Zeilen „Angemeldet als“ → „‹f…@example.org›“, „Gültig bis“ → „‹28.02.27›“ (≤ 7 Tage orange); destruktive
+  Knopf-Zeile „Abmelden“ → Aktionsblatt „Von MakerWorld abmelden?“ – „netzpi löscht den Zugangs-Token.“ – „Abmelden“.
+- Fehler als callout rot unter dem Abschnitt (Texte `bambu_rejected`, `rate_limited`).
+
+### 3.18 Livestream teilen (Panel, Blatt, Freigaben)
+
+**Panel „Livestream teilen“** (`broadcast`) im Druckerdetail, nur bei laufendem/pausiertem Druck:
+
+- Toggle-Zeile „Livestream teilen“. Aus → an: Blatt (unten). An → aus: Aktionsblatt „Livestream beenden?“ – „Der Link
+  funktioniert danach nicht mehr.“ – destruktiv „Beenden“.
+- An: Zeile „‹Titel›“ subheadline 600 (schlichter Knopf `pencil` daneben → Dialog „Titel ändern“); darunter `Share.text`
+  caption `--label-2` (mit Kreisel, solange „wird eingeschaltet“). Sobald `url` da ist: **Kopierfeld** (Kapsel `--fill-3`,
+  Link in `ui-monospace` 13 px, eine Zeile mit Auslassung in der Mitte) und Reihe `.bordered` `copy` „Link kopieren“
+  (danach 2 s „Kopiert“) und `share` „Teilen …“ (Web Share API mit Titel und Link; fehlt sie, nur Kopieren).
+- Fuß caption `--label-2`: „Jeder mit dem Link sieht Kamera, Fortschritt und die 3D-Vorschau dieses Drucks – ohne
+  Anmeldung, ohne Druckername und ohne Adresse. Höchstens drei Personen gleichzeitig. Der Link endet 1 Stunde nach dem
+  Druck.“
+- Funnel-Fehler: `warn-fill` orange footnote mit `FunnelState.message`.
+
+**Blatt „Livestream teilen“** (`#/drucker/<id>/teilen`): Leiste links „Abbrechen“, Titel „Livestream teilen“, rechts
+„Teilen“ (600). Formular: Abschnitt „Titel auf der Seite“ mit Textfeld (Vorgabe: Dateiname ohne Pfad und Endung,
+höchstens 80 Zeichen); Fuß: „Den Titel sehen alle mit dem Link. Druckername, Adresse und andere Dateien bleiben verborgen.“
+Abschnitt ohne Titel, footnote `--label-2`: „netzpi schaltet dafür eine öffentliche Adresse ein (Tailscale Funnel, nur für
+diese Seite) und schaltet sie wieder aus, sobald kein Link mehr gilt.“
+
+**Freigaben** (`#/einstellungen/freigaben`, Titel „Freigaben“): je Freigabe Zeile „‹Titel›“ body, caption `--label-2`
+„‹Druckername› · ‹Share.text›“, rechts destruktiver `.bordered` „Beenden“ (Aktionsblatt wie oben). Abgelaufene/beendete
+der letzten 24 h ausgegraut darunter. Fuß: „Öffentliche Adresse: ‹an|aus›“.
+
+### 3.19 Meldungen (Einstellungen)
+
+`#/einstellungen/meldungen`, Titel „Meldungen über netzpi“:
+
+- Abschnitt ohne Titel, callout: „netzpi schickt Auffälligkeiten während eines Drucks per Telegram (mit Kamerabild).
+  Jede Art kommt höchstens alle 10 Minuten.“
+- Abschnitt „Melden bei“: vier Toggle-Zeilen aus `features.alerts.groups` – Beschriftung `name` body, darunter `detail`
+  caption `--label-2` (Zeile dann ≥ 60 hoch). Änderung speichert sofort (`PUT /api/alerts`).
+- Abschnitt „Zustand“: Zeile `spool.text` (grün `check-circle-fill` bei vorhanden, sonst `warn-fill` orange), Zeile
+  „Letzte Stunde“ → „‹2› Meldungen“; Knopf-Zeile `bell` „Testmeldung senden“ → Ergebnis callout. Fuß: „Alle Meldungen
+  stehen auch im Protokoll (mit Glocke).“
+- Im Protokoll (3.9) haben Meldungs-Einträge (`alert != null`) das Symbol `bell` in der Stufenfarbe statt `info`/`warn`/
+  `xmark-octagon`.
+
+### 3.20 3D-Vorschau „So wird es fertig“
+
+**Panel** (`cube`, Titel „So wird es fertig“) im Druckerdetail (und als Karte auf der Zuschauerseite, 3.21):
+
+- Zeichenfläche volle Breite, Höhe `min(75vw, 360px)`, Radius 8, Hintergrund `--fill-3`; `touch-action: none` nur auf der
+  Fläche (die Seite scrollt außerhalb weiter). Startansicht: schräg von vorn oben (Azimut −35°, Höhe 30°), alles im Bild.
+- Darstellung: gedruckter Teil in der Filamentfarbe (Linien 1 px, voll deckend), der Rest durchsichtig (`--label` bei
+  Deckkraft 0.12), Bauplatte als Rahmen `--label-3` und Raster 10 mm `--separator`. Mehrfarbige Läufe mit bekanntem
+  Kopf in dessen Farbe.
+- Oben rechts auf der Fläche Glas-Kreis 32 `rotate3d` („Ansicht zurücksetzen“). Unten links caption2 tabular auf Glas-Kapsel
+  „Schicht ‹120› / ‹200›“.
+- Darunter caption `--label-2`: „Farbig: schon gedruckt · durchsichtig: kommt noch. Ziehen zum Drehen, mit zwei Fingern
+  zoomen.“ Bei Ausweichweg (Flag) zusätzlich „Vereinfacht: alle Bahnen, ausgedünnt.“
+- Zustände: `loading` Kreisel + `text` mittig auf der Fläche; `unavailable` nur der Text caption `--label-2` (ohne Fläche);
+  `failed` footnote orange; `none` → Panel ausgeblendet.
+- Gezeichnet wird nur, solange das Panel sichtbar ist (IntersectionObserver) und nur bei Änderung. Das Panel lädt die
+  Daten einmal je `key` (ETag), die Schicht kommt aus dem Live-Status.
+
+### 3.21 Öffentliche Zuschauerseite (`web/live/`)
+
+Aufbau, Texte und dunkles Aussehen wie `u1-live.py` (eigene `live.css`, nicht `app.css`; `color-scheme: dark`, Farben
+`--bg #111315`, `--card #1b1e21`, `--text #e8eaec`, `--muted #9aa1a8`, `--accent #4fb37a`; Schrift system-ui):
+
+- `<title>` und Überschrift: der gewählte Titel; `<meta name="robots" content="noindex">`, `<meta name="referrer"
+  content="no-referrer">`.
+- Kamera 16:9, Radius 12, schwarz, Bild `object-fit: contain`; Ecke unten rechts Hinweis „Kamera startet …“ / „live“ (Bild
+  < 10 s alt) / „Bild von vor ‹n› s|min“. Nächstes Bild erst, wenn das vorige geladen ist, frühestens nach 1,2 s, nur
+  solange die Seite sichtbar ist.
+- Karte: Zustand groß („Druckt“, „Pausiert“, „Fertig“, „Abgebrochen“, „Fehler“, „Wartet auf den Start“) und rechts „‹42,3› %“;
+  Balken; Raster „Restzeit“, „Fertig um“, „Läuft seit“, „Schicht“ („‹12› / ‹200›“), „Düse“, „Bett“ („‹214› °C / ‹215› °C“).
+  Status alle 5 s.
+- Karte „So wird es fertig“ mit derselben 3D-Ansicht (3.20, `preview3d.js` aus dem eigenen Ordner), sobald
+  `preview.ready`.
+- Fuß: „Nur zum Zuschauen. Das Bild kommt etwa einmal pro Sekunde.“
+- Hinweise statt der Karte: beendet „Der Druck ist ‹fertig|abgebrochen›. Diese Seite ist noch bis ‹15:42› erreichbar.“;
+  voll (429) „Gerade schauen schon drei Personen zu. Bitte später noch einmal versuchen.“ (neuer Versuch nach 30 s);
+  keine Verbindung „Keine Verbindung“; Link ungültig/abgelaufen (404 auf `status.json`) „Dieser Link gilt nicht mehr.“
+- Nichts lädt von fremden Servern; keine Cookies, kein `localStorage`; nur Lesen.
 
 ## 4. Bestätigungen und Grenzen
 
@@ -505,6 +831,14 @@ Großer Titel „Einstellungen“, Formular:
 | Datei senden | Dialog „„‹Name›“ senden?“ | Dateitypen `.gcode .gco .g .3mf`; höchstens **512 MB** (ungepackt, Server-Einstellung); Druckermodell muss passen; „Hochladen und drucken“ nur ohne laufenden Druck |
 | Drucker entfernen | Dialog „„‹Name›“ entfernen?“ – „Der Drucker verschwindet nur aus MakerSlice Web; am Drucker selbst ändert sich nichts.“ – destruktiv „Entfernen“ – „Abbrechen“ | – |
 | Protokoll leeren | Aktionsblatt „Protokoll leeren?“ | – |
+| Modell importieren (0.2) | keine (es kommt nur in die Bibliothek) | MakerWorld nur angemeldet; höchstens 2 Importe gleichzeitig; Platz 2 GB, älteste zuerst gelöscht |
+| Bibliothekseintrag löschen | Aktionsblatt „„‹Name›“ löschen?“ | nicht während Import/Slicen/Senden |
+| In der Cloud slicen | keine (Knopf „In der Cloud slicen“) | nur U1/Kobra S1; ein Auftrag zur Zeit; Modell ≤ 75 MB (anderer Kopf als 1: ≤ 50 MB) |
+| Drucken aus Bibliothek/Slicen | Dialog „„‹Name›“ senden?“ wie 3.5 | Modellprüfung wie 7.5; „Hochladen und drucken“ nur ohne laufenden Druck |
+| Livestream teilen | Blatt „Livestream teilen“ (Titel) | nur während eines Drucks; endet 1 h nach dem Druck, spätestens nach 48 h |
+| Livestream beenden | Aktionsblatt „Livestream beenden?“ | – |
+| Von MakerWorld abmelden | Aktionsblatt „Von MakerWorld abmelden?“ | – |
+| Testmeldung | keine | höchstens 3 je Stunde |
 
 Zum Vergleich App-Grenzen: Android liest gewählte Dateien in den Speicher (höchstens `min(Speicher/4, 200 MB)`); die iPhone-App
 sendet nur selbst geslicten G-Code. Die Website schreibt auf die SD-Karte des Pi und braucht diese Grenze nicht.
@@ -532,6 +866,11 @@ Hintergrund `#1F6FEB`): Druckplatte und drei Schichten in Weiß (100 / 100 / 80 
 | Fehlerdialog-Titel „‹Verb› fehlgeschlagen“ (z. B. „Pausieren fehlgeschlagen“) | Die App setzt den Protokolltext davor („Druck pausiert fehlgeschlagen“). |
 | Offline-/Leerzustand-Texte nennen „netzpi“ statt „iPhone“/„WLAN“ | Die Seite läuft auf dem Pi. |
 | Entfallen: Kalibrieren, Druckproblem lösen, Kalibrierdaten, Filament prüfen/bedienen, Trocknen, Mitteilungen | Nicht im gewählten Umfang „Drucker-Zentrale“. |
+| 0.2: Kein eingebauter Browser für Portale; MakerWorld über eigene Suche + Bambu-Konto statt WKWebView-Cookies | Eine Website kann keine fremde Seite mit Login einbetten. Suche/Details gehen ohne Login direkt (API.md 14.1), der Download mit dem Bambu-Token (15.6). Andere Portale öffnen in Safari; deren Downloads kommen über „Datei hochladen“. |
+| 0.2: Slicen nur in der Cloud (OrcaSlicer), nur U1/Kobra S1; keine Anordnung, kein Drehen/Skalieren, kein „Ziel“-Menü, keine Empfehlungen | Der Pi hat keinen eigenen Slicer; OrcaSlicer legt STL/OBJ selbst auf die Platte (`arrange`). Teilmenge der Einstellungen wie verlangt. |
+| 0.2: Bibliothek ohne Werkstatt, Scan, Foto → Form, Vorlagen, Testwürfel | Gehören zur iPhone-App. |
+| 0.2: Zuschauerseite dunkel im Stil von `u1-live.py`, nicht im iOS-Look | Vorgabe; sie ist eine eigenständige öffentliche Seite ohne Hub-Dateien. |
+| 0.2: Kein „Claude“-Tab | Nicht im Umfang. |
 
 ## 7. Offene Prüfpunkte
 

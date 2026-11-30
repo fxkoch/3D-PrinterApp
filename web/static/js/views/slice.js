@@ -1,0 +1,369 @@
+// Slice sheet (DESIGN.md 3.16, API.md 16.3/16.5): a subset of the app's PrepareView – printer, material per head
+// (defaults from the filaments the printer reports), surface/walls/infill/supports/brim/plate type – then the real
+// OrcaSlicer on GitHub with live progress, estimate, and sending the result like the library (3.15).
+
+import { h, icon, morph, safeColor } from '../dom.js';
+import * as ui from '../ui.js';
+import * as fmt from '../format.js';
+import { get, post, del } from '../api.js';
+import { store, changed, library, libraryItem, putFeature, resource } from '../store.js';
+import { sendLocal, libSendCard, isLibSending } from '../send.js';
+import { formatLine, coverOf } from './library.js';
+
+const ACTIVE = ['preparing', 'uploading', 'queued', 'slicing', 'downloading'];
+const DEFAULT_COLOR = '#FCE94F';
+const FIELDS_3MF = ['project'];
+
+const cloud = () => store.session.features?.cloud ?? null;
+const modelInfo = (id) => store.session.models.find((m) => m.id === id) ?? null;
+const printersOf = (model) => store.printers.filter((p) => p.model === model);
+const isOnline = (p) => !!(store.states[p.id]?.online && store.states[p.id]?.status);
+
+// Printer types are free text ("PLA+", "PETG-HF") – map them onto the cloud materials.
+function normalizeType(t) {
+  const mats = cloud()?.materials ?? ['PLA'];
+  const u = String(t ?? '').trim().toUpperCase();
+  if (!u) return mats[0];
+  const exact = mats.find((m) => m.toUpperCase() === u);
+  if (exact) return exact;
+  const pre = mats.filter((m) => u.startsWith(m.toUpperCase())).sort((a, b) => b.length - a.length)[0];
+  return pre ?? mats[0];
+}
+
+// Filaments loaded in the printer (heads of the U1, ACE slots of the Kobra S1), 4 entries.
+function loadedOf(printerId) {
+  const s = printerId ? store.states[printerId]?.status : null;
+  const out = [null, null, null, null];
+  (s?.filaments ?? []).slice(0, 4).forEach((f, i) => {
+    if (f?.present) out[i] = { type: normalizeType(f.type), color: safeColor(f.color) ?? DEFAULT_COLOR };
+  });
+  return out;
+}
+
+const sameFil = (a, b) => (a?.type ?? null) === (b?.type ?? null) && (a?.color ?? null) === (b?.color ?? null);
+const label = (f) => (f ? f.type : 'leer');
+
+export function openSlice(itemId, { onClose }) {
+  const sheet = ui.presentSheet({ label: 'Slicen', onDismiss: onClose });
+  sheet.sheet.classList.add('slice-sheet');
+  let node = h('div');
+  sheet.body.append(node);
+  let barNode = h('div');
+  const barWrap = h('div', { class: 'slice-bar' }, barNode);
+  sheet.sheet.append(barWrap);
+  let closed = false;
+  let F = null;
+  let fetched = null;
+  let submitting = false;
+  // Attach to a job for this model that is still running (sheet opened again).
+  let jobId = Object.values(store.features.sliceJobs).filter((j) => j.itemId === itemId && ACTIVE.includes(j.state))
+    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]?.id ?? null;
+
+  if (!libraryItem(itemId)) get(`/api/library/${itemId}`).then((r) => { fetched = r.item; render(); }, () => {});
+  const current = () => libraryItem(itemId) ?? fetched;
+  const is3mf = (item) => FIELDS_3MF.includes(item.kind);
+
+  function chooseModel() {
+    const c = cloud();
+    const online = store.printers.filter((p) => c.printers.includes(p.model)).sort((a, b) => Number(isOnline(b)) - Number(isOnline(a)));
+    return online[0]?.model ?? c.printers[0];
+  }
+
+  function initForm(item) {
+    const c = cloud();
+    const d = c.defaults;
+    const model = chooseModel();
+    const printer = printersOf(model).sort((a, b) => Number(isOnline(b)) - Number(isOnline(a)))[0] ?? null;
+    F = {
+      printerModel: model, printerId: printer?.id ?? null,
+      quality: d.quality, wallLoops: d.wallLoops, infillDensity: d.infillDensity, infillPattern: d.infillPattern,
+      support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0,
+      filaments: [null, null, null, null],
+    };
+    applyLoaded(item, true);
+  }
+
+  function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
+  function needed(item) {
+    const n = is3mf(item) ? projectCount(item) : F.head + 1;
+    return [0, 1, 2, 3].filter((i) => i < n);
+  }
+  function used(item) { return is3mf(item) ? needed(item) : [F.head]; }
+
+  // Take what the printer reports; heads that must be set but are empty get PLA.
+  function applyLoaded(item, chooseHead = false) {
+    const loaded = loadedOf(F.printerId);
+    F.filaments = loaded.map((f) => (f ? { ...f } : null));
+    if (chooseHead && !is3mf(item)) F.head = Math.max(0, loaded.findIndex(Boolean));
+    fillNeeded(item);
+  }
+  function fillNeeded(item) {
+    for (const i of needed(item)) if (!F.filaments[i]) F.filaments[i] = { type: normalizeType('PLA'), color: DEFAULT_COLOR };
+  }
+
+  async function pickMaterial(item, i) {
+    const c = cloud();
+    const word = F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf';
+    const cur = F.filaments[i];
+    const actions = c.materials.map((m) => ({ label: m, value: m, checked: cur?.type === m }));
+    if (!needed(item).includes(i)) actions.push({ label: 'Nicht genutzt', value: '-', checked: !cur });
+    const pick = await ui.actionSheet({ title: `${word} ${i + 1}`, actions });
+    if (!pick) return;
+    if (pick === '-') F.filaments[i] = null;
+    else F.filaments[i] = { type: pick, color: cur?.color ?? loadedOf(F.printerId)[i]?.color ?? DEFAULT_COLOR };
+    render();
+  }
+
+  function setModel(item, model) {
+    F.printerModel = model;
+    F.printerId = printersOf(model).sort((a, b) => Number(isOnline(b)) - Number(isOnline(a)))[0]?.id ?? null;
+    applyLoaded(item, true);
+    render();
+  }
+
+  function settingsText() {
+    const c = cloud();
+    const q = c.qualities.find((x) => x.id === F.quality);
+    const pat = c.infillPatterns.find((x) => x.id === F.infillPattern)?.name ?? F.infillPattern;
+    return `${fmt.decimal(q?.layerHeight ?? 0.2, 2)} mm Schichten · ${F.wallLoops} ${F.wallLoops === 1 ? 'Wand' : 'Wände'} · ${F.infillDensity} % ${pat}`;
+  }
+
+  async function submit(item) {
+    if (submitting) return;
+    submitting = true; render();
+    const needs = new Set(needed(item));
+    const body = {
+      itemId, printerModel: F.printerModel, printerId: F.printerId, plate: is3mf(item) ? F.plate : 1,
+      quality: F.quality, wallLoops: F.wallLoops, infillDensity: F.infillDensity, infillPattern: F.infillPattern,
+      support: F.support, brim: F.brim, plateType: F.plateType, arrange: is3mf(item) ? F.arrange : null,
+      head: is3mf(item) ? 0 : F.head,
+      filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
+    };
+    try {
+      const r = await post('/api/slice', body);
+      jobId = r.job.id;
+      const cur = store.features.sliceJobs[r.job.id];
+      if (!cur || ACTIVE.includes(cur.state)) putFeature('sliceJobs', r.job);
+    } catch (err) {
+      await ui.showError(err.title || 'Slicen fehlgeschlagen', err.message);
+    }
+    submitting = false; render();
+  }
+
+  async function cancelJob(job) {
+    try { const r = await del(`/api/slice/jobs/${job.id}`); if (r?.job) putFeature('sliceJobs', r.job); } catch (err) { ui.showError('Abbrechen fehlgeschlagen', err.message); }
+  }
+
+  // ---------- panels ----------
+
+  function head(item) {
+    return h('div', { class: 'slice-head' },
+      ui.image(coverOf(item), { cls: 'thumb56' }),
+      h('div', { class: 'grow' }, h('div', { class: 't-headline clamp2 break' }, item.name), h('div', { class: 't-caption secondary num' }, formatLine(item))));
+  }
+
+  function printerPanel(item) {
+    const c = cloud();
+    const opts = c.printers.map((id) => ({ value: id, label: modelInfo(id)?.shortName ?? id }));
+    const list = printersOf(F.printerModel);
+    const p = list.find((x) => x.id === F.printerId) ?? null;
+    let row;
+    if (!list.length) {
+      row = h('p', { class: 't-caption secondary' }, `Kein ${modelInfo(F.printerModel)?.name ?? F.printerModel} eingerichtet – du kannst trotzdem slicen und den G-Code später senden.`);
+    } else {
+      const st = p ? store.states[p.id] : null;
+      const inner = [h('i', { class: ['dot', p && isOnline(p) ? 'on' : null] }), h('span', { class: 't-subheadline grow ellipsis' }, p?.name ?? '–'),
+        h('span', { class: 't-caption secondary' }, p && isOnline(p) ? st.status.stateText : 'Offline')];
+      row = list.length > 1
+        ? h('label', { class: 'prow picker' }, inner, icon('chev-ud', 'tertiary'),
+          h('select', { 'aria-label': 'Drucker', 'data-key': 'printer', onchange: (e) => { F.printerId = e.target.value; applyLoaded(item, true); render(); } },
+            list.map((x) => h('option', { value: x.id, selected: x.id === F.printerId }, x.name))))
+        : h('div', { class: 'prow' }, inner);
+    }
+    return ui.panel('Drucker', 'printer', ui.segmented(opts, F.printerModel, (v) => setModel(item, v), { label: 'Druckermodell' }), row);
+  }
+
+  function materialPanel(item) {
+    const word = F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf';
+    const loaded = loadedOf(F.printerId);
+    const use = new Set(used(item));
+    const differs = F.printerId && loaded.some(Boolean) && [0, 1, 2, 3].some((i) => !sameFil(F.filaments[i], loaded[i]) && (loaded[i] || F.filaments[i]));
+    const parts = [h('div', { class: 'slots' }, [0, 1, 2, 3].map((i) => {
+      const f = F.filaments[i];
+      return h('button', { type: 'button', class: 'slot slot-btn', onclick: () => pickMaterial(item, i), 'aria-label': `${word} ${i + 1}: ${f ? f.type : 'nicht genutzt'}` },
+        ui.swatch(i + 1, { color: f?.color, empty: !f, selected: use.has(i) }),
+        h('span', { class: 'slot-label' }, f ? f.type : '–'));
+    }))];
+    if (differs) {
+      parts.push(h('div', null, ui.plain(`Eingelegtes Material übernehmen: ${loaded.map(label).join(' · ')}`, {
+        iconName: 'download-circle', cls: 't-caption', onClick: () => { applyLoaded(item); render(); },
+      })));
+    }
+    parts.push(h('p', { class: 't-caption secondary' }, word === 'Fach' ? 'Tippe auf ein Fach, um das Material zu wählen.' : 'Tippe auf einen Kopf, um das Material zu wählen.'));
+    if (is3mf(item)) {
+      const pf = item.projectFilaments ?? [];
+      const max = 4;
+      if (pf.length > max) {
+        parts.push(h('p', { class: 't-footnote c-red' }, `Das Projekt nutzt ${pf.length} Filamente, der ${modelInfo(F.printerModel)?.name ?? F.printerModel} hat ${max} Druckköpfe.`));
+      } else {
+        parts.push(h('div', { class: 'proj-fils' }, pf.map((x, i) => h('div', { class: 't-caption proj-fil' },
+          ui.swatch(null, { color: x.color, small: true }), h('span', null, `Filament ${i + 1} (${x.type ?? '?'}) → ${word} ${i + 1}`)))));
+      }
+    } else {
+      parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
+        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: String(i + 1) })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
+    }
+    return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);
+  }
+
+  function picker(name, title, value, options, onPick) {
+    const cur = options.find((o) => o.id === value);
+    return h('label', { class: 'prow picker' },
+      h('span', { class: 't-body grow' }, title),
+      h('span', { class: 'value' }, cur?.name ?? value, icon('chev-ud')),
+      h('select', { 'aria-label': title, 'data-key': name, onchange: (e) => onPick(e.target.value) },
+        options.map((o) => h('option', { value: o.id, selected: o.id === value }, o.name))));
+  }
+
+  function printPanel(item) {
+    const c = cloud();
+    const q = c.qualities.find((x) => x.id === F.quality);
+    const wl = c.wallLoops;
+    const inf = c.infill;
+    const plates = item.plates?.length || 1;
+    const pat = c.infillPatterns.find((x) => x.id === F.infillPattern);
+    return ui.panel('Druck', 'sliders',
+      h('div', { class: 'pgroup' },
+        h('div', { class: 't-subheadline' }, 'Oberfläche'),
+        ui.segmented(c.qualities.map((x) => ({ value: x.id, label: x.name })), F.quality, (v) => { F.quality = v; render(); }, { label: 'Oberfläche' }),
+        q?.hint && h('p', { class: 't-caption secondary' }, q.hint)),
+      ui.divider(),
+      h('div', { class: 'prow' },
+        h('span', { class: 't-body grow num' }, `${F.wallLoops} ${F.wallLoops === 1 ? 'Wand' : 'Wände'}`),
+        ui.stepper({
+          label: 'Wände', minusDisabled: F.wallLoops <= wl.min, plusDisabled: F.wallLoops >= wl.max,
+          onMinus: () => { F.wallLoops = Math.max(wl.min, F.wallLoops - 1); render(); },
+          onPlus: () => { F.wallLoops = Math.min(wl.max, F.wallLoops + 1); render(); },
+        })),
+      ui.divider(),
+      h('div', { class: 'pgroup' },
+        h('div', { class: 'prow tight' },
+          h('span', { class: 't-body grow' }, 'Füllung'),
+          h('label', { class: 'inline-picker' }, h('span', { class: 'value' }, pat?.name ?? F.infillPattern, icon('chev-ud')),
+            h('select', { 'aria-label': 'Füllmuster', 'data-key': 'pattern', onchange: (e) => { F.infillPattern = e.target.value; render(); } },
+              c.infillPatterns.map((o) => h('option', { value: o.id, selected: o.id === F.infillPattern }, o.name)))),
+          h('span', { class: 't-body num infill-val' }, `${F.infillDensity} %`)),
+        h('input', {
+          type: 'range', class: 'slider', min: String(inf.min), max: String(inf.max), step: String(inf.step), value: String(F.infillDensity), 'aria-label': 'Füllung in Prozent',
+          'data-key': 'infill', style: { '--p': ((F.infillDensity - inf.min) / Math.max(1, inf.max - inf.min)).toFixed(3) },
+          oninput: (e) => { F.infillDensity = Number(e.target.value); render(); },
+        })),
+      ui.divider(),
+      picker('support', 'Stützen', F.support, c.supports, (v) => { F.support = v; render(); }),
+      ui.divider(),
+      h('label', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Brim (Haftrand)'),
+        ui.toggle({ checked: F.brim, label: 'Brim (Haftrand)', onChange: (v) => { F.brim = v; render(); } })),
+      ui.divider(),
+      picker('plateType', 'Druckplatte', F.plateType, c.plateTypes, (v) => { F.plateType = v; render(); }),
+      is3mf(item) && [
+        ui.divider(),
+        h('label', { class: 'prow picker' },
+          h('span', { class: 't-body grow' }, 'Platte'),
+          (() => { const p = item.plates?.find((x) => x.index === F.plate); return p?.thumbnail ? ui.image(p.thumbnail, { cls: 'thumb24 contain' }) : null; })(),
+          h('span', { class: 'value' }, `Platte ${F.plate}`, icon('chev-ud')),
+          h('select', { 'aria-label': 'Platte', 'data-key': 'plate', onchange: (e) => { F.plate = Number(e.target.value); render(); } },
+            Array.from({ length: plates }, (_, i) => h('option', { value: String(i + 1), selected: i + 1 === F.plate }, `Platte ${i + 1}`)))),
+        ui.divider(),
+        h('label', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Auf der Platte neu anordnen'),
+          ui.toggle({ checked: F.arrange, label: 'Auf der Platte neu anordnen', onChange: (v) => { F.arrange = v; render(); } })),
+        h('p', { class: 't-caption secondary' }, 'Nur nötig, wenn das Projekt für einen anderen Drucker angelegt wurde und Teile über den Rand ragen.'),
+      ],
+      h('p', { class: 't-caption2 tertiary num' }, settingsText()));
+  }
+
+  function hints(cfg) {
+    return h('div', { class: 'slice-hints' },
+      h('p', { class: 'note-line' }, icon('cloud'), h('span', null, 'Wird mit dem echten OrcaSlicer auf GitHub geslict – meist 1–3 Minuten. Die Seite darf dabei zu sein.')),
+      cfg?.repoPrivate === false && h('p', { class: 'note-line c-orange' }, icon('warn'), h('span', null, 'Das Repository ist öffentlich: Modell, Einstellungen und G-Code sind dort drei Tage lang für alle sichtbar.')),
+      cfg && !cfg.configured && h('div', { class: 'note-line' }, icon('info'), h('span', null, 'Cloud-Slicing ist nicht eingerichtet. ',
+        ui.plain('Profi-Slicing einrichten …', { cls: 't-footnote', onClick: () => { location.hash = '#/einstellungen/profi-slicing'; } }))));
+  }
+
+  // ---------- bottom bar ----------
+
+  function bar(item, cfg) {
+    const job = jobId ? store.features.sliceJobs[jobId] : null;
+    if (job && ACTIVE.includes(job.state)) {
+      const url = typeof job.runUrl === 'string' && job.runUrl.startsWith('https://github.com/') ? job.runUrl : null;
+      return h('div', { class: 'bar-content' },
+        h('div', { class: 'bar-run' },
+          h('div', { class: 'grow' }, ui.bar(job.progress ?? 0.05), h('div', { class: 't-footnote secondary num bar-text' }, job.text)),
+          ui.plain('Abbrechen', { onClick: () => cancelJob(job) })),
+        url && h('a', { class: 'plain t-caption', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Lauf auf GitHub ansehen'));
+    }
+    if (job && job.state === 'failed') {
+      return h('div', { class: 'bar-content' },
+        h('p', { class: 'callout-line c-red' }, icon('xmark-octagon'), h('span', { class: 'prewrap' }, job.error?.message || job.text)),
+        h('div', null, ui.button('Erneut versuchen', { disabled: submitting, onClick: () => submit(item) })));
+    }
+    if (job && job.state === 'done' && job.result) {
+      const res = job.result;
+      const resultItem = libraryItem(res.itemId);
+      const printer = store.printers.find((p) => p.id === F.printerId) ?? null;
+      const sending = res.itemId && isLibSending(res.itemId);
+      const send = (mode) => {
+        const it = resultItem ?? { id: res.itemId, name: res.fileName, kind: 'gcode', size: res.bytes };
+        sendLocal({ printer, item: it, mode });
+      };
+      return h('div', { class: 'bar-content' },
+        h('div', { class: 'grid3' },
+          ui.metric('clock', 'Druckzeit', res.seconds != null ? fmt.duration(res.seconds) : null),
+          ui.metric('scale', 'Filament', fmt.grams(res.grams)),
+          ui.metric('layers', 'Schichten', res.layers != null ? String(res.layers) : null)),
+        h('p', { class: 't-caption2 secondary' }, `Gesliced mit OrcaSlicer (Cloud) · in der Bibliothek als „${res.fileName}“`),
+        res.warnings?.length > 0 && h('div', null, ui.plain(`${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} von OrcaSlicer`, {
+          cls: 't-footnote', iconName: 'info',
+          onClick: () => ui.alertDialog({ title: 'Hinweise von OrcaSlicer', build: () => h('ul', { class: 'warn-list t-footnote' }, res.warnings.map((w) => h('li', null, w))) }),
+        })),
+        res.itemId && libSendCard(res.itemId),
+        printer
+          ? h('div', { class: 'btn-row' },
+            ui.button('Drucken', { iconName: 'printer-fill', prominent: true, size: 'large', disabled: sending, onClick: () => send('print') }),
+            ui.button('Nur hochladen', { iconName: 'doc-up', size: 'large', disabled: sending, onClick: () => send('upload') }))
+          : ui.button('Zur Bibliothek', { prominent: true, size: 'large', wide: true, onClick: () => { location.hash = '#/bibliothek'; } }));
+    }
+    const other = Object.values(store.features.sliceJobs).some((j) => ACTIVE.includes(j.state) && j.id !== jobId);
+    const tooMany = is3mf(item) && (item.projectFilaments?.length ?? 0) > 4;
+    return h('div', { class: 'bar-content' },
+      other && h('p', { class: 'note-line' }, icon('info'), h('span', null, 'Es wird schon ein Modell in der Cloud geslict. Bitte warten, bis es fertig ist.')),
+      ui.button('In der Cloud slicen', {
+        iconName: 'slice', prominent: true, size: 'large', wide: true,
+        disabled: submitting || !cfg?.configured || tooMany || other || !!item.busy, onClick: () => submit(item),
+      }));
+  }
+
+  function render() {
+    if (closed) return;
+    library();
+    const cfg = resource('cloud', '/api/cloud', { maxAge: 60000 });
+    sheet.setNav(ui.navBar({ title: 'Slicen', left: ui.navText('Abbrechen', onClose) }));
+    const item = current();
+    const c = cloud();
+    if (!c) {
+      node = morph(node, h('div', null, ui.contentUnavailable({ iconName: 'cloud', title: 'Kommt bald', text: 'netzpi kann noch nicht in der Cloud slicen.' })));
+      barNode = morph(barNode, h('div'));
+      return;
+    }
+    if (!item) {
+      node = morph(node, h('div', null, ui.spinner(null, 'pad')));
+      barNode = morph(barNode, h('div'));
+      return;
+    }
+    if (!F) initForm(item);
+    node = morph(node, h('div', { class: 'stack slice' },
+      head(item), printerPanel(item), materialPanel(item), printPanel(item), hints(cfg)));
+    barNode = morph(barNode, bar(item, cfg));
+  }
+  render();
+  return { update: render, close() { closed = true; sheet.close(); } };
+}

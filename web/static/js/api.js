@@ -36,12 +36,15 @@ export async function request(method, path, body) {
 export const get = (path) => request('GET', path);
 export const post = (path, body = {}) => request('POST', path, body);
 export const put = (path, body) => request('PUT', path, body);
+export const patch = (path, body) => request('PATCH', path, body);
 export const del = (path) => request('DELETE', path);
 
-// Server-sent events (API.md 10). handlers: { hello, state, printers, upload, log, logCleared, open, error }
+// Server-sent events (API.md 10). handlers: { hello, state, printers, upload, log, logCleared, open, error } and the
+// 0.2 events library, import, sliceJob, share, funnel, preview.
+export const EVENT_NAMES = ['hello', 'state', 'printers', 'upload', 'log', 'logCleared', 'library', 'import', 'sliceJob', 'share', 'funnel', 'preview'];
 export function connectEvents(handlers) {
   const es = new EventSource('/api/events');
-  for (const name of ['hello', 'state', 'printers', 'upload', 'log', 'logCleared']) {
+  for (const name of EVENT_NAMES) {
     es.addEventListener(name, (e) => {
       try { handlers[name]?.(JSON.parse(e.data)); } catch (err) { console.error(name, err); }
     });

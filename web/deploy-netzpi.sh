@@ -4,14 +4,18 @@
 #   web/deploy-netzpi.sh            # kopieren, installieren, Dienst (neu) starten, tailscale serve einrichten
 #   web/deploy-netzpi.sh --check    # nur zeigen, was auf dem Pi läuft (ändert nichts)
 #
-# Fasst nur Folgendes an: /opt/makerslice-web, /etc/systemd/system/makerslice-web.service, das Paket python3-aiohttp
-# (ohne Upgrade; MQTT ist ein eigener kleiner Client, python3-paho-mqtt wird nicht gebraucht) und – nur wenn noch keine
-# Serve-Konfiguration besteht – „tailscale serve“ auf HTTPS 443. Nie Funnel, keine anderen Dienste, kein /etc/netzpi.
+# Fasst nur Folgendes an: /opt/makerslice-web, /etc/systemd/system/makerslice-web.service und (ab 0.2) die beiden
+# Funnel-Units makerslice-funnel.path/.service, das Paket python3-aiohttp (ohne Upgrade; MQTT ist ein eigener kleiner
+# Client, python3-paho-mqtt wird nicht gebraucht) und – nur wenn noch keine Serve-Konfiguration besteht – „tailscale
+# serve“ auf HTTPS 443. Funnel schaltet nie dieses Skript, sondern nur der Root-Helfer makerslice-funnel.sh, und nur auf
+# HTTPS 8443, solange eine Freigabe aktiv ist (API.md 17.4). Keine anderen Dienste, kein /etc/netzpi, nichts im
+# Spool-Ordner von netzpi (/var/spool/netzpi-meldungen wird nur geprüft).
 set -euo pipefail
 
 PI=${PI:-felix@192.168.68.76}
 DEST=/opt/makerslice-web
 UNIT=makerslice-web.service
+FUNNEL_UNITS="makerslice-funnel.path makerslice-funnel.service"
 TARGET=http://127.0.0.1:8095
 HERE=$(cd "$(dirname "$0")" && pwd)
 STAGE='.makerslice-web-stage'
@@ -19,14 +23,16 @@ STAGE='.makerslice-web-stage'
 ssh_pi() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI" "$@"; }
 
 if [[ "${1:-}" == "--check" ]]; then
-  ssh_pi "systemctl is-active $UNIT || true; sudo -n tailscale serve status 2>&1 | head -20; \
+  ssh_pi "systemctl is-active $UNIT makerslice-funnel.path || true; sudo -n tailscale serve status 2>&1 | head -20; \
+          sudo -n tailscale funnel status 2>&1 | head -20; sudo -n cat /run/makerslice-funnel/state 2>/dev/null; echo; \
+          stat -c '%A %U %n' /var/spool/netzpi-meldungen 2>/dev/null || echo 'Spool-Ordner fehlt'; \
           ps -o rss=,cmd= -C python3 | grep makerslice || true"
   exit 0
 fi
 
 echo "› Dateien zum Pi kopieren"
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude='__pycache__' --exclude='.DS_Store' -czf - \
-    server static deploy README.md API.md DESIGN.md \
+    server static live deploy README.md API.md DESIGN.md \
   | ssh_pi "rm -rf ~/$STAGE && mkdir ~/$STAGE && tar -C ~/$STAGE -xzf -"
 
 echo "› Installieren (sudo auf dem Pi)"
@@ -45,13 +51,17 @@ chown -R root:root $DEST.new
 chmod -R u=rwX,go=rX $DEST.new
 python3 -m compileall -q $DEST.new/server >/dev/null
 install -m 0644 -o root -g root $DEST.new/deploy/$UNIT /etc/systemd/system/$UNIT
+for u in $FUNNEL_UNITS; do install -m 0644 -o root -g root $DEST.new/deploy/\$u /etc/systemd/system/\$u; done
 rm -rf $DEST.old
 [ -d $DEST ] && mv $DEST $DEST.old
 mv $DEST.new $DEST
 rm -rf $DEST.old ~felix/$STAGE
 systemctl daemon-reload
+systemctl enable makerslice-funnel.path >/dev/null 2>&1
+systemctl restart makerslice-funnel.path
 systemctl enable $UNIT >/dev/null 2>&1
 systemctl restart $UNIT
+[ -d /var/spool/netzpi-meldungen ] || echo "  Hinweis: /var/spool/netzpi-meldungen fehlt – Meldungen nur im Journal"
 EOF
 
 echo "› Warten, bis der Dienst antwortet"
@@ -76,8 +86,11 @@ else
   echo "$serve" >&2
   exit 1
 fi
-if ssh_pi "sudo -n tailscale funnel status 2>&1" | grep -qi "funnel on"; then
-  echo "WARNUNG: Funnel ist an – MakerSlice Web darf nur im Tailnet erreichbar sein." >&2
+# The hub (443) must never be public; only the viewer on 8443 may be, and only while a share is active.
+funnel=$(ssh_pi "sudo -n tailscale funnel status --json 2>/dev/null" || true)
+if python3 -I -c 'import json,sys; c=json.loads(sys.argv[1] or "{}"); a=c.get("AllowFunnel") or {}; \
+    sys.exit(0 if any(v and not k.endswith(":8443") for k,v in a.items()) else 1)' "$funnel" 2>/dev/null; then
+  echo "WARNUNG: Funnel ist auf einem anderen Port als 8443 an – der Hub darf nur im Tailnet erreichbar sein." >&2
 fi
 
 ssh_pi "systemctl --no-pager --lines=0 status $UNIT | head -5; ps -o rss=,cmd= -C python3 | grep makerslice || true"

@@ -1,0 +1,10 @@
+/* Livestream teilen (DESIGN.md 3.18): panel rows, settings list. The copy field is in app.css. */
+
+.share-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.plain.icon-only { padding: 4px; }
+.plain.icon-only .icon { width: 17px; height: 17px; }
+.share-text { display: flex; align-items: center; gap: 6px; }
+.share-text .spinner { width: 14px; height: 14px; }
+.share-row { --inset: 16px; min-height: 60px; padding-top: 8px; padding-bottom: 8px; }
+.share-row .grow { display: flex; flex-direction: column; gap: 2px; }
+.share-problem { margin: 12px 16px 0; }

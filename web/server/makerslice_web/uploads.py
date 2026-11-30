@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -254,49 +256,47 @@ class UploadManager:
         return job
 
     async def _read_body(self, request: web.Request, target: Path, name: str, *, gzip: bool, length: int | None) -> None:
-        inflater = zlib.decompressobj(wbits=31) if gzip else None
-        received = written = 0
+        await read_body_to(request, target, name, gzip=gzip, length=length, max_bytes=self.max_bytes)
+
+    # --- 13.7 submit_local: a file that is already on the Pi --------------------------------------------------------
+    async def submit_local(self, printer_id: str, path: Path, *, name: str, type: str, mode: str,  # noqa: A002
+                           plate: int | None = None, source_label: str = "Bibliothek") -> Job:
+        """Like 7.3 from "Inhalt prüfen" on, with a file on the Pi as the source. The job folder gets a hard link (else
+        a copy in 1 MB blocks); the source is never touched or deleted. Same errors as 7.3."""
+        rt = self._printer(printer_id)
+        if type not in ("gcode", "3mf") or mode not in ("print", "upload"):
+            raise invalid("Ungültige Anfrage.")
+        if not filecheck.has_print_extension(name):
+            raise filecheck.not_gcode(name)
+        size = path.stat().st_size
+        if size > self.max_bytes:
+            raise filecheck.too_large(name, size, self.max_bytes)
+        self._check_slots(rt.conn.id)
+        self._require_printable(rt, mode)
+        job = Job(id="u" + secrets.token_hex(8), printer_id=rt.conn.id, printer_name=rt.conn.name, source_name=name,
+                  mode=mode, conn=rt.conn, dir=self.upload_dir / "pending")
+        job.dir = self.upload_dir / job.id
+        self.receiving.add(rt.conn.id)
         try:
-            with open(target, "wb") as out:
-                while True:
-                    chunk = await request.content.read(READ_BLOCK)
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    if (length is not None and received > length) or received > self.max_bytes:
-                        raise filecheck.too_large(name, received, self.max_bytes)
-                    if inflater is None:
-                        out.write(chunk)
-                        written += len(chunk)
-                        continue
-                    data = chunk
-                    while data:
-                        part = inflater.decompress(data, INFLATE_LIMIT)
-                        written += len(part)
-                        if written > self.max_bytes:
-                            raise filecheck.too_large(name, written, self.max_bytes)
-                        out.write(part)
-                        if inflater.eof:
-                            # A second gzip member may follow (concatenated streams).
-                            data = inflater.unused_data
-                            inflater = zlib.decompressobj(wbits=31) if data else inflater
-                        else:
-                            data = inflater.unconsumed_tail
-                while inflater is not None and not inflater.eof:
-                    # Output zlib still holds back after the last input block.
-                    part = inflater.decompress(inflater.unconsumed_tail, INFLATE_LIMIT)
-                    if not part:
-                        break
-                    written += len(part)
-                    if written > self.max_bytes:
-                        raise filecheck.too_large(name, written, self.max_bytes)
-                    out.write(part)
-        except zlib.error:
-            raise invalid(INCOMPLETE) from None
-        except (ConnectionError, asyncio.IncompleteReadError, aiohttp.ClientPayloadError):
-            raise invalid(INCOMPLETE) from None
-        if (length is not None and received != length) or (inflater is not None and not inflater.eof) or written == 0:
-            raise invalid(INCOMPLETE)
+            job.dir.mkdir(mode=0o700, parents=True)
+            body = job.dir / ("body.3mf" if type == "3mf" else "body.gcode")
+            await asyncio.to_thread(link_or_copy, path, body)
+            log.info("Senden aus %s: %s an %s", source_label, name, rt.conn.name)
+            if type == "3mf":
+                job.source_3mf = body
+                await self._prepare_3mf(job, plate)
+            else:
+                await self._prepare_gcode(job, body, plate)
+        except ApiError as e:
+            if e.code != "plate_required":
+                self._remove_files(job)
+            raise
+        except BaseException:
+            self._remove_files(job)
+            raise
+        finally:
+            self.receiving.discard(rt.conn.id)
+        return job
 
     async def _prepare_gcode(self, job: Job, gcode: Path, plate: int | None) -> None:
         def work() -> None:
@@ -484,6 +484,68 @@ class UploadManager:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await job.task
         return job
+
+
+def link_or_copy(src: Path, dst: Path) -> None:
+    """Hard link (same file system and mount), else a copy in 1 MB blocks."""
+    try:
+        os.link(src, dst)
+        return
+    except OSError as e:
+        if e.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP, errno.EACCES):
+            raise
+    with open(src, "rb") as fi, open(dst, "wb") as fo:
+        shutil.copyfileobj(fi, fo, 1024 * 1024)
+
+
+async def read_body_to(request: web.Request, target: Path, name: str, *, gzip: bool, length: int | None,
+                       max_bytes: int) -> int:
+    """Request body → file in 64 KB blocks, gzip unpacked block by block with a bounded output (API.md 7.3).
+    Returns the bytes written; raises 413 too_large / 400 invalid (incomplete)."""
+    inflater = zlib.decompressobj(wbits=31) if gzip else None
+    received = written = 0
+    try:
+        with open(target, "wb") as out:
+            while True:
+                chunk = await request.content.read(READ_BLOCK)
+                if not chunk:
+                    break
+                received += len(chunk)
+                if (length is not None and received > length) or received > max_bytes:
+                    raise filecheck.too_large(name, received, max_bytes)
+                if inflater is None:
+                    out.write(chunk)
+                    written += len(chunk)
+                    continue
+                data = chunk
+                while data:
+                    part = inflater.decompress(data, INFLATE_LIMIT)
+                    written += len(part)
+                    if written > max_bytes:
+                        raise filecheck.too_large(name, written, max_bytes)
+                    out.write(part)
+                    if inflater.eof:
+                        # A second gzip member may follow (concatenated streams).
+                        data = inflater.unused_data
+                        inflater = zlib.decompressobj(wbits=31) if data else inflater
+                    else:
+                        data = inflater.unconsumed_tail
+            while inflater is not None and not inflater.eof:
+                # Output zlib still holds back after the last input block.
+                part = inflater.decompress(inflater.unconsumed_tail, INFLATE_LIMIT)
+                if not part:
+                    break
+                written += len(part)
+                if written > max_bytes:
+                    raise filecheck.too_large(name, written, max_bytes)
+                out.write(part)
+    except zlib.error:
+        raise invalid(INCOMPLETE) from None
+    except (ConnectionError, asyncio.IncompleteReadError, aiohttp.ClientPayloadError):
+        raise invalid(INCOMPLETE) from None
+    if (length is not None and received != length) or (inflater is not None and not inflater.eof) or written == 0:
+        raise invalid(INCOMPLETE)
+    return written
 
 
 # --- Routes -------------------------------------------------------------------------------------------------------------

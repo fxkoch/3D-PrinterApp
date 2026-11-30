@@ -1,9 +1,19 @@
-// Settings subset (DESIGN.md 3.10) and the print banner (3.6) shown on this tab.
+// Settings subset (DESIGN.md 3.10) and the print banner (3.6) shown on the other tabs.
+// 0.2: the sections "Slicen", "Modelle", "Meldungen" and "Livestream" come from the parts (settingsRows()).
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
 import { store, prefs } from '../store.js';
+import { settingsRows as cloudRows } from './cloudsetup.js';
+import { settingsRows as accountRows } from './account.js';
+import { settingsRows as alertRows } from './alerts.js';
+import { settingsRows as shareRows } from './share.js';
+import { settingsRows as libraryRows } from './library.js';
+
+function partRows(fn) {
+  try { return fn() ?? []; } catch (err) { console.error(err); return []; }
+}
 
 export function settingsView() {
   const s = store.session;
@@ -14,6 +24,11 @@ export function settingsView() {
       ui.group({ footer: 'Zeigt zusätzlich Gerätedetails (Adresse, Verbindung, Firmware, Lüfter) und das Vorheizen. Gilt nur für diesen Browser.' },
         h('label', { class: 'row' }, h('span', { class: 'grow' }, 'Expertenmodus'),
           ui.toggle({ checked: prefs.expert, label: 'Expertenmodus', onChange: (v) => { prefs.expert = v; } }))),
+      partRows(cloudRows),
+      partRows(accountRows),
+      partRows(libraryRows),
+      partRows(alertRows),
+      partRows(shareRows),
       ui.group({ header: 'Zugang', footer: 'Nur über Tailscale erreichbar. netzpi spricht im Heimnetz mit den Druckern – unterwegs muss nur Tailscale an sein.' },
         h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login ?? '–')),
         h('div', { class: 'row' }, h('span', null, 'Adresse'), h('span', { class: 'value ellipsis' }, location.host))),
@@ -22,7 +37,9 @@ export function settingsView() {
       ui.group({ header: 'Über' },
         h('div', { class: 'row' }, h('span', null, 'Version'), h('span', { class: 'value' }, s.version)),
         h('div', { class: 'row multiline' }, h('span', { class: 't-footnote secondary' }, 'Kobra-S1-LAN-Protokoll nach den Community-Projekten anycubic-lan, anycubic_ha_local und Rinkhals.')),
-        h('div', { class: 'row multiline' }, h('span', { class: 't-footnote secondary' }, 'Bambu-LAN-Protokoll nach OpenBambuAPI, bambulabs_api und ha-bambulab.')))),
+        h('div', { class: 'row multiline' }, h('span', { class: 't-footnote secondary' }, 'Bambu-LAN-Protokoll nach OpenBambuAPI, bambulabs_api und ha-bambulab.')),
+        h('div', { class: 'row multiline' }, h('span', { class: 't-footnote secondary' }, 'Modelle von MakerWorld (Bambu Lab) und Printables (Prusa Research). Bilder und Dateien laufen über netzpi.')),
+        h('div', { class: 'row multiline' }, h('span', { class: 't-footnote secondary' }, '3D-Vorschau mit three.js (MIT-Lizenz).')))),
   };
 }
 

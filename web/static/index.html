@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MakerSlice</title>
-<meta name="description" content="Drucker-Zentrale von MakerSlice auf netzpi">
+<meta name="description" content="MakerSlice auf netzpi: Modelle finden, slicen und drucken">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -17,6 +17,11 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/css/app.css">
+<link rel="stylesheet" href="/static/css/discover.css">
+<link rel="stylesheet" href="/static/css/library.css">
+<link rel="stylesheet" href="/static/css/slice.css">
+<link rel="stylesheet" href="/static/css/share.css">
+<link rel="stylesheet" href="/static/css/preview.css">
 <script type="module" src="/static/js/app.js"></script>
 </head>
 <body>
@@ -73,6 +78,30 @@
   <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-reload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3l2.2 2.1M19.5 4.5v4.3h-4.3"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+  <!-- 0.2 (DESIGN 1.6) -->
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.4 15.4 5.1 5.1"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9.5" width="11.5" height="11.5" rx="2.2"/><path d="M6.5 9.5V8.2A2.2 2.2 0 0 1 8.7 6h7.6A2.2 2.2 0 0 1 18.5 8.2v7.6a2.2 2.2 0 0 1-2.2 2.2h-1.8"/><path d="M10 6V4.7A2.2 2.2 0 0 1 12.2 2.5h7.1A2.2 2.2 0 0 1 21.5 4.7v7.1A2.2 2.2 0 0 1 19.3 14H18.5"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20V4M4.5 7.5 8 4l3.5 3.5M16 4v16M12.5 16.5 16 20l3.5-3.5"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2.4 5.2-5.2 2.4 2.4-5.2z"/><path d="m10.6 10.6 5.2-2.4-2.4 5.2z" fill="currentColor"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="3.8" ry="9"/><path d="M3 12h18M4.6 7.5h14.8M4.6 16.5h14.8"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7.8-4.6-7.8-10.3A4.4 4.4 0 0 1 12 7.2a4.4 4.4 0 0 1 7.8 2.5C19.8 15.4 12 20 12 20z"/></symbol>
+  <symbol id="i-download-circle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.3v8.6M8.4 12.4 12 16l3.6-3.6"/></symbol>
+  <symbol id="i-doc-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v3.5A1.5 1.5 0 0 0 15.5 8H19M12 11.5v6M9 14.5h6"/></symbol>
+  <symbol id="i-doc-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v3.5A1.5 1.5 0 0 0 15.5 8H19M12 11v6.5M9.5 15 12 17.5l2.5-2.5"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.3" r="2.1"/><path d="M8.2 8.5h7.6a1 1 0 0 1 1 .8l2.4 10.5a1 1 0 0 1-1 1.2H5.8a1 1 0 0 1-1-1.2L7.2 9.3a1 1 0 0 1 1-.8z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h3.2M9.8 6H21M3 12h10.2M16.8 12H21M3 18h5.2M11.8 18H21"/><circle cx="8" cy="6" r="1.9"/><circle cx="15" cy="12" r="1.9"/><circle cx="10" cy="18" r="1.9"/></symbol>
+  <symbol id="i-slice" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="16" height="4.2" rx="1.4"/><rect x="4" y="9.9" width="16" height="4.2" rx="1.4"/><rect x="4" y="16.3" width="16" height="4.2" rx="1.4"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 18.5h10.3a3.9 3.9 0 0 0 .5-7.8 6 6 0 0 0-11.5 1.2 3.3 3.3 0 0 0 .7 6.6z"/></symbol>
+  <symbol id="i-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 19.5 6v5.6c0 4.5-3.2 8.1-7.5 9.4-4.3-1.3-7.5-4.9-7.5-9.4V6z"/><path d="m8.7 12.2 2.3 2.3 4.4-4.5"/></symbol>
+  <symbol id="i-broadcast" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1.7" fill="currentColor"/><path d="M8.6 8.6a4.8 4.8 0 0 0 0 6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.7 5.7a8.9 8.9 0 0 0 0 12.6M18.3 5.7a8.9 8.9 0 0 1 0 12.6"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.2 13.8a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.1 1.1M13.8 10.2a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.1-1.1"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8.5" y="8" width="11.5" height="13" rx="2.4"/><path d="M15.5 8V5.4A2.4 2.4 0 0 0 13.1 3H6.4A2.4 2.4 0 0 0 4 5.4v8.2A2.4 2.4 0 0 0 6.4 16h2.1"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 16.5v-5.3a5.8 5.8 0 0 1 11.6 0v5.3l1.7 2H4.5z"/><path d="M10 20.8a2.1 2.1 0 0 0 4 0"/></symbol>
+  <symbol id="i-bell-badge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.7 5.6A5.8 5.8 0 0 0 6.2 11.2v5.3l-1.7 2h15l-1.7-2v-4"/><path d="M10 20.8a2.1 2.1 0 0 0 4 0"/><circle cx="18.2" cy="5.8" r="2.8" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M6.4 18.3a6.6 6.6 0 0 1 11.2 0"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5 5.6 15 15.9 4.7a2 2 0 0 1 2.8 0l.6.6a2 2 0 0 1 0 2.8L9 18.4z"/><path d="m14.2 6.4 3.4 3.4"/></symbol>
+  <symbol id="i-rotate3d" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8.2 15.6 10v4.2L12 16l-3.6-1.8V10z"/><path d="m8.4 10 3.6 1.8 3.6-1.8M12 11.8V16"/><path d="M20.2 12.5a8.2 8.2 0 0 1-14.6 4.6M3.8 11.5a8.2 8.2 0 0 1 14.6-4.6"/><path d="m18.6 4.3-.2 2.7-2.7-.2M5.4 19.7l.2-2.7 2.7.2"/></symbol>
   <symbol id="i-spinner" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 2.8v4.4"/><path d="M12 2.8v4.4" opacity=".88" transform="rotate(45 12 12)"/><path d="M12 2.8v4.4" opacity=".76" transform="rotate(90 12 12)"/><path d="M12 2.8v4.4" opacity=".64" transform="rotate(135 12 12)"/><path d="M12 2.8v4.4" opacity=".52" transform="rotate(180 12 12)"/><path d="M12 2.8v4.4" opacity=".4" transform="rotate(225 12 12)"/><path d="M12 2.8v4.4" opacity=".3" transform="rotate(270 12 12)"/><path d="M12 2.8v4.4" opacity=".22" transform="rotate(315 12 12)"/></symbol>
  </defs>
 </svg>

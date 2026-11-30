@@ -1,0 +1,11 @@
+[Unit]
+Description=MakerSlice Web: Funnel-Wunsch beobachten (öffentlicher Zuschauer-Link nur bei aktiver Freigabe)
+Documentation=file:/opt/makerslice-web/API.md
+
+[Path]
+# The unprivileged service (DynamicUser) writes "on"/"off" here (temp file + rename) – API.md 17.4.
+PathChanged=/var/lib/private/makerslice-web/funnel/wanted
+Unit=makerslice-funnel.service
+
+[Install]
+WantedBy=multi-user.target

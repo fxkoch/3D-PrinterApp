@@ -22,7 +22,7 @@ from pathlib import Path
 from .. import constants
 from ..errors import PrinterError, UnreachableError, UnsupportedError
 from ..status import PrinterStatus
-from .base import Driver, Progress
+from .base import AMBIGUOUS_PLATES, NOT_READABLE, Driver, GcodeTooLarge, GcodeUnavailable, Progress
 from .mqtt import MqttSession, network_reason, printer_tls_context
 
 log = logging.getLogger("makerslice.bambu")
@@ -121,6 +121,119 @@ def ftps_upload(host: str, port: int, access_code: str, src: Path, remote: str,
     finally:
         with contextlib.suppress(Exception):
             ftp.close()
+
+
+# --- 3D preview: read the print's .gcode.3mf (API.md 19.1, read only) -----------------------------------------------
+
+PLATE_GCODE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
+NAME_PLATE = re.compile(r"_plate_?(\d+)(?:\.gcode)?\.3mf$", re.IGNORECASE)
+
+
+def _ftps_login(host: str, port: int, access_code: str) -> _ImplicitFTPS:
+    ftp = _ImplicitFTPS(context=_ftps_context(), timeout=30)
+    try:
+        ftp.connect(host, port, timeout=10)
+    except (OSError, ssl.SSLError) as e:
+        raise UnreachableError(network_reason(e)) from e
+    try:
+        ftp.login("bblp", access_code, secure=False)
+    except ftplib.error_perm as e:
+        raise PrinterError("Zugangscode falsch." if str(e).startswith("530") else str(e)) from e
+    ftp.voidcmd("PBSZ 0")
+    ftp.voidcmd("PROT P")
+    ftp._prot_p = True
+    ftp.voidcmd("TYPE I")
+    return ftp
+
+
+def preview_candidates(file_name: str) -> list[str]:
+    """Remote paths to try for the print file: /<name> and /cache/<name> – only .3mf packages."""
+    name = file_name.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not name.lower().endswith(".3mf") or name in (".", "..") or any(c in name for c in "\r\n\0"):
+        return []
+    return [f"/{name}", f"/cache/{name}"]
+
+
+def ftps_stat(host: str, port: int, access_code: str, file_name: str) -> tuple[str, int, float | None] | None:
+    """(remote path, size, mtime) of the first candidate that exists (SIZE, MDTM), else None. Blocking."""
+    ftp = _ftps_login(host, port, access_code)
+    try:
+        for remote in preview_candidates(file_name):
+            try:
+                size = ftp.size(remote)
+            except (ftplib.error_perm, ftplib.error_reply):
+                continue
+            if size is None:
+                continue
+            mtime = None
+            with contextlib.suppress(ftplib.Error, ValueError):
+                resp = ftp.voidcmd(f"MDTM {remote}")
+                stamp = resp.split()[-1][:14]
+                mtime = time.mktime(time.strptime(stamp, "%Y%m%d%H%M%S")) - time.timezone
+            return remote, int(size), mtime
+        return None
+    except (OSError, EOFError) as e:
+        raise UnreachableError(network_reason(e)) from e
+    finally:
+        with contextlib.suppress(Exception):
+            ftp.close()
+
+
+def ftps_download(host: str, port: int, access_code: str, remote: str, target: Path, limit: int,
+                  progress: Callable[[int, int], None], cancelled: threading.Event) -> None:
+    """RETR `remote` into `target` in 256 KB blocks (blocking – worker thread)."""
+    ftp = _ftps_login(host, port, access_code)
+    try:
+        total = ftp.size(remote) or 0
+        if total > limit:
+            raise GcodeTooLarge()
+        done = 0
+        with ftp.transfercmd(f"RETR {remote}") as conn, open(target, "wb") as f:
+            while chunk := conn.recv(256 * 1024):
+                if cancelled.is_set():
+                    raise UploadCancelled()
+                done += len(chunk)
+                if done > limit:
+                    raise GcodeTooLarge()
+                f.write(chunk)
+                progress(done, total)
+        with contextlib.suppress(Exception):
+            ftp.voidresp()
+    except ftplib.Error as e:
+        raise GcodeUnavailable(NOT_READABLE) from e
+    except (OSError, EOFError) as e:
+        raise UnreachableError(network_reason(e)) from e
+    finally:
+        with contextlib.suppress(Exception):
+            ftp.close()
+
+
+def extract_plate_gcode(package: Path, file_name: str, target: Path, limit: int) -> Path:
+    """Streams the one Metadata/plate_<n>.gcode out of the 3MF (with several plates only the one the name names)."""
+    try:
+        with zipfile.ZipFile(package) as z:
+            plates = {int(m.group(1)): zi for zi in z.infolist() if (m := PLATE_GCODE.match(zi.filename))}
+            if not plates:
+                raise GcodeUnavailable(NOT_READABLE)
+            if len(plates) == 1:
+                zi = next(iter(plates.values()))
+            else:
+                m = NAME_PLATE.search(file_name)
+                if not m or int(m.group(1)) not in plates:
+                    raise GcodeUnavailable(AMBIGUOUS_PLATES)
+                zi = plates[int(m.group(1))]
+            if zi.file_size > limit:
+                raise GcodeTooLarge()
+            done = 0
+            with z.open(zi) as src, open(target, "wb") as dst:
+                while chunk := src.read(1024 * 1024):
+                    done += len(chunk)
+                    if done > limit:
+                        raise GcodeTooLarge()
+                    dst.write(chunk)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError) as e:
+        raise GcodeUnavailable(NOT_READABLE) from e
+    return target
 
 
 def read_package(path: Path) -> tuple[str, int]:
@@ -382,6 +495,35 @@ class BambuDriver(Driver):
         self.log("info", f"Druck von {base} gestartet")
 
     # --- camera ----------------------------------------------------------------------------------------------------
+    # --- 3D preview (API.md 19.1, read only) ------------------------------------------------------------------------
+    async def stat_gcode(self, path: str) -> tuple[int, float | None] | None:
+        if not preview_candidates(path):
+            raise GcodeUnavailable(NOT_READABLE)
+        found = await asyncio.to_thread(ftps_stat, self.host, self.ftps_port, self.access_code, path)
+        if found is None:
+            return None
+        self._preview_remote = found[0]
+        return found[1], found[2]
+
+    async def download_gcode(self, path: str, target: Path, limit: int, progress: Progress) -> Path:
+        remote = getattr(self, "_preview_remote", None)
+        if remote is None:
+            found = await asyncio.to_thread(ftps_stat, self.host, self.ftps_port, self.access_code, path)
+            if found is None:
+                raise GcodeUnavailable(NOT_READABLE)
+            remote = found[0]
+        package = target.with_name(target.name + ".3mf")
+        cancelled = threading.Event()
+        try:
+            await asyncio.shield(asyncio.to_thread(ftps_download, self.host, self.ftps_port, self.access_code, remote,
+                                                   package, limit, progress, cancelled))
+            return await asyncio.to_thread(extract_plate_gcode, package, path, target, limit)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        finally:
+            package.unlink(missing_ok=True)
+
     async def camera_frames(self) -> AsyncIterator[bytes]:
         if not self.access_code:
             raise UnsupportedError("Für die Kamera braucht MakerSlice den Zugangscode.")

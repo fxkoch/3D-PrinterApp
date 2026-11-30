@@ -119,6 +119,20 @@ class MultipartFile:
         yield self.tail
 
 
+class GcodeUnavailable(PrinterError):
+    """The print file cannot be read for the 3D preview (API.md 19.1); the message is shown as is."""
+
+
+class GcodeTooLarge(GcodeUnavailable):
+    def __init__(self) -> None:
+        super().__init__("Die Druckdatei ist zu groß für die Vorschau.")
+
+
+NO_PREVIEW = "Für diesen Drucker gibt es keine Vorschau."
+NOT_READABLE = "Die Druckdatei ist auf dem Drucker nicht lesbar."
+AMBIGUOUS_PLATES = "Mehrere Platten im Druckauftrag – Vorschau nicht eindeutig."
+
+
 @dataclass
 class Event:
     level: str  # info | warning | error
@@ -201,6 +215,15 @@ class Driver:
     async def recent_events(self) -> list[Event]:
         """New printer messages since the last call (Moonraker console; the MQTT drivers' own notes)."""
         return self.take_events()
+
+    # --- 3D preview (API.md 19.1, read only) -----------------------------------------------------------------------
+    async def stat_gcode(self, path: str) -> tuple[int, float | None] | None:
+        """(size, mtime) of the print file, None if it does not exist; raises UnsupportedError without a preview."""
+        raise UnsupportedError(NO_PREVIEW)
+
+    async def download_gcode(self, path: str, target: Path, limit: int, progress: Progress) -> Path:
+        """Streams the print's pure G-code to `target` (≤ limit bytes) and returns the G-code file."""
+        raise UnsupportedError(NO_PREVIEW)
 
     # --- camera ----------------------------------------------------------------------------------------------------
     async def camera_frames(self) -> AsyncIterator[bytes]:

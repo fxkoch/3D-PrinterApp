@@ -56,6 +56,10 @@ class Runtime:
         self.task: asyncio.Task | None = None
         self.last_console = 0.0
         self.camera = Feed(lambda: self.driver if self.hub.runtimes.get(self.conn.id) is self else None, conn.name)
+        # 0.2 hooks (API.md 13.7)
+        self.last_command: tuple[str, float] | None = None
+        self.offline_since: float | None = None
+        self.was_active = False
         self._last_emitted: str | None = None
         self._last_emit_time = 0.0
         self._emit_handle: asyncio.TimerHandle | None = None
@@ -129,8 +133,11 @@ class Runtime:
                 self._received(new)
             await self._collect_events()
             self.emit()
+            self.hub.notify(self, "status" if self.online else "failed")
 
     def _failed(self, message: str) -> None:
+        if self.offline_since is None and self.had_success:
+            self.offline_since = time.time()
         if self.error is None:
             reason = message.removeprefix(UNREACHABLE_PREFIX)
             self.hub.log("warning", f"Nicht erreichbar: {reason}", self.conn)
@@ -144,6 +151,8 @@ class Runtime:
         self.error = None
         self.online = True
         self.had_success = True
+        self.offline_since = None
+        self.was_active = new.is_active
         self.status = new
         self.updated_at = time.time()
         if old is not None and old.state != new.state:
@@ -195,6 +204,41 @@ class PrinterHub:
         self.broadcast = broadcast
         self.watchers = watchers
         self.runtimes: dict[str, Runtime] = {}
+        # 0.2: fn(runtime, "status" | "failed" | "removed"), called in the polling loop; must not wait.
+        self.observers: list[Callable[[Runtime, str], None]] = []
+
+    def notify(self, rt: Runtime, event: str) -> None:
+        for fn in list(self.observers):
+            try:
+                fn(rt, event)
+            except Exception:  # noqa: BLE001 – an observer never breaks polling
+                log.exception("Beobachter für %s fehlgeschlagen", rt.conn.name)
+
+    def watch_camera(self, pid: str) -> Feed | None:
+        """Wakes the camera of a printer with a snapshot camera and returns its feed (picture(), frame_time)."""
+        rt = self.runtimes.get(pid)
+        if rt is None or rt.driver.capabilities(rt.status)["camera"] != "snapshot":
+            return None
+        rt.camera.touch()
+        return rt.camera
+
+    async def capture_picture(self, pid: str, timeout: float = 12.0) -> bytes | None:
+        """Wakes the camera and waits for a fresh picture; the newest JPEG or None."""
+        start = time.time()
+        feed = self.watch_camera(pid)
+        if feed is None:
+            return None
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            kind, jpeg = feed.picture()
+            if kind == "frame" and jpeg is not None and feed.frame_time >= start - 5:
+                return jpeg
+            if kind == "unavailable":
+                break
+            await asyncio.sleep(0.5)
+            feed = self.watch_camera(pid) or feed
+        kind, jpeg = feed.picture()
+        return jpeg if kind == "frame" else None
 
     def log(self, level: str, message: str, conn: PrinterConnection, dedupe: bool = False) -> None:
         if dedupe:
@@ -263,6 +307,7 @@ class PrinterHub:
         self.store.remove(pid)
         del self.runtimes[pid]
         await rt.stop()
+        self.notify(rt, "removed")
         self.eventlog.add("info", f"Drucker entfernt: {rt.conn.name}", "MakerSlice", pid)
         self.broadcast("printers", {"printers": self.printers_json()})
 
@@ -299,6 +344,7 @@ class PrinterHub:
         if rt.command_lock.locked():
             raise ApiError(409, "command_running", "Es läuft schon ein Befehl für diesen Drucker.")
         title, text, action = self._plan(rt, body)
+        rt.last_command = (body["command"], time.time())
         async with rt.command_lock:
             rt.busy = title
             rt.emit()

@@ -1,0 +1,390 @@
+// 3D preview "So wird es fertig" (API.md 19.3/19.4, DESIGN.md 3.20) – one renderer for the hub and the public viewer.
+// Reads the compact MSPV v1 binary (outer-wall polylines per layer), draws it with three.js as line segments: the
+// part printed so far in the filament colour, the rest ghosted, plus the build plate outline with a 10 mm grid.
+// Own small touch/mouse controls (orbit, pinch zoom, two-finger pan, double tap = start view); drawing happens only
+// on change and only while the stage is visible. No texts or paths of the hub in here – callers add labels/overlays.
+
+import * as THREE from './three.module.min.js';
+
+const DEG = Math.PI / 180;
+const START = { az: -35 * DEG, el: 30 * DEG };
+const FOV = 35;
+
+// ---------- MSPV v1 ----------
+
+export function parseMSPV(buffer) {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 64) throw new Error('preview: too short');
+  const dv = new DataView(buffer);
+  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+  if (magic !== 'MSPV' || dv.getUint16(4, true) !== 1) throw new Error('preview: not MSPV v1');
+  const flags = dv.getUint16(6, true);
+  const layerCount = dv.getUint32(8, true);
+  const runCount = dv.getUint32(12, true);
+  const pointCount = dv.getUint32(16, true);
+  const segmentCount = dv.getUint32(20, true);
+  const f = (o) => dv.getFloat32(o, true);
+  const plate = { minX: f(24), minY: f(28), maxX: f(32), maxY: f(36) };
+  const height = f(40);
+  const x0 = f(44);
+  const y0 = f(48);
+  const step = f(52);
+  const runsOff = 64 + 12 * layerCount;
+  const pointsOff = runsOff + 4 * runCount;
+  if (pointsOff + 4 * pointCount > buffer.byteLength || segmentCount !== pointCount - runCount || !(step > 0)) throw new Error('preview: inconsistent header');
+  const layerZ = new Float32Array(layerCount);
+  const layerRun = new Uint32Array(layerCount);
+  const layerSeg = new Uint32Array(layerCount);
+  for (let i = 0; i < layerCount; i++) {
+    const o = 64 + 12 * i;
+    layerZ[i] = f(o);
+    layerRun[i] = dv.getUint32(o + 4, true);
+    layerSeg[i] = dv.getUint32(o + 8, true);
+  }
+  const runPoints = new Uint32Array(runCount);
+  const runTool = new Uint8Array(runCount);
+  let sum = 0;
+  for (let r = 0; r < runCount; r++) {
+    const n = dv.getUint16(runsOff + 4 * r, true);
+    if (n < 2) throw new Error('preview: run with fewer than 2 points');
+    runPoints[r] = n;
+    runTool[r] = dv.getUint8(runsOff + 4 * r + 2);
+    sum += n;
+  }
+  if (sum !== pointCount) throw new Error('preview: point count mismatch');
+  for (let i = 1; i < layerCount; i++) if (layerRun[i] < layerRun[i - 1] || layerSeg[i] < layerSeg[i - 1]) throw new Error('preview: layer table not ascending');
+  const q = new Uint16Array(buffer, pointsOff, 2 * pointCount);
+  return { flags, layerCount, runCount, pointCount, segmentCount, plate, height, x0, y0, step, layerZ, layerRun, layerSeg, runPoints, runTool, q };
+}
+
+// ---------- viewer ----------
+
+const toColor = (hex, fallback = '#0A84FF') => {
+  const c = new THREE.Color();
+  try { c.set(/^#[0-9a-f]{6}$/i.test(hex ?? '') ? hex : fallback); } catch { c.set(fallback); }
+  return c;
+};
+
+export function createPreview(host, { maxPixelRatio = 2 } = {}) {
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
+  } catch {
+    throw new Error('webgl');
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+  renderer.setClearColor(0x000000, 0);
+  const canvas = renderer.domElement;
+  canvas.className = 'pv-canvas';
+  host.append(canvas);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 5000);
+  camera.up.set(0, 0, 1);
+
+  const plateGroup = new THREE.Group();
+  scene.add(plateGroup);
+  const plateMat = new THREE.LineBasicMaterial({ color: 0x3c3c43, transparent: true, opacity: 0.3, depthWrite: false });
+  const gridMat = new THREE.LineBasicMaterial({ color: 0x3c3c43, transparent: true, opacity: 0.12, depthWrite: false });
+  const printedMat = new THREE.LineBasicMaterial({ vertexColors: true });
+  const ghostMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.12, depthWrite: false });
+
+  let data = null;
+  let gPrinted = null;
+  let gGhost = null;
+  let colorAttr = null;
+  let colorKey = '';
+  let cur = -1;
+  let bbox = null;
+  const view = { az: START.az, el: START.el, dist: 300, target: new THREE.Vector3(), radius: 100 };
+
+  // ----- drawing on demand -----
+  let disposed = false;
+  let visible = true;
+  let pending = false;
+  let dirty = true;
+  const draw = () => {
+    pending = false;
+    if (!visible || disposed) { dirty = true; return; }
+    dirty = false;
+    renderer.render(scene, camera);
+  };
+  const requestRender = () => { if (!pending && !disposed) { pending = true; requestAnimationFrame(draw); } };
+
+  function placeCamera() {
+    const ce = Math.cos(view.el);
+    camera.position.set(
+      view.target.x + view.dist * Math.sin(view.az) * ce,
+      view.target.y - view.dist * Math.cos(view.az) * ce,
+      view.target.z + view.dist * Math.sin(view.el));
+    camera.near = Math.max(0.1, view.dist / 200);
+    camera.far = view.dist + view.radius * 20 + 2000;
+    camera.lookAt(view.target);
+    camera.updateProjectionMatrix();
+    requestRender();
+  }
+
+  function fitDistance() {
+    const vf = (FOV * DEG) / 2;
+    const hf = Math.atan(Math.tan(vf) * Math.max(0.2, camera.aspect));
+    return (view.radius * 1.08) / Math.sin(Math.min(vf, hf));
+  }
+
+  function home() {
+    const b = bbox ?? { minX: 0, minY: 0, maxX: 200, maxY: 200, minZ: 0, maxZ: 0 };
+    view.target.set((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, (b.minZ + b.maxZ) / 2);
+    const dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
+    view.radius = Math.max(12, 0.5 * Math.hypot(dx, dy, dz));
+    view.az = START.az;
+    view.el = START.el;
+    view.dist = fitDistance();
+    placeCamera();
+  }
+
+  function resize() {
+    const w = Math.max(1, host.clientWidth);
+    const h = Math.max(1, host.clientHeight);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    requestRender();
+  }
+  const ro = new ResizeObserver(resize);
+  ro.observe(host);
+  const io = new IntersectionObserver((entries) => {
+    visible = entries.some((e) => e.isIntersecting);
+    if (visible && dirty) requestRender();
+  });
+  io.observe(host);
+
+  // ----- plate -----
+  function buildPlate(p) {
+    for (const o of [...plateGroup.children]) { o.geometry.dispose(); plateGroup.remove(o); }
+    if (!(p.maxX > p.minX && p.maxY > p.minY)) return;
+    const outline = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(p.minX, p.minY, 0), new THREE.Vector3(p.maxX, p.minY, 0),
+      new THREE.Vector3(p.maxX, p.maxY, 0), new THREE.Vector3(p.minX, p.maxY, 0)]);
+    plateGroup.add(new THREE.LineLoop(outline, plateMat));
+    const pts = [];
+    for (let x = Math.ceil(p.minX / 10) * 10; x < p.maxX; x += 10) if (x > p.minX) pts.push(x, p.minY, 0, x, p.maxY, 0);
+    for (let y = Math.ceil(p.minY / 10) * 10; y < p.maxY; y += 10) if (y > p.minY) pts.push(p.minX, y, 0, p.maxX, y, 0);
+    const grid = new THREE.BufferGeometry();
+    grid.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    plateGroup.add(new THREE.LineSegments(grid, gridMat));
+  }
+
+  // ----- model -----
+  let printedObj = null;
+  let ghostObj = null;
+  function load(buffer) {
+    const d = parseMSPV(buffer);
+    clearModel();
+    const pos = new Float32Array(d.pointCount * 3);
+    const idx = new Uint32Array(d.segmentCount * 2);
+    let p = 0;
+    let s = 0;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let L = 0; L < d.layerCount; L++) {
+      const z = d.layerZ[L];
+      const end = L + 1 < d.layerCount ? d.layerRun[L + 1] : d.runCount;
+      for (let r = d.layerRun[L]; r < end; r++) {
+        const n = d.runPoints[r];
+        for (let i = 0; i < n; i++) {
+          const k = p + i;
+          const x = d.x0 + d.q[2 * k] * d.step;
+          const y = d.y0 + d.q[2 * k + 1] * d.step;
+          pos[3 * k] = x; pos[3 * k + 1] = y; pos[3 * k + 2] = z;
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (i < n - 1) { idx[2 * s] = k; idx[2 * s + 1] = k + 1; s++; }
+        }
+        p += n;
+      }
+    }
+    if (s !== d.segmentCount || p !== d.pointCount) throw new Error('preview: layer table does not cover the runs');
+    const posAttr = new THREE.BufferAttribute(pos, 3);
+    colorAttr = new THREE.BufferAttribute(new Uint8Array(d.pointCount * 3), 3, true);
+    const idxAttr = new THREE.BufferAttribute(idx, 1);
+    // Two geometries on the same buffers: each needs its own draw range.
+    gPrinted = new THREE.BufferGeometry();
+    gPrinted.setAttribute('position', posAttr);
+    gPrinted.setAttribute('color', colorAttr);
+    gPrinted.setIndex(idxAttr);
+    gGhost = new THREE.BufferGeometry();
+    gGhost.setAttribute('position', posAttr);
+    gGhost.setIndex(idxAttr);
+    printedObj = new THREE.LineSegments(gPrinted, printedMat);
+    ghostObj = new THREE.LineSegments(gGhost, ghostMat);
+    printedObj.frustumCulled = false;
+    ghostObj.frustumCulled = false;
+    scene.add(printedObj, ghostObj);
+    data = d;
+    let minZ = d.layerCount ? d.layerZ[0] : 0;
+    let maxZ = 0;
+    for (let L = 0; L < d.layerCount; L++) { if (d.layerZ[L] > maxZ) maxZ = d.layerZ[L]; if (d.layerZ[L] < minZ) minZ = d.layerZ[L]; }
+    bbox = Number.isFinite(minX) ? { minX, minY, maxX, maxY, minZ: Math.min(0, minZ), maxZ } : { ...d.plate, minZ: 0, maxZ: d.height || 10 };
+    buildPlate(d.plate);
+    colorKey = '';
+    applyColors(lastColors.primary, lastColors.heads);
+    applyLayer(cur);
+    home();
+    return { layerCount: d.layerCount, segments: d.segmentCount, flags: d.flags };
+  }
+
+  function clearModel() {
+    if (printedObj) scene.remove(printedObj);
+    if (ghostObj) scene.remove(ghostObj);
+    gPrinted?.dispose();
+    gGhost?.dispose();
+    printedObj = ghostObj = gPrinted = gGhost = colorAttr = data = null;
+  }
+
+  // ----- colours and layer -----
+  const lastColors = { primary: null, heads: null };
+  function applyColors(primary, heads) {
+    lastColors.primary = primary;
+    lastColors.heads = heads;
+    if (!data || !colorAttr) return;
+    const key = JSON.stringify([primary, heads]);
+    if (key === colorKey) return;
+    colorKey = key;
+    const base = toColor(primary);
+    const cache = new Map();
+    const colorFor = (t) => {
+      if (!cache.has(t)) {
+        const hex = t !== 255 && Array.isArray(heads) ? heads[t] : null;
+        const c = hex ? toColor(hex, primary) : base;
+        cache.set(t, [Math.round(c.r * 255), Math.round(c.g * 255), Math.round(c.b * 255)]);
+      }
+      return cache.get(t);
+    };
+    const arr = colorAttr.array;
+    let p = 0;
+    for (let r = 0; r < data.runCount; r++) {
+      const [cr, cg, cb] = colorFor(data.runTool[r]);
+      const n = data.runPoints[r];
+      for (let i = 0; i < n; i++, p++) { arr[3 * p] = cr; arr[3 * p + 1] = cg; arr[3 * p + 2] = cb; }
+    }
+    colorAttr.needsUpdate = true;
+    requestRender();
+  }
+
+  function layerFor({ layer, z, progress } = {}) {
+    if (!data || !data.layerCount) return -1;
+    const n = data.layerCount;
+    if (Number.isFinite(layer) && layer >= 1) return Math.min(n - 1, Math.floor(layer) - 1);
+    if (Number.isFinite(z) && z > 0) {
+      let found = -1;
+      for (let i = 0; i < n; i++) if (data.layerZ[i] <= z + 0.001) found = i;
+      return found;
+    }
+    if (Number.isFinite(progress) && progress > 0) return Math.min(n - 1, Math.floor(progress * n));
+    return -1;
+  }
+
+  function applyLayer(c) {
+    cur = c;
+    if (!data) return;
+    const total = data.segmentCount * 2;
+    const printed = c < 0 ? 0 : (c + 1 < data.layerCount ? data.layerSeg[c + 1] * 2 : total);
+    gPrinted.setDrawRange(0, printed);
+    gGhost.setDrawRange(printed, total - printed);
+    requestRender();
+  }
+
+  // ----- controls -----
+  const pointers = new Map();
+  let gesture = null;
+  let lastTap = 0;
+  let moved = 0;
+  const onDown = (e) => {
+    canvas.setPointerCapture?.(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved = 0;
+    gesture = null;
+  };
+  const twoFinger = () => {
+    const [a, b] = [...pointers.values()];
+    return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
+  const onMove = (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    e.preventDefault();
+    if (pointers.size === 1) {
+      const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+      moved += Math.abs(dx) + Math.abs(dy);
+      view.az -= dx * 0.009;
+      view.el = Math.min(89 * DEG, Math.max(-10 * DEG, view.el + dy * 0.009));
+      prev.x = e.clientX; prev.y = e.clientY;
+      placeCamera();
+      return;
+    }
+    const before = gesture ?? twoFinger();
+    prev.x = e.clientX; prev.y = e.clientY;
+    const now = twoFinger();
+    moved += 10;
+    if (before.d > 0 && now.d > 0) view.dist = clampDist(view.dist * (before.d / now.d));
+    const perPx = (2 * view.dist * Math.tan((FOV * DEG) / 2)) / Math.max(1, host.clientHeight);
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+    view.target.addScaledVector(right, -(now.cx - before.cx) * perPx).addScaledVector(up, (now.cy - before.cy) * perPx);
+    gesture = now;
+    placeCamera();
+  };
+  const onUp = (e) => {
+    pointers.delete(e.pointerId);
+    gesture = null;
+    if (e.type === 'pointerup' && pointers.size === 0 && moved < 8) {
+      const t = performance.now();
+      if (t - lastTap < 320) { home(); lastTap = 0; } else lastTap = t;
+    }
+  };
+  const clampDist = (d) => Math.min(view.radius * 12, Math.max(view.radius * 0.15, d));
+  const onWheel = (e) => {
+    e.preventDefault();
+    view.dist = clampDist(view.dist * Math.exp(e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015)));
+    placeCamera();
+  };
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('dblclick', (e) => { e.preventDefault(); home(); });
+
+  resize();
+  home();
+
+  return {
+    load,
+    get loaded() { return !!data; },
+    get layerCount() { return data?.layerCount ?? 0; },
+    get layer() { return cur; },
+    // {layer (1-based), z, progress} → highlights everything up to the current layer.
+    setProgress(state) { const c = layerFor(state); if (c !== cur || !data) applyLayer(c); return c; },
+    setColors(primary, heads = null) { applyColors(primary, heads); },
+    setTheme({ ghost, ghostOpacity, plate, plateOpacity, grid, gridOpacity } = {}) {
+      if (ghost) ghostMat.color.set(ghost);
+      if (ghostOpacity != null) ghostMat.opacity = ghostOpacity;
+      if (plate) plateMat.color.set(plate);
+      if (plateOpacity != null) plateMat.opacity = plateOpacity;
+      if (grid) gridMat.color.set(grid);
+      if (gridOpacity != null) gridMat.opacity = gridOpacity;
+      requestRender();
+    },
+    home,
+    render: requestRender,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      ro.disconnect();
+      io.disconnect();
+      clearModel();
+      for (const o of [...plateGroup.children]) o.geometry.dispose();
+      for (const m of [plateMat, gridMat, printedMat, ghostMat]) m.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss?.();
+      canvas.remove();
+    },
+  };
+}

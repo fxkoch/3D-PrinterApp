@@ -1,0 +1,48 @@
+/* Slicen (DESIGN.md 3.16): sheet with panels and the glass bottom bar; rows inside panels, iOS slider. */
+
+.slice-sheet { display: flex; flex-direction: column; }
+.slice-sheet .sheet-body { flex: 1 0 auto; padding-bottom: 20px; }
+.slice-head { display: flex; align-items: center; gap: 12px; padding: 0 2px; }
+.slice-head .grow { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.slice .swatch { --size: 34px; }
+.slot-btn { border: 0; background: none; padding: 4px 0 0; color: var(--label); }
+.slot-btn:active { opacity: .6; }
+.slice .slots { padding-top: 2px; }
+.proj-fils { display: flex; flex-direction: column; gap: 6px; }
+.proj-fil { display: flex; align-items: center; gap: 8px; }
+.proj-fil .swatch { --size: 16px; }
+
+.prow { position: relative; display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.prow.tight { min-height: 30px; }
+.prow .value { color: var(--label-2); display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.prow .value .icon { width: 14px; height: 14px; }
+.prow.picker select, .inline-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; -webkit-appearance: none; appearance: none; font-size: 16px; cursor: pointer; }
+.prow > .segmented { flex: 0 1 220px; }
+.inline-picker { position: relative; display: inline-flex; }
+.infill-val { min-width: 44px; text-align: right; }
+.pgroup { display: flex; flex-direction: column; gap: 8px; }
+.thumb24 { width: 24px; height: 24px; border-radius: 5px; flex: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--gray); flex: none; }
+.dot.on { background: var(--green); }
+.slice-hints { display: flex; flex-direction: column; gap: 8px; padding: 0 4px; }
+.warn-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+
+/* iOS slider: 4 px track, filled part in the accent colour, white 28 px knob */
+.slider { -webkit-appearance: none; appearance: none; width: 100%; height: 28px; background: none; margin: 0; cursor: pointer; }
+.slider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) calc(var(--p, 0) * 100%), var(--fill-1) 0); }
+.slider::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -12px; border-radius: 50%; background: #fff;
+  box-shadow: 0 0.5px 4px rgba(0, 0, 0, .12), 0 6px 13px rgba(0, 0, 0, .12), 0 0 0 .5px rgba(0, 0, 0, .04); }
+.slider::-moz-range-track { height: 4px; border-radius: 2px; background: var(--fill-1); }
+.slider::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
+.slider::-moz-range-thumb { width: 28px; height: 28px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .2); }
+
+.slice-bar { position: sticky; bottom: 0; z-index: 5; margin-top: auto;
+  padding: 12px var(--gutter) calc(var(--safe-bottom) + 12px);
+  background: var(--material); -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 -0.5px 0 var(--separator); }
+.slice-bar > div { max-width: var(--content-max); margin: 0 auto; }
+.bar-content { display: flex; flex-direction: column; gap: 10px; }
+.bar-run { display: flex; align-items: center; gap: 14px; }
+.bar-run .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.bar-content .btn-row > .btn { flex: 1 1 0; }

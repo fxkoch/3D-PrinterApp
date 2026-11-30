@@ -1,46 +1,76 @@
 // Boot and hash router (DESIGN.md 2). Routes:
-//   #/                         printers tab (one printer -> its detail directly)
-//   #/drucker/<id>             detail            views/detail.js
-//   #/drucker/<id>/live        live, full screen views/live.js   (over the detail)
-//   #/drucker/<id>/bearbeiten  edit sheet        views/edit.js   (over the detail)
-//   #/neu                      add sheet         views/edit.js   (over the list)
-//   #/protokoll, #/drucker/<id>/protokoll        views/log.js
-//   #/einstellungen            settings          views/settings.js
+//   #/                                 printers tab (one printer -> its detail directly)
+//   #/drucker/<id>                     detail            views/detail.js
+//   #/drucker/<id>/live                live, full screen views/live.js   (over the detail)
+//   #/drucker/<id>/bearbeiten          edit sheet        views/edit.js   (over the detail)
+//   #/drucker/<id>/teilen              share sheet       views/share.js  (over the detail)
+//   #/neu                              add sheet         views/edit.js   (over the list)
+//   #/protokoll, #/drucker/<id>/protokoll                views/log.js
+//   #/entdecken                        discover tab      views/discover.js
+//   #/entdecken/makerworld|printables/<id>   model sheet views/model.js  (over discover)
+//   #/bibliothek                       library tab       views/library.js
+//   #/bibliothek/<id>                  item sheet        views/item.js   (over the library)
+//   #/bibliothek/<id>/slicen           slice sheet       views/slice.js  (over the library)
+//   #/einstellungen[/profi-slicing|/makerworld|/meldungen|/freigaben]   settings and its sub pages
 // Shared state comes from GET /api/session and the event stream (store.js).
 
 import { h, icon, morph } from './dom.js';
 import * as ui from './ui.js';
 import { get } from './api.js';
-import { store, onChange, connect, reconnectIfNeeded, loadPrinters, loadLog, printerById, unseenErrors } from './store.js';
+import { store, onChange, connect, reconnectIfNeeded, loadPrinters, loadLog, printerById, unseenErrors, reloadResource } from './store.js';
 import { printersView, logButton } from './views/printers.js';
 import { detailBody } from './views/detail.js';
 import { openLive } from './views/live.js';
 import { openEdit } from './views/edit.js';
 import { logView } from './views/log.js';
 import { settingsView, printBanner } from './views/settings.js';
+import { discoverView } from './views/discover.js';
+import { openModel } from './views/model.js';
+import { libraryView } from './views/library.js';
+import { openItem } from './views/item.js';
+import { openSlice } from './views/slice.js';
+import { openShare, sharesView } from './views/share.js';
+import { cloudSetupView, tokenBadge } from './views/cloudsetup.js';
+import { accountView } from './views/account.js';
+import { alertsView } from './views/alerts.js';
 
 const app = document.getElementById('app');
 const ID = /^[0-9A-F-]{36}$/;
+const MODEL_ID = /^[0-9]{1,12}$/;
+const ITEM_ID = /^l[0-9a-f]{16}$/;
+const SOURCES = { makerworld: 'makerWorld', printables: 'printables' };
+const SETTINGS_PAGES = { 'profi-slicing': 'cloud', makerworld: 'account', meldungen: 'alerts', freigaben: 'shares' };
 
 function parse(hash = location.hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   const r = { tab: 'printers', base: { name: 'list' }, overlay: null };
-  if (parts[0] === 'einstellungen') { r.tab = 'settings'; r.base = { name: 'settings' }; }
-  else if (parts[0] === 'protokoll') r.base = { name: 'log' };
+  if (parts[0] === 'einstellungen') {
+    r.tab = 'settings';
+    r.base = SETTINGS_PAGES[parts[1]] ? { name: 'settingsPage', id: SETTINGS_PAGES[parts[1]] } : { name: 'settings' };
+  } else if (parts[0] === 'entdecken') {
+    r.tab = 'discover';
+    r.base = { name: 'discover' };
+    if (SOURCES[parts[1]] && MODEL_ID.test(parts[2] ?? '')) r.overlay = { name: 'model', source: SOURCES[parts[1]], id: parts[2] };
+  } else if (parts[0] === 'bibliothek') {
+    r.tab = 'library';
+    r.base = { name: 'library' };
+    if (ITEM_ID.test(parts[1] ?? '')) r.overlay = { name: parts[2] === 'slicen' ? 'slice' : 'item', id: parts[1] };
+  } else if (parts[0] === 'protokoll') r.base = { name: 'log' };
   else if (parts[0] === 'neu') r.overlay = { name: 'new' };
   else if (parts[0] === 'drucker' && ID.test(parts[1] ?? '')) {
     const id = parts[1];
     r.base = { name: 'detail', id };
     if (parts[2] === 'live') r.overlay = { name: 'live', id };
     else if (parts[2] === 'bearbeiten') r.overlay = { name: 'edit', id };
+    else if (parts[2] === 'teilen') r.overlay = { name: 'share', id };
     else if (parts[2] === 'protokoll') r.base = { name: 'log', id };
   }
   return r;
 }
 
 const baseKey = (b) => `${b.name}:${b.id ?? ''}`;
-const overlayKey = (o) => (o ? `${o.name}:${o.id ?? ''}` : null);
-const depth = (b) => ({ list: 0, settings: 0, detail: 1, log: 2 }[b.name] ?? 0);
+const overlayKey = (o) => (o ? `${o.name}:${o.source ?? ''}:${o.id ?? ''}` : null);
+const depth = (b) => ({ list: 0, settings: 0, discover: 0, library: 0, detail: 1, settingsPage: 1, log: 2 }[b.name] ?? 0);
 
 // ---------- history: back goes back when the parent is the previous entry ----------
 
@@ -66,10 +96,10 @@ export function goBack(parent) {
   else replaceRoute(parent);
 }
 
-// Sheets and the live view close back to wherever they were opened from.
+// Sheets and the live view close back to wherever they were opened from (or to their parent, e.g. slice → item).
 function closeOverlay(parent) {
   const prev = trail[trail.length - 2];
-  if (prev && !parse(prev).overlay) history.back();
+  if (prev && (prev === parent || !parse(prev).overlay)) history.back();
   else replaceRoute(parent);
 }
 
@@ -91,9 +121,20 @@ function detailView(printer, asRoot) {
   };
 }
 
+function settingsPage(id) {
+  const back = ui.navBack('Einstellungen', () => goBack('#/einstellungen'));
+  if (id === 'cloud') return cloudSetupView({ back });
+  if (id === 'account') return accountView({ back });
+  if (id === 'alerts') return alertsView({ back });
+  return sharesView({ back });
+}
+
 function baseView(r) {
   const b = r.base;
   if (b.name === 'settings') return settingsView();
+  if (b.name === 'settingsPage') return settingsPage(b.id);
+  if (b.name === 'discover') return discoverView();
+  if (b.name === 'library') return libraryView();
   if (b.name === 'log') {
     const parent = b.id ? `#/drucker/${b.id}` : '#/';
     return logView({ printerId: b.id, back: ui.navBack(b.id ? (printerById(b.id)?.name ?? 'Drucker') : 'Drucker', () => goBack(parent)) });
@@ -112,11 +153,14 @@ function baseView(r) {
 
 function tabBar(r) {
   const badge = unseenErrors();
-  const tab = (id, href, iconName, label) => h('a', { class: 'tab', href, 'aria-current': r.tab === id ? 'page' : null },
-    icon(iconName), h('span', null, label), id === 'printers' && badge && h('span', { class: 'tab-badge', 'aria-label': 'Ungesehene Fehler' }, '!'));
+  const tokenWarn = tokenBadge();
+  const tab = (id, href, iconName, label, extra) => h('a', { class: 'tab', href, 'aria-current': r.tab === id ? 'page' : null },
+    icon(iconName), h('span', null, label), extra);
   return h('nav', { class: 'tabbar glass', 'aria-label': 'Bereiche' },
-    tab('printers', '#/', 'printer', 'Drucker'),
-    tab('settings', '#/einstellungen', 'gear', 'Einstellungen'));
+    tab('discover', '#/entdecken', 'search', 'Entdecken'),
+    tab('library', '#/bibliothek', 'stack', 'Bibliothek'),
+    tab('printers', '#/', 'printer', 'Drucker', badge && h('span', { class: 'tab-badge', 'aria-label': 'Ungesehene Fehler' }, '!')),
+    tab('settings', '#/einstellungen', 'gear', 'Einstellungen', tokenWarn && h('span', { class: 'tab-badge orange', 'aria-label': 'GitHub-Token läuft ab' }, '!')));
 }
 
 // ---------- render ----------
@@ -149,12 +193,20 @@ function render() {
     next.className = cls;
     screen = morph(screen, next);
   }
-  const banner = r.tab === 'settings' ? printBanner() : null;
+  // ActivePrintBanner: on every tab except "Drucker" (as in the app).
+  const banner = r.tab !== 'printers' ? printBanner() : null;
   document.documentElement.classList.toggle('with-banner', !!banner);
   const chrome = h('div', { class: 'chrome' }, tabBar(r), banner);
   frame = frame ? morph(frame, chrome) : app.appendChild(chrome);
   updateOverlay(r);
   onScroll();
+}
+
+function overlayParent(o) {
+  if (o.name === 'model') return '#/entdecken';
+  if (o.name === 'item') return '#/bibliothek';
+  if (o.name === 'slice') return `#/bibliothek/${o.id}`;
+  return o.id ? `#/drucker/${o.id}` : '#/';
 }
 
 function updateOverlay(r) {
@@ -163,10 +215,16 @@ function updateOverlay(r) {
   if (!key) return;
   if (overlay) { overlay.update(); return; }
   const o = r.overlay;
-  const parent = o.id ? `#/drucker/${o.id}` : '#/';
+  const parent = overlayParent(o);
   const close = () => closeOverlay(parent);
   if (o.name === 'live') overlay = openLive(o.id, { onClose: close });
-  else if (o.name === 'edit' || o.name === 'new') {
+  else if (o.name === 'model') overlay = openModel(o.source, o.id, { onClose: close });
+  else if (o.name === 'item') overlay = openItem(o.id, { onClose: close });
+  else if (o.name === 'slice') overlay = openSlice(o.id, { onClose: close });
+  else if (o.name === 'share') {
+    if (!printerById(o.id)) { replaceRoute(parent); return; }
+    overlay = openShare(o.id, { onClose: close });
+  } else if (o.name === 'edit' || o.name === 'new') {
     if (o.name === 'edit' && !printerById(o.id)) { replaceRoute(parent); return; }
     overlay = openEdit(o.name === 'edit' ? o.id : null, {
       onClose: close,
@@ -210,6 +268,8 @@ async function boot() {
   render();
   connect();
   loadLog().catch(() => {});
+  // Token expiry for the settings badge (DESIGN 2); an older server without cloud slicing just has none.
+  if (store.session.features?.cloud) reloadResource('cloud', '/api/cloud');
 }
 
 boot();

@@ -1,0 +1,37 @@
+/* Entdecken (DESIGN.md 3.11–3.13): search controls, notes, result grid, model sheet. Shared pieces (grid card,
+   carousel, search bar) are in app.css. */
+
+.disc-controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.disc-notes { display: flex; flex-direction: column; gap: 4px; margin: -4px 4px 12px; }
+.disc-sentinel { height: 1px; }
+.spinner-row.more { padding: 18px 0 4px; }
+
+/* model sheet */
+.model-detail { gap: 14px; }
+.model-detail .group { margin-bottom: 0; }
+.model-head { display: flex; flex-direction: column; gap: 6px; padding: 2px 4px 0; }
+.model-by { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.facts { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; row-gap: 2px; }
+.fact { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.fact .icon { width: 12px; height: 12px; vertical-align: 0; }
+.prewrap { white-space: pre-line; overflow-wrap: anywhere; }
+.break { overflow-wrap: anywhere; }
+.clamp3, .clamp6 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp3 { -webkit-line-clamp: 3; }
+.clamp6 { -webkit-line-clamp: 6; }
+
+.profile-row { --inset: 84px; align-items: center; padding-top: 10px; padding-bottom: 10px; min-height: 76px; }
+.profile-row .grow { display: flex; flex-direction: column; gap: 3px; }
+.profile-title { display: flex; align-items: flex-start; gap: 6px; }
+.profile-title .badge { flex: none; margin-top: 1px; }
+.thumb56 { width: 56px; height: 56px; border-radius: var(--r-card); flex: none; }
+.row-end { flex: none; }
+.row-end.big { width: 24px; height: 24px; }
+.import-progress { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.import-progress .spinner { width: 18px; height: 18px; }
+.profile-row:disabled { opacity: .5; }
+
+.file-row2 { --inset: 46px; padding-top: 10px; padding-bottom: 10px; }
+.file-row2 .row-icon { width: 20px; height: 20px; flex: none; }
+.file-row2 .grow { display: flex; flex-direction: column; gap: 3px; }
+.row.muted { opacity: .45; }

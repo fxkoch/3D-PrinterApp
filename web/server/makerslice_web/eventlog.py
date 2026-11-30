@@ -30,6 +30,8 @@ class EventLog:
         self.path = state_dir / "log.json"
         self.entries: deque[dict] = deque(maxlen=constants.LOG_LIMIT)
         self.notify = notify or (lambda event, data: None)
+        # 0.2: functions called with every new entry (alerts look at console/driver errors).
+        self.listeners: list[Callable[[dict], None]] = []
         self.next_id = 1
         self._dirty = False
         self._flush_task: asyncio.Task | None = None
@@ -44,7 +46,8 @@ class EventLog:
             if isinstance(e, dict) and isinstance(e.get("id"), int) and e.get("level") in LEVELS:
                 self.entries.append({"id": e["id"], "time": float(e.get("time") or 0), "level": e["level"],
                                      "message": str(e.get("message", "")), "source": str(e.get("source", "")),
-                                     "printerId": e.get("printerId") if isinstance(e.get("printerId"), str) else None})
+                                     "printerId": e.get("printerId") if isinstance(e.get("printerId"), str) else None,
+                                     "alert": e.get("alert") if isinstance(e.get("alert"), str) else None})
         if self.entries:
             self.next_id = max(e["id"] for e in self.entries) + 1
 
@@ -53,7 +56,7 @@ class EventLog:
         return self.next_id - 1
 
     def add(self, level: str, message: str, source: str, printer_id: str | None = None, when: float | None = None,
-            merge: bool = False) -> dict | None:
+            merge: bool = False, alert: str | None = None) -> dict | None:
         """Adds one entry; with `merge` an entry with the same printer, time and text is not added twice (console)."""
         if level not in LEVELS:
             level = "info"
@@ -63,11 +66,16 @@ class EventLog:
                 if e["printerId"] == printer_id and e["message"] == message and abs(e["time"] - t) < 0.001:
                     return None
         entry = {"id": self.next_id, "time": round(t, 3), "level": level, "message": message[:2000], "source": source,
-                 "printerId": printer_id}
+                 "printerId": printer_id, "alert": alert}
         self.next_id += 1
         self.entries.append(entry)
         self._mark_dirty()
         self.notify("log", entry)
+        for fn in list(self.listeners):
+            try:
+                fn(entry)
+            except Exception:  # noqa: BLE001 – a listener must not break logging
+                log.exception("Protokoll-Beobachter fehlgeschlagen")
         return entry
 
     def clear(self) -> None:

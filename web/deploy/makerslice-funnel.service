@@ -1,0 +1,28 @@
+[Unit]
+Description=MakerSlice Web: Funnel HTTPS 8443 an/aus (Root-Helfer, nur Port 8443)
+Documentation=file:/opt/makerslice-web/API.md
+After=tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/makerslice-web/deploy/makerslice-funnel.sh
+RuntimeDirectory=makerslice-funnel
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+TimeoutStartSec=90
+# Root only for the tailscale CLI (local socket /run/tailscale). It runs exactly the two 8443 commands of the script.
+ProtectSystem=strict
+ReadWritePaths=/run/makerslice-funnel /run/tailscale
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+InaccessiblePaths=/etc/netzpi -/opt/AdGuardHome -/var/lib/netzpi -/opt/netzpi
+UMask=0022

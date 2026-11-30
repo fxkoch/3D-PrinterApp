@@ -1,6 +1,8 @@
 // "Datei senden" (DESIGN.md 3.5, API.md 7): extension and model pre-check before anything is uploaded, plate sheet,
 // confirm dialog, CompressionStream("gzip") into a Blob, XMLHttpRequest upload with progress, then the Pi → printer
 // progress from the event stream (or polling while the stream is down).
+// 0.2: sendLocal() sends a file that already lies on the Pi (library, cloud result; API.md 15.4) with the same
+// checks, plate sheet, confirm dialog and progress card – but without the upload from the browser.
 
 import { h, icon } from './dom.js';
 import * as ui from './ui.js';
@@ -29,7 +31,10 @@ export const isSending = (printerId) => {
 
 // Refresh the file list when a job for a printer finishes; keep the local card in step with the job.
 onUpload((job, prev) => {
-  if (job.state === 'done' && prev?.state !== 'done') loadFiles(job.printerId, { force: true });
+  // Only for a finish seen live (prev known) and a printer that still exists – not for every old job in the snapshot.
+  if (job.state === 'done' && prev && prev.state !== 'done' && store.printers.some((p) => p.id === job.printerId)) {
+    loadFiles(job.printerId, { force: true });
+  }
   const s = sends.get(job.printerId);
   if (s?.jobId === job.id && !ACTIVE_JOB.includes(job.state)) {
     setSend(job.printerId, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
@@ -47,7 +52,7 @@ const ERROR_TITLES = {
   too_large: 'Datei zu groß', printer_busy: 'Drucker beschäftigt', upload_running: 'Senden läuft schon',
   unreachable: 'Nicht erreichbar',
 };
-const errorTitle = (err) => err.title || ERROR_TITLES[err.code] || 'Senden fehlgeschlagen';
+export const errorTitle = (err) => err.title || ERROR_TITLES[err.code] || 'Senden fehlgeschlagen';
 
 const notGcode = (name) => ui.showError('Datei nicht geeignet', `„${name}“ ist kein G-Code. Bitte im Slicer slicen und als G-Code oder geslictes 3MF exportieren.`);
 const NO_GCODE_3MF = 'Die 3MF-Datei enthält keinen gesliceten Druck. Im Slicer erst slicen, dann „Druckplatte gesliced exportieren“ bzw. das Projekt nach dem Slicen sichern.';
@@ -151,7 +156,7 @@ async function markProblems(printer, name, plates) {
 
 // ---------- plate sheet ----------
 
-function choosePlate(plates) {
+export function choosePlate(plates) {
   return new Promise((resolve) => {
     const urls = [];
     let sheet;
@@ -181,7 +186,7 @@ function choosePlate(plates) {
 
 // ---------- packing and upload ----------
 
-async function collect(stream, total, gzip, onProgress, signal) {
+export async function collect(stream, total, gzip, onProgress, signal) {
   let done = 0;
   const counter = new TransformStream({
     transform(chunk, ctl) {
@@ -323,4 +328,106 @@ function jobCard(job, fileName = job.sourceName) {
         try { putUpload((await del(`/api/uploads/${job.id}`)).job); } catch (err) { ui.showError('Abbrechen fehlgeschlagen', err.message); }
       },
     })));
+}
+
+// ---------- sending a file that is already on the Pi (library, cloud result) ----------
+
+const libSends = new Map();   // itemId -> {phase, printerId, fileName, jobId, ok, resultText}
+
+function setLib(itemId, patch) {
+  libSends.set(itemId, { ...(libSends.get(itemId) || {}), ...patch });
+  changed();
+}
+const clearLib = (itemId) => { libSends.delete(itemId); changed(); };
+
+export const isLibSending = (itemId) => {
+  const s = libSends.get(itemId);
+  return !!s && !['done', 'error'].includes(s.phase);
+};
+
+onUpload((job) => {
+  for (const [itemId, s] of libSends) {
+    if (s.jobId === job.id && !ACTIVE_JOB.includes(job.state)) {
+      setLib(itemId, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
+    }
+  }
+});
+
+// mode: null = ask (dialog of 3.5 Nr. 3), "print" = ask with "Hochladen und drucken" first, "upload" = no dialog
+// (uploading alone starts nothing on the printer).
+export async function sendLocal({ printer, item, plate = null, mode: wanted = null }) {
+  if (isLibSending(item.id)) return;
+  setLib(item.id, { phase: 'prepare', fileName: item.name, printerId: printer.id });
+  try {
+    if (item.kind === 'slicedProject' && plate == null) {
+      const plates = (item.plates ?? []).map((p) => ({ ...p }));
+      const sliced = plates.filter((p) => p.hasGcode);
+      if (!sliced.length) { clearLib(item.id); return ui.showError('Datei nicht geeignet', NO_GCODE_3MF); }
+      if (sliced.length > 1) {
+        await Promise.all(sliced.map(async (p) => {
+          try { await post(`/api/library/${item.id}/check`, { printerId: printer.id, mode: 'upload', plate: p.index }); } catch (err) {
+            if (err.code === 'wrong_printer_model') p.problem = err.message; else throw err;
+          }
+        }));
+        const picked = await choosePlate(plates);
+        if (!picked) return clearLib(item.id);
+        plate = picked.index;
+      } else plate = sliced[0].index;
+    }
+    const check = await post(`/api/library/${item.id}/check`, { printerId: printer.id, mode: 'upload', plate });
+    const st = store.states[printer.id];
+    const caps = st?.capabilities ?? {};
+    const canPrint = check?.canPrint !== false && !!st?.online && !st?.status?.isActive;
+    let mode = wanted;
+    if (wanted !== 'upload') {
+      const buttons = [];
+      if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });
+      if (caps.uploadOnly !== false) buttons.push({ label: 'Nur hochladen', value: 'upload', primary: !canPrint });
+      buttons.push({ label: 'Abbrechen', value: null, cancel: true });
+      mode = await ui.alertDialog({
+        title: `„${item.name}“ senden?`,
+        message: canPrint
+          ? `${fmt.size(item.size ?? 0)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
+          : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
+        buttons,
+      });
+      if (!mode) return clearLib(item.id);
+    }
+    setLib(item.id, { phase: 'starting', text: 'Wird an den Pi-Auftrag übergeben …' });
+    const res = await post(`/api/library/${item.id}/send`, { printerId: printer.id, mode, plate, confirm: true });
+    const job = res.job;
+    putUpload(job);
+    setLib(item.id, { phase: 'job', jobId: job.id });
+    if (!ACTIVE_JOB.includes(job.state)) setLib(item.id, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
+    else pollLib(item.id, job.id);
+  } catch (err) {
+    clearLib(item.id);
+    await ui.showError(err instanceof ApiError ? errorTitle(err) : 'Senden fehlgeschlagen', err.message);
+  }
+}
+
+async function pollLib(itemId, jobId) {
+  while (libSends.get(itemId)?.jobId === jobId && libSends.get(itemId)?.phase === 'job') {
+    await new Promise((r) => setTimeout(r, 1000));
+    if (store.live) continue;
+    try { putUpload((await get(`/api/uploads/${jobId}`)).job); } catch { /* try again */ }
+  }
+}
+
+// Progress card of a library send (in the item sheet and the slice sheet).
+export function libSendCard(itemId) {
+  const s = libSends.get(itemId);
+  if (!s) return null;
+  if (s.phase === 'done' || s.phase === 'error') {
+    return cardShell(s.fileName,
+      h('div', { class: 'result t-footnote' },
+        icon(s.ok ? 'check-circle-fill' : 'xmark-octagon', s.ok ? 'c-green' : 'c-red'),
+        h('span', null, s.resultText)),
+      h('div', null, ui.plain('Fertig', { onClick: () => clearLib(itemId) })));
+  }
+  if (s.phase === 'job') {
+    const job = store.uploads[s.jobId];
+    return job ? jobCard(job, s.fileName) : cardShell(s.fileName, ui.spinner('Wartet …', 'start'));
+  }
+  return cardShell(s.fileName, ui.spinner(s.text || 'Wird geprüft …', 'start'));
 }

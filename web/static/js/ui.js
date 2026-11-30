@@ -1,8 +1,10 @@
 // Components of DESIGN.md 1.5: panel, metric, swatch, status badge, ring, bar, spinner, buttons, toggle, segments,
 // stepper, inset-grouped list, navigation bar, tab bar, content-unavailable, plus the overlay layer (sheet, full-screen
-// cover, alert, action sheet). Overlays are promise based and live in #layer.
+// cover, alert, action sheet). Overlays are promise based and live in #layer. 0.2 adds NavRow, search bar, remote
+// image with placeholder, copy field, text prompt, toast and numbered steps.
 
 import { h, icon, svg, safeColor, inkFor } from './dom.js';
+import { changed } from './store.js';
 
 // ---------- small pieces ----------
 
@@ -204,26 +206,133 @@ export function alertDialog({ title, message, messageRed, build, buttons = [{ la
 
 export const showError = (title, message) => alertDialog({ title, message, buttons: [{ label: 'OK', value: true, primary: true }] });
 
-// Action sheet (confirmationDialog). actions: [{label, value, destructive}] – resolves with value or null.
-export function actionSheet({ title, message, actions }) {
+// Action sheet (confirmationDialog). actions: [{label, value, destructive, checked, disabled, iconName, note, href}]
+// and section titles {header: 'text'}; optional footer text. Resolves with value or null. Rows with href open a new
+// tab (portals) and resolve with null.
+export function actionSheet({ title, message, actions, footer }) {
   return new Promise((resolve) => {
     let ov;
     const close = (v) => { ov.close(); resolve(v); };
     const rows = [];
+    const checks = actions.some((a) => a.checked != null);
     actions.forEach((a, i) => {
-      if (i > 0) rows.push(h('div', { class: 'sep' }));
-      rows.push(h('button', { type: 'button', class: a.destructive ? 'destructive' : null, onclick: () => close(a.value) }, a.label));
+      if (i > 0 && !a.header) rows.push(h('div', { class: 'sep' }));
+      if (a.header) { rows.push(h('div', { class: 'action-section' }, a.header)); return; }
+      const inner = [
+        checks && h('span', { class: 'action-check' }, a.checked ? icon('check') : null),
+        a.iconName && icon(a.iconName, 'action-icon'),
+        a.note ? h('span', { class: 'action-text' }, h('span', null, a.label), h('span', { class: 'action-note clamp2' }, a.note)) : h('span', null, a.label),
+      ];
+      const cls = ['action-row', a.destructive && 'destructive', (a.note || a.iconName || checks) && 'rich'];
+      rows.push(a.href
+        ? h('a', { class: cls, href: a.href, target: '_blank', rel: 'noopener noreferrer', onclick: () => close(null) }, inner)
+        : h('button', { type: 'button', class: cls, disabled: !!a.disabled, onclick: () => close(a.value) }, inner));
     });
     const sheet = h('div', { class: 'action-sheet' },
       (title || message) && h('div', { class: 'action-head' }, title && h('strong', null, title), message && h('span', null, message)),
       (title || message) && h('div', { class: 'sep' }),
-      rows,
+      h('div', { class: 'action-rows' }, rows,
+        footer && h('div', { class: 'action-foot' }, footer)),
       h('div', { class: 'sep' }),
       h('button', { type: 'button', class: 'cancel', onclick: () => close(null) }, 'Abbrechen'));
     ov = mountOverlay('dim action-wrap', sheet, { onDim: () => close(null), label: title });
     onEscape(ov.el, () => close(null));
-    setTimeout(() => sheet.querySelector('button')?.focus({ preventScroll: true }), 30);
+    setTimeout(() => sheet.querySelector('.action-rows button, .action-rows a, button')?.focus({ preventScroll: true }), 30);
   });
+}
+
+// Short glass hint above the tab bar (DESIGN 3.11 "Wird in die Bibliothek geladen …").
+export function toast(text, ms = 2500) {
+  const el = h('div', { class: 'toast glass', role: 'status' }, text);
+  document.body.append(el);
+  setTimeout(() => { el.classList.add('closing'); setTimeout(() => el.remove(), 300); }, ms);
+}
+
+// ---------- 0.2 building blocks (DESIGN 1.5, app.css) ----------
+
+// NavRow in settings: icon, label, value on the right, chevron; the whole row is a link.
+export function navRow({ iconName, label, value, href, warn }) {
+  return h('a', { class: 'row navrow', href },
+    iconName && icon(iconName, 'navrow-icon'),
+    h('span', { class: 'grow' }, label),
+    h('span', { class: 'value' }, warn && icon('warn-fill', 'c-orange'), value != null && h('span', { class: 'ellipsis' }, value)),
+    icon('chev-r', 'chev'));
+}
+
+// iOS search bar: capsule with magnifier, clear button; submit searches.
+export function searchField({ name, placeholder, value, onInput, onSubmit }) {
+  const clear = (e) => {
+    const input = e.currentTarget.closest('form').querySelector('input');
+    input.value = '';
+    onInput?.('');
+    onSubmit?.('');
+    input.focus({ preventScroll: true });
+  };
+  return h('form', { class: 'searchbar', role: 'search', onsubmit: (e) => { e.preventDefault(); const v = e.target.querySelector('input').value; e.target.querySelector('input').blur(); onSubmit?.(v); } },
+    icon('search'),
+    h('input', {
+      type: 'search', name, placeholder, 'aria-label': placeholder, value: value ?? '', enterkeyhint: 'search',
+      autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false',
+      oninput: (e) => onInput?.(e.target.value),
+    }),
+    value ? h('button', { type: 'button', class: 'search-clear', 'aria-label': 'Suche leeren', onclick: clear }, icon('xmark-circle-fill')) : null);
+}
+
+// Remote images (always same-origin URLs from the server, e.g. /api/img?…). A failed image is remembered so the next
+// render shows the placeholder instead of trying again.
+const failedImages = new Set();
+export function image(src, { cls, alt = '', placeholder = 'cube', lazy = true } = {}) {
+  const ok = typeof src === 'string' && src.startsWith('/') && !src.startsWith('//') && !failedImages.has(src);
+  if (!ok) return h('div', { class: ['img-ph', cls] }, icon(placeholder));
+  return h('div', { class: ['img-box', cls] }, h('img', {
+    src, alt, loading: lazy ? 'lazy' : null, decoding: 'async',
+    onerror: () => { failedImages.add(src); changed(); },
+  }));
+}
+
+// Copy field with a middle ellipsis (start shrinks, the last characters stay visible).
+export function copyField(text) {
+  const tail = text.slice(-12);
+  return h('div', { class: 'copyfield', title: text },
+    h('span', { class: 'copy-start' }, text.slice(0, -12)), h('span', { class: 'copy-end' }, tail));
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = h('textarea', { class: 'vh', readonly: true });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+// Text input dialog (rename, title): resolves with the trimmed text or null.
+export async function promptDialog({ title, message, value = '', placeholder, maxLength = 120, okLabel = 'Sichern' }) {
+  let input;
+  const res = await alertDialog({
+    title, message,
+    buttons: [{ label: 'Abbrechen', value: null, cancel: true }, { label: okLabel, key: 'ok', value: 'ok', primary: true }],
+    build(ctx) {
+      input = h('input', { class: 'num-input', type: 'text', value, placeholder, maxlength: String(maxLength), 'aria-label': title, autocomplete: 'off',
+        oninput: () => { ctx.buttons.ok.disabled = !input.value.trim(); },
+        onkeydown: (e) => { if (e.key === 'Enter' && input.value.trim()) ctx.close('ok'); } });
+      input.value = value;
+      return input;
+    },
+  });
+  return res === 'ok' ? input.value.trim() : null;
+}
+
+// Numbered setup steps (CloudSetupView).
+export function steps(list) {
+  return h('ol', { class: 'steps' }, list.map((t, i) => h('li', null, h('span', { class: 'step-num' }, String(i + 1)), h('span', null, t))));
 }
 
 // Sheet (page sheet from below) – returns {el, body, nav, close, setNav}. The caller fills body.

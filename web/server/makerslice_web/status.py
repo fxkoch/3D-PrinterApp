@@ -161,7 +161,8 @@ PURIFIER_MODES = {0: "Leerlauf", 1: "Abluft (kühlt die Kammer)", 2: "Vorheizen 
 
 # Objects requested from Klipper (PrinterStatus.swift queryObjects + the U1's cavity LED for the light switch).
 QUERY_OBJECTS = ["print_stats", "virtual_sdcard", "display_status", "heater_bed", "extruder", "extruder1", "extruder2",
-                 "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led"]
+                 "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led",
+                 "webhooks"]
 
 
 @dataclass
@@ -192,6 +193,10 @@ class PrinterStatus:
     reportedRemainingSeconds: float | None = None  # noqa: N815
     taskId: str | None = None  # noqa: N815
     needsAuthorization: bool | None = None  # noqa: N815
+    # 0.2 (API.md 4.2): Z from gcode_move (3D preview), Klippy state and message (alerts). Moonraker only.
+    z: float | None = None
+    klippyState: str | None = None  # noqa: N815
+    klippyMessage: str | None = None  # noqa: N815
 
     def clone(self) -> PrinterStatus:
         return copy.deepcopy(self)
@@ -229,6 +234,8 @@ class PrinterStatus:
             "purifier": self.purifier.to_json() if self.purifier else None,
             "firmware": self.firmware, "needsAuthorization": self.needsAuthorization,
             "phase": phase(self), "recovery": recovery(self),
+            "z": None if self.z is None else round(self.z, 3), "klippyState": self.klippyState,
+            "klippyMessage": self.klippyMessage,
         }
 
     # --- Moonraker -------------------------------------------------------------------------------------------------
@@ -266,8 +273,17 @@ class PrinterStatus:
             t = num(e.get("temperature"))
             tg = num(e.get("target"))
             self.tools[i] = Heater(self.tools[i].temperature if t is None else t, self.tools[i].target if tg is None else tg)
-        if (gm := obj(status, "gcode_move")) is not None and (f := num(gm.get("speed_factor"))) is not None:
-            self.speedPercent = float(round(f * 100))
+        if (gm := obj(status, "gcode_move")) is not None:
+            if (f := num(gm.get("speed_factor"))) is not None:
+                self.speedPercent = float(round(f * 100))
+            pos = arr(gm, "gcode_position")
+            if len(pos) >= 3 and (z := num(pos[2])) is not None:
+                self.z = z
+        if (wh := obj(status, "webhooks")) is not None:
+            if (st := sval(wh, "state")) is not None:
+                self.klippyState = st if st in ("ready", "shutdown", "error", "startup") else None
+            if (m := sval(wh, "state_message")) is not None:
+                self.klippyMessage = m.strip() or None
         if (th := obj(status, "toolhead")) is not None and (ext := sval(th, "extruder")) is not None:
             if ext == "extruder":
                 self.activeTool = 0

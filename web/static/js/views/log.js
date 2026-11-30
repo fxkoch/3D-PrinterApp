@@ -1,4 +1,4 @@
-// Event log (DESIGN.md 3.9, API.md 9): filter, entries, share/export, clear.
+// Event log (DESIGN.md 3.9, API.md 9): filter, entries (alerts with a bell, 3.19), share/export, clear.
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
@@ -40,7 +40,9 @@ export function logView({ printerId, back }) {
   const printer = printerId ? printerById(printerId) : null;
   const list = entriesFor(printerId);
   const rows = list.map((e) => {
-    const [ic, cls] = LEVEL_ICON[e.level] ?? LEVEL_ICON.info;
+    const [ic0, cls] = LEVEL_ICON[e.level] ?? LEVEL_ICON.info;
+    // Entries of the anomaly detection (API.md 9 "alert") carry a bell in the colour of their level (DESIGN 3.19).
+    const ic = e.alert ? 'bell' : ic0;
     return h('div', { class: 'row log-row', 'data-key': String(e.id) },
       icon(ic, cls),
       h('div', { class: 'grow' },

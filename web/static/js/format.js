@@ -38,3 +38,28 @@ export function partOf(loaded, total) {
 const exportTime = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const LEVELS = { info: 'Info', warning: 'Warnung', error: 'Fehler' };
 export const logLine = (e) => `${exportTime.format(new Date(e.time * 1000)).replace(',', '')}  ${LEVELS[e.level] ?? e.level}  ${e.source ?? ''}  ${e.message}`;
+
+// ---------- 0.2 ----------
+
+const integer = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 0 });
+export const thousands = (n) => integer.format(Math.round(n ?? 0));               // "20.446"
+
+// Likes on result cards (DESIGN 3.11): ≥ 1000 → "4,0k", else the number.
+export const shortCount = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace('.', ',')}k` : String(Math.round(n ?? 0)));
+
+// Decimal with comma and a fixed number of digits: decimal(0.2, 2) → "0,20".
+export const decimal = (v, digits = 1) => Number(v ?? 0).toFixed(digits).replace('.', ',');
+
+// Library space (2 GB = 2^31 bytes): "1,2 GB", "2 GB"; below 0.1 GB the size in MB/KB.
+export function gb(bytes) {
+  const v = (bytes ?? 0) / 1073741824;
+  if (v < 0.1) return size(bytes ?? 0);
+  return `${v.toFixed(1).replace('.', ',').replace(/,0$/, '')} GB`;
+}
+
+const dayTime = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+export const shortDate = (unix) => dayTime.format(new Date(unix * 1000));        // "29.11.26"
+export const clockTime = (unix) => clock.format(new Date(unix * 1000));         // "15:42"
+
+// Grams: "12,4 g" (one digit below 100 g, else whole grams).
+export const grams = (g) => (g == null ? null : g < 100 ? `${decimal(g, 1).replace(/,0$/, '')} g` : `${Math.round(g)} g`);
