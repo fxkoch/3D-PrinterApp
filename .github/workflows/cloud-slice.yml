@@ -34,13 +34,37 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install runtime libraries
+      - name: Runner image
+        run: echo "RUNNER_IMAGE=${ImageOS:-ubuntu}-${ImageVersion:-0}" >> "$GITHUB_ENV"
+
+      - name: Cache runtime libraries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/debs
+          key: libs-${{ env.RUNNER_IMAGE }}-v1
+
+      - name: Install runtime libraries (in the background)
         run: |
+          # Only what the runner image lacks, in one apt call, while the next steps restore OrcaSlicer and the
+          # profiles; "Wait for runtime libraries" joins it before slicing. (Was ~35 s in the foreground.)
+          cat > "$RUNNER_TEMP/libs.sh" <<'EOF'
+          pkgs="xvfb libgl1 libegl1 libglu1-mesa libosmesa6 libgtk-3-0t64 libwebkit2gtk-4.1-0 libgstreamer1.0-0
+                libgstreamer-plugins-base1.0-0 libsoup-3.0-0 libsecret-1-0 libfuse2t64"
+          need=$(for p in $pkgs; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "ok installed" || echo "$p"; done | xargs)
+          echo "missing: ${need:-none}"
+          [ -z "$need" ] && exit 0
+          debs="$RUNNER_TEMP/debs"
+          # Cached .deb files of exactly these packages for this runner image: dpkg only, no apt download.
+          if ls "$debs"/*.deb >/dev/null 2>&1 && sudo dpkg -i "$debs"/*.deb >/dev/null 2>&1; then echo "from cache"; exit 0; fi
+          mkdir -p "$debs/partial"
           sudo apt-get update -qq
-          for p in xvfb libgl1 libegl1 libglu1-mesa libosmesa6 libgtk-3-0t64 libwebkit2gtk-4.1-0 \
-                   libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libsoup-3.0-0 libsecret-1-0 libfuse2t64; do
-            sudo apt-get install -y -qq --no-install-recommends "$p" >/dev/null 2>&1 || echo "skipped $p"
-          done
+          sudo apt-get install -y -qq --no-install-recommends -o Dir::Cache::archives="$debs" $need >/dev/null 2>&1 \
+            || for p in $need; do sudo apt-get install -y -qq --no-install-recommends -o Dir::Cache::archives="$debs" "$p" >/dev/null 2>&1 || echo "skipped $p"; done
+          sudo rm -rf "$debs/partial" "$debs/lock"; sudo chown -R "$(id -u)" "$debs"
+          echo "installed and cached: $(ls "$debs" | wc -l) packages"
+          EOF
+          nohup bash "$RUNNER_TEMP/libs.sh" > "$RUNNER_TEMP/libs.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/libs.pid"
 
       - name: Pick OrcaSlicer release
         id: orca
@@ -108,9 +132,21 @@ jobs:
           case "$id" in *[!A-Za-z0-9._-]*|"") echo "invalid job id"; exit 1;; esac
           git clone -q --depth 1 --branch slice-jobs --single-branch \
             "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" jobs-repo
+          # The web hub starts this run first and uploads the model meanwhile: wait up to 5 minutes for it.
+          for i in $(seq 1 150); do
+            [ -f "jobs-repo/jobs/$id/job.json" ] && break
+            sleep 2
+            git -C jobs-repo fetch -q --depth 1 origin slice-jobs && git -C jobs-repo reset -q --hard FETCH_HEAD
+          done
           test -f "jobs-repo/jobs/$id/job.json"
           mkdir -p work && cp -r "jobs-repo/jobs/$id" "work/$id"
           echo "JOB_ID=$id" >> "$GITHUB_ENV"
+
+      - name: Wait for runtime libraries
+        run: |
+          pid=$(cat "$RUNNER_TEMP/libs.pid")
+          while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+          cat "$RUNNER_TEMP/libs.log"
 
       - name: Slice job
         if: github.event_name == 'workflow_dispatch'

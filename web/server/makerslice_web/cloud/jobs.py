@@ -100,7 +100,7 @@ class SliceManager:
         self.work_dir = work_dir
         self.marker_path = state_dir / "slice-running.json"
         self.jobs: dict[str, SliceJob] = {}
-        self.poll_interval = 8.0
+        self.poll_interval = 3.0
         self.timeout = TIMEOUT
 
     # --- bookkeeping -------------------------------------------------------------------------------------------------
@@ -286,12 +286,14 @@ class SliceManager:
             self._set(job, "uploading")
             branch, _ = await gh.verify()
             await gh.ensure_jobs_branch(branch)
+            # Start the runner first: it installs libraries and restores OrcaSlicer (~20 s) while the model uploads,
+            # and its "Fetch job" step waits until jobs/<id>/job.json has arrived (cloud-slice.yml).
+            await gh.dispatch(job.id, branch)
             job_sha = await gh.blob_bytes(data)
             model_sha = await gh.blob_file(model_path)
             release()
             await gh.commit([(f"jobs/{job.id}/job.json", job_sha), (f"jobs/{job.id}/{model_name}", model_sha)],
                             f"Cloud slice job {job.id}")
-            await gh.dispatch(job.id, branch)
             self._set(job, "queued")
             run = await self._wait(gh, job)
             info = await gh.result_json(job.id)
