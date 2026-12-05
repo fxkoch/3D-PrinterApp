@@ -100,23 +100,31 @@ export function calibrationPanel(printer, st) {
   const busy = act.isBusy(printer.id);
   const blocked = busy || s.isActive || s.state === 'printing' || s.state === 'paused';
   return ui.panel('Automatisch kalibrieren', 'gauge', [
-    h('p', { class: 't-footnote secondary' }, 'Der Drucker misst selbst – ohne Testdrucke, ohne Ablesen: Düsenversatz der vier Köpfe, Druckbett, Pressure Advance je geladenem Kopf und auf Wunsch die Resonanz. Die Werte speichert er für alle folgenden Drucke.'),
+    h('p', { class: 't-footnote secondary' }, 'Der Drucker misst selbst – ohne Testdrucke, ohne Ablesen: Düsenversatz der vier Köpfe (ohne Druckplatte, eigener Lauf), Druckbett, Pressure Advance je geladenem Kopf und auf Wunsch die Resonanz. Die Werte speichert er für alle folgenden Drucke.'),
     ui.button('Kalibrierung starten …', { iconName: 'gauge', prominent: true, wide: true, disabled: blocked, onClick: () => startCalibration(printer, steps) }),
   ]);
 }
 
 async function startCalibration(printer, steps) {
-  const chosen = new Set(steps.filter((x) => x.id !== 'shaper').map((x) => x.id));
+  // Nozzle offsets need the build plate removed, everything else needs it on: one or the other per run.
+  const chosen = new Set(steps.filter((x) => x.id !== 'shaper' && x.id !== 'offsets').map((x) => x.id));
   let bed = 55;
   const ok = await ui.alertDialog({
     title: 'Automatisch kalibrieren',
-    message: 'Platte leer und sauber? Düsen sauber? Der Drucker fährt, heizt Bett und Düsen und braucht je nach Auswahl 20–60 Minuten. Am Ende schaltet MakerSlice die Heizungen aus.',
+    message: 'Düsen sauber? Der Drucker fährt, heizt Bett und Düsen und braucht je nach Auswahl 20–60 Minuten. Am Ende schaltet MakerSlice die Heizungen aus.',
     build: (ctx) => {
-      const sync = () => { ctx.buttons.start.disabled = chosen.size === 0; };
+      const clash = () => chosen.has('offsets') && (chosen.has('mesh') || chosen.has('pa'));
+      const note = h('p', { class: 't-caption c-orange' });
+      const sync = () => {
+        ctx.buttons.start.disabled = chosen.size === 0 || clash();
+        note.textContent = clash() ? 'Düsenversatz misst der U1 ohne Druckplatte, Bett und Pressure Advance mit Platte – bitte getrennt starten.'
+          : chosen.has('offsets') ? 'Vorher die Druckplatte abnehmen und die Düsen sauber machen.' : 'Druckplatte auflegen.';
+      };
       queueMicrotask(sync);
       return [
         ...steps.map((x) => h('label', { class: 'row-toggle' }, h('span', null, x.name),
           ui.toggle({ checked: chosen.has(x.id), label: x.name, onChange: (v) => { if (v) chosen.add(x.id); else chosen.delete(x.id); sync(); } }))),
+        note,
         h('p', { class: 't-caption secondary' }, 'Bett beim Vermessen'),
         pick([{ value: 55, label: 'PLA 55°' }, { value: 70, label: 'PETG 70°' }, { value: 100, label: 'ASA 100°' }], bed, (v) => { bed = v; }),
       ];

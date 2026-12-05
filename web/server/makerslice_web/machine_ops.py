@@ -22,7 +22,7 @@ CALIBRATE_TIMEOUT = 4 * 3600.0
 LONG = {"loadHead": ACE_TIMEOUT, "unloadHead": ACE_TIMEOUT, "aceDry": 60.0, "calibrate": CALIBRATE_TIMEOUT}
 COMMANDS = ("extrude", "loadHead", "unloadHead", "aceDry", "calibrate")
 CAL_STEPS = {
-    "offsets": "Düsenversatz der Köpfe messen",
+    "offsets": "Düsenversatz der Köpfe messen (ohne Druckplatte)",
     "mesh": "Druckbett vermessen",
     "pa": "Pressure Advance je Kopf messen",
     "shaper": "Resonanz messen (Input Shaping)",
@@ -115,6 +115,11 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
     if not isinstance(steps, list) or not steps or any(x not in allowed for x in steps):
         raise invalid("Bitte mindestens einen Schritt wählen.", "steps")
     steps = [k for k in CAL_ORDER if k in steps]
+    if "offsets" in steps and ("mesh" in steps or "pa" in steps):
+        # The U1 measures nozzle offsets WITHOUT the build plate (it probes into the hole at x13 y233);
+        # the bed mesh and pressure advance need the plate. Two separate runs.
+        raise invalid("Düsenversatz wird ohne Druckplatte gemessen, Bett und Pressure Advance mit Platte – bitte "
+                      "getrennt starten.", "steps")
     bed = body.get("bedTemperature", 55)
     if bed not in BED_TEMPS or isinstance(bed, bool):
         raise invalid("Erlaubt: 55, 70 oder 100 °C.", "bedTemperature")

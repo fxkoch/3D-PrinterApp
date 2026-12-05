@@ -64,8 +64,12 @@ class MachineOpsTests(unittest.TestCase):
 
     def test_calibration_sequence_and_heaters_off(self):
         rt = runtime()
-        sent = run(rt, {"command": "calibrate", "steps": ["pa", "mesh", "offsets"], "bedTemperature": 70, "confirm": True})
-        self.assertEqual(sent, ["G28", "XYZ_OFFSET_CALIBRATE_ALL", "AUTO_BED_MESH_CALIBRATE TEMP=70 PAUSE_TIME=60000",
+        with self.assertRaises(ApiError):
+            machine_ops.plan(rt, {"command": "calibrate", "steps": ["offsets", "mesh"], "bedTemperature": 70, "confirm": True})
+        self.assertEqual(run(runtime(), {"command": "calibrate", "steps": ["offsets"], "bedTemperature": 55, "confirm": True})[:2],
+                         ["G28", "XYZ_OFFSET_CALIBRATE_ALL"])
+        sent = run(rt, {"command": "calibrate", "steps": ["pa", "mesh"], "bedTemperature": 70, "confirm": True})
+        self.assertEqual(sent, ["G28", "AUTO_BED_MESH_CALIBRATE TEMP=70 PAUSE_TIME=60000",
                                 "BED_MESH_PROFILE SAVE=default", "ACE_PA_CALIBRATE HEAD=0 FORCE=1",
                                 "ACE_PA_CALIBRATE HEAD=2 FORCE=1", "SAVE_CONFIG RESTART=0",
                                 "M140 S0\nM104 T0 S0\nM104 T1 S0\nM104 T2 S0\nM104 T3 S0"])
