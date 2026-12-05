@@ -1,15 +1,15 @@
-"""Guest access links (Gastzugang mit PIN) – rules agreed with netzpi (2026-12-05):
+"""Guest access links (Gastzugang) – one public link per person (Funnel HTTPS 10000), no Tailscale needed.
 
-- one link per person: random token (secrets.token_urlsafe(32)), stored only as SHA-256; a 6-digit PIN stored with
-  scrypt; both are shown to the owner once, at creation (the PIN again only when it is reset);
-- expiry is required, at most 90 days, no "unlimited";
-- rights: "view" (status + camera) or "control" (additionally pause / resume / cancel – never start, heat, move,
-  G-code or upload);
-- PIN lock: 5 wrong PINs per link and IP -> 15 minutes locked for that IP; 20 wrong PINs in total -> the link is
-  deactivated (only the owner switches it on again);
-- deactivating, expiry, a PIN change or deleting ends every session at once (epoch counter).
-
-File: guests.json in the state dir (0600, written atomically). Never logged: tokens, PINs, hashes, full IPs."""
+Rules (netzpi 2026-12-05, extended by the owner's decision for full printing rights):
+- link token secrets.token_urlsafe(32), stored only as SHA-256; password (≥ 10 characters, scrypt) shown once;
+- a NEW DEVICE must be approved by the owner in the hub before it gets a session (Telegram tells the owner);
+  approved devices stay signed in up to 90 days (device cookie, stored only as SHA-256);
+- expiry required, at most 90 days; rights "view" (status, camera), "control" (+ pause/resume/cancel) or "full"
+  (the whole hub UI as a member: print, start, upload, library, discover, slicing – never printer management,
+  access codes, tokens, accounts, alerts, shares, guest links or users);
+- lock: 5 wrong passwords per link and IP -> 15 minutes; 20 in total -> link deactivated (owner switches it on);
+- deactivating, expiry, rights or password change ends every session (epoch); removing a device ends its sessions.
+File guests.json in the state dir (0600). Never logged: tokens, passwords, hashes, full IPs."""
 from __future__ import annotations
 
 import hashlib
@@ -21,27 +21,36 @@ import time
 from pathlib import Path
 
 MAX_DAYS = 90
-RIGHTS = ("view", "control")
-PIN_LEN = 6
+RIGHTS = ("view", "control", "full")
+MIN_PASSWORD = 10
 LOCK_AFTER, LOCK_SECONDS = 5, 15 * 60
 DISABLE_AFTER = 20
+MAX_DEVICES = 10
+DEVICE_DAYS = 90
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}   # ~16 MB, ~0.1 s on the Pi 3 – once per login attempt
+WORDS = ("Ahorn", "Birke", "Wolke", "Tiger", "Kiesel", "Mond", "Feder", "Lampe", "Nebel", "Otter", "Pinie", "Quelle",
+         "Rabe", "Sonne", "Tulpe", "Ufer", "Welle", "Zebra", "Anker", "Blitz", "Dachs", "Eule", "Fuchs", "Garten",
+         "Hafen", "Insel", "Kerze", "Linde", "Marke", "Nuss", "Perle", "Regen", "Stern", "Wiese", "Kompass", "Biber")
 
 
-def token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("ascii", "replace")).hexdigest()
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("ascii", "replace")).hexdigest()
 
 
-def pin_hash(pin: str, salt: bytes) -> str:
-    return hashlib.scrypt(pin.encode(), salt=salt, maxmem=64 * 1024 * 1024, **SCRYPT).hex()
+token_hash = sha
 
 
-def new_pin() -> str:
-    return "".join(secrets.choice("0123456789") for _ in range(PIN_LEN))
+def secret_hash(secret: str, salt: bytes) -> str:
+    return hashlib.scrypt(secret.encode(), salt=salt, maxmem=64 * 1024 * 1024, **SCRYPT).hex()
 
 
-def valid_pin(pin) -> bool:
-    return isinstance(pin, str) and len(pin) == PIN_LEN and pin.isdigit()
+def new_password() -> str:
+    """Readable, ~62 bits: three words and four digits, e.g. "Otter-Regen-Linde-4821"."""
+    return "-".join(secrets.choice(WORDS) for _ in range(3)) + "-" + "".join(secrets.choice("0123456789") for _ in range(4))
+
+
+def valid_password(pw) -> bool:
+    return isinstance(pw, str) and MIN_PASSWORD <= len(pw) <= 128
 
 
 class GuestStore:
@@ -54,10 +63,8 @@ class GuestStore:
     def load(self) -> None:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.guests = [g for g in data.get("guests", []) if isinstance(g, dict) and g.get("id")]
-        except FileNotFoundError:
-            self.guests = []
-        except (OSError, ValueError):
+            self.guests = [g for g in data.get("guests", []) if isinstance(g, dict) and g.get("id") and g.get("pwHash")]
+        except (FileNotFoundError, OSError, ValueError):
             self.guests = []
 
     def save(self) -> None:
@@ -65,7 +72,7 @@ class GuestStore:
         tmp = self.path.with_name(".guests.json.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "guests": self.guests}, f, ensure_ascii=False, indent=1)
+            json.dump({"version": 2, "guests": self.guests}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
@@ -92,8 +99,23 @@ class GuestStore:
     def any_usable(self) -> bool:
         return any(self.usable(g) for g in self.guests)
 
+    @staticmethod
+    def device(g: dict, did: str) -> dict | None:
+        return next((d for d in g.get("devices", []) if d["id"] == did), None)
+
+    def device_by_token(self, g: dict, token: str | None) -> dict | None:
+        if not token or not 20 <= len(token) <= 64:
+            return None
+        h = sha(token)
+        return next((d for d in g.get("devices", []) if hmac.compare_digest(d["tokenHash"], h)), None)
+
+    @staticmethod
+    def device_ok(d: dict | None, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        return d is not None and d.get("approved") and now < d.get("approvedAt", 0) + DEVICE_DAYS * 86400
+
     # --- owner actions (hub, tailnet only) -----------------------------------------------------------------------------
-    def create(self, name: str, days: int, rights: str, pin: str | None = None) -> tuple[dict, str, str]:
+    def create(self, name: str, days: int, rights: str, password: str | None = None) -> tuple[dict, str, str]:
         name = (name or "").strip()[:40]
         if not name:
             raise ValueError("name")
@@ -101,26 +123,26 @@ class GuestStore:
             raise ValueError("days")
         if rights not in RIGHTS:
             raise ValueError("rights")
-        if pin is not None and not valid_pin(pin):
-            raise ValueError("pin")
-        pin = pin or new_pin()
+        if password is not None and not valid_password(password):
+            raise ValueError("password")
+        password = password or new_password()
         token = secrets.token_urlsafe(32)
         salt = secrets.token_bytes(16)
         now = time.time()
         g = {"id": "g" + secrets.token_hex(8), "name": name, "rights": rights, "active": True,
              "createdAt": now, "expiresAt": now + days * 86400, "tokenHash": token_hash(token),
-             "pinSalt": salt.hex(), "pinHash": pin_hash(pin, salt), "epoch": 1, "failTotal": 0,
-             "disabledReason": None, "knownNets": [], "lastLoginAt": None, "lastActionAt": None}
+             "pwSalt": salt.hex(), "pwHash": secret_hash(password, salt), "epoch": 1, "failTotal": 0,
+             "disabledReason": None, "devices": [], "lastLoginAt": None, "lastActionAt": None}
         self.guests.append(g)
         self.save()
-        return g, token, pin
+        return g, token, password
 
     def update(self, gid: str, *, active: bool | None = None, days: int | None = None, rights: str | None = None,
-               reset_pin: bool = False) -> tuple[dict, str | None]:
+               reset_password: bool = False) -> tuple[dict, str | None]:
         g = self.get(gid)
         if g is None:
             raise KeyError(gid)
-        pin = None
+        password = None
         end_sessions = False
         if rights is not None:
             if rights not in RIGHTS:
@@ -139,15 +161,34 @@ class GuestStore:
                 g["disabledReason"] = None
                 self.fails = {k: v for k, v in self.fails.items() if k[0] != gid}
             g["active"] = bool(active)
-        if reset_pin:
-            pin = new_pin()
+        if reset_password:
+            password = new_password()
             salt = secrets.token_bytes(16)
-            g["pinSalt"], g["pinHash"] = salt.hex(), pin_hash(pin, salt)
+            g["pwSalt"], g["pwHash"] = salt.hex(), secret_hash(password, salt)
             end_sessions = True
         if end_sessions:
             g["epoch"] += 1
         self.save()
-        return g, pin
+        return g, password
+
+    def approve_device(self, gid: str, did: str) -> dict:
+        g = self.get(gid)
+        d = self.device(g, did) if g else None
+        if d is None:
+            raise KeyError(did)
+        d["approved"] = True
+        d["approvedAt"] = time.time()
+        self.save()
+        return g
+
+    def remove_device(self, gid: str, did: str) -> dict:
+        g = self.get(gid)
+        d = self.device(g, did) if g else None
+        if d is None:
+            raise KeyError(did)
+        g["devices"].remove(d)
+        self.save()
+        return g
 
     def delete(self, gid: str) -> dict:
         g = self.get(gid)
@@ -168,17 +209,14 @@ class GuestStore:
             return max(0.0, recent[-LOCK_AFTER] + LOCK_SECONDS - now)
         return 0.0
 
-    def check_pin(self, g: dict, pin: str, ip: str, net: str) -> str:
-        """'ok' | 'wrong' | 'locked' (this IP, just now) | 'disabled' (link switched off after too many failures).
-        On 'ok' also returns whether the network was new via g['_newNet'] (not persisted)."""
+    def check_password(self, g: dict, password: str, ip: str) -> str:
+        """'ok' | 'wrong' | 'locked' (this IP, just now) | 'disabled' (link switched off after too many failures)."""
         now = time.time()
-        good = valid_pin(pin) and hmac.compare_digest(pin_hash(pin, bytes.fromhex(g["pinSalt"])), g["pinHash"])
+        good = isinstance(password, str) and 0 < len(password) <= 128 and \
+            hmac.compare_digest(secret_hash(password, bytes.fromhex(g["pwSalt"])), g["pwHash"])
         if good:
             self.fails.pop((g["id"], ip), None)
             g["failTotal"] = 0
-            g["_newNet"] = net not in g["knownNets"]
-            if g["_newNet"]:
-                g["knownNets"] = (g["knownNets"] + [net])[-20:]
             g["lastLoginAt"] = now
             self.save()
             return "ok"
@@ -187,13 +225,27 @@ class GuestStore:
         result = "wrong"
         if g["failTotal"] >= DISABLE_AFTER:
             g["active"] = False
-            g["disabledReason"] = "Zu viele falsche PINs – automatisch deaktiviert."
+            g["disabledReason"] = "Zu viele falsche Passwörter – automatisch deaktiviert."
             g["epoch"] += 1
             result = "disabled"
         elif len([t for t in self.fails[(g["id"], ip)] if now - t < LOCK_SECONDS]) == LOCK_AFTER:
             result = "locked"
         self.save()
         return result
+
+    def add_device(self, g: dict, label: str, net: str) -> tuple[dict, str]:
+        """A new, NOT yet approved device after a correct password; returns (device, cookie token)."""
+        token = secrets.token_urlsafe(32)
+        d = {"id": "d" + secrets.token_hex(6), "tokenHash": sha(token), "approved": False, "createdAt": time.time(),
+             "approvedAt": 0, "lastSeen": time.time(), "label": (label or "Gerät")[:60], "net": net}
+        devices = g.setdefault("devices", [])
+        # Keep at most MAX_DEVICES: drop the oldest unapproved ones first.
+        while len(devices) >= MAX_DEVICES:
+            victim = next((x for x in devices if not x.get("approved")), devices[0])
+            devices.remove(victim)
+        devices.append(d)
+        self.save()
+        return d, token
 
     def touch_action(self, g: dict) -> None:
         g["lastActionAt"] = time.time()

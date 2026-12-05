@@ -36,7 +36,10 @@ export function settingsView() {
       owner && partRows(guestRows),
       owner && partRows(shareRows),
       ui.group({ header: 'Zugang', footer: 'Nur über Tailscale erreichbar. netzpi spricht im Heimnetz mit den Druckern – unterwegs muss nur Tailscale an sein.' },
-        h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login ?? '–')),
+        h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login?.startsWith('zugang:') ? s.user.name : (s.user?.login ?? '–'))),
+        // Guests over their public link (not Tailscale) can sign out here; the guest listener ends the session.
+        s.user?.login?.startsWith('zugang:') && h('form', { method: 'post', action: '/logout', class: 'row' },
+          h('button', { type: 'submit', class: 'plain destructive-text' }, 'Abmelden')),
         h('div', { class: 'row' }, h('span', null, 'Adresse'), h('span', { class: 'value ellipsis' }, location.host))),
       ui.group({ header: 'Home-Bildschirm' },
         h('div', { class: 'row multiline' }, h('span', { class: 't-body' }, 'In Safari: Teilen → „Zum Home-Bildschirm“. Dann startet MakerSlice wie eine App – ohne Ablaufdatum.'))),

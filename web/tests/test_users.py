@@ -108,3 +108,26 @@ class SimpleRequest:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuestMemberTests(UsersCase):
+    async def test_forwarded_full_guest_is_a_member_only_with_the_secret(self):
+        from makerslice_web.guest import ACCESS
+        from makerslice_web.users import INTERNAL
+        store = self.app[ACCESS].store
+        g, _, _ = store.create("Lena", 30, "full")
+        who = {"Tailscale-User-Login": f"zugang:{g['id']}", "Tailscale-User-Name": "Lena",
+               "X-MakerSlice-Internal": self.app[INTERNAL]}
+        status, data = await self.call(who, "GET", "/api/session")
+        self.assertEqual((status, data["user"]["role"]), (200, "member"))
+        status, _ = await self.call(who, "GET", "/api/library")
+        self.assertEqual(status, 200)
+        status, data = await self.call(who, "POST", "/api/printers", {"name": "X"})
+        self.assertEqual((status, data["error"]["code"]), (403, "owner_only"))
+        status, _ = await self.call({**who, "X-MakerSlice-Internal": "falsch"}, "GET", "/api/library")
+        self.assertEqual(status, 403, "a forged guest login without the secret has no access")
+        store.update(g["id"], rights="control")
+        status, _ = await self.call(who, "GET", "/api/library")
+        self.assertEqual(status, 403, "only rights 'full' open the website")
+        status, data = await self.call(OWNER, "GET", "/api/users")
+        self.assertFalse(any(x.startswith("zugang:") for x in data["denied"]), "guest logins are not listed as denied")

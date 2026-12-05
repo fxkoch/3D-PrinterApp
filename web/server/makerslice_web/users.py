@@ -122,7 +122,23 @@ class Users:
 
 
 USERS = web.AppKey("users", Users)
+INTERNAL = web.AppKey("internal_secret", str)   # shared with the guest listener (guest/server.py Guests.forward)
 ROLE = "makerslice.role"
+GUEST_PREFIX = "zugang:"
+
+
+def _guest_role(request: web.Request, login: str) -> str | None:
+    """'member' for a forwarded "full" guest session: the secret proves the request comes from the guest listener
+    in this process, the guest access must still be usable and have the right "full"."""
+    import hmac
+    if not hmac.compare_digest(request.headers.get("X-MakerSlice-Internal", ""), request.app[INTERNAL]):
+        return None
+    from .guest import ACCESS
+    access = request.app.get(ACCESS)
+    g = access.store.get(login[len(GUEST_PREFIX):]) if access is not None else None
+    if g is None or not access.store.usable(g) or g["rights"] != "full":
+        return None
+    return "member"
 
 
 def _owner_only(method: str, path: str) -> bool:
@@ -179,15 +195,19 @@ async def users_middleware(request: web.Request, handler):
     user = request.get(USER)
     if user is None or not request.path.startswith("/api/"):
         if user is not None:
-            role = request.app[USERS].role(user["login"])
+            login = user["login"]
+            role = _guest_role(request, login) if login.startswith(GUEST_PREFIX) else request.app[USERS].role(login)
             if role is None:
                 raise ApiError(403, "forbidden", NO_ACCESS_TEXT.format(login=user["login"]))
             request[ROLE] = role
         return await handler(request)
     users: Users = request.app[USERS]
     login = user["login"]
-    role = users.role(login)
+    guest = login.startswith(GUEST_PREFIX)
+    role = _guest_role(request, login) if guest else users.role(login)
     if role is None:
+        if guest:
+            raise ApiError(403, "forbidden", "Dieser Zugang ist nicht mehr gültig.")
         users.denied[login] = time.time()
         if len(users.denied) > 50:
             users.denied.pop(min(users.denied, key=users.denied.get))
@@ -198,7 +218,7 @@ async def users_middleware(request: web.Request, handler):
         return await handler(request)
     if _owner_only(request.method, request.path):
         raise ApiError(403, "owner_only", OWNER_ONLY_TEXT)
-    if users.new_device(login, request.headers.get("User-Agent", "")):
+    if not guest and users.new_device(login, request.headers.get("User-Agent", "")):
         await _notify(request.app, "info", f"Nutzer {user.get('name') or login}: neues Gerät",
                       (request.headers.get("User-Agent") or "")[:120])
     starts = await _print_start(request)
@@ -269,6 +289,8 @@ def setup(app: web.Application) -> None:
     if users.owner is None:
         log.warning("Kein Besitzer in users.json – nur der Test-Login hat Zugriff")
     app[USERS] = users
+    import secrets
+    app[INTERNAL] = secrets.token_urlsafe(32)
     app.middlewares.append(users_middleware)
     r = app.router
     r.add_get("/api/users", list_users)

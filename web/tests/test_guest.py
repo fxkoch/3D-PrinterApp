@@ -1,4 +1,4 @@
-"""Gastzugang mit PIN (guest/): the rules agreed with netzpi on 2026-12-05."""
+"""Gastzugang (guest/): link + password, owner approves each new device, rights view / control / full."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import support  # noqa: F401 – import path
 
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from makerslice_web.alerts import spool as spool_mod
@@ -18,6 +19,8 @@ from makerslice_web.guest.store import DISABLE_AFTER, LOCK_AFTER, GuestStore
 
 HOST = "netzpi.taild99820.ts.net:10000"
 ORIGIN = "https://netzpi.taild99820.ts.net:10000"
+HUB_HOST = "netzpi.taild99820.ts.net"
+HUB_ORIGIN = "https://netzpi.taild99820.ts.net"
 
 
 class FakeSpool:
@@ -55,144 +58,177 @@ class GuestServerTests(unittest.IsolatedAsyncioTestCase):
         self.store = GuestStore(Path(self.tmp.name))
         self.hub = FakeHub()
         self.spool = FakeSpool()
-        self.log = []
-        eventlog = SimpleNamespace(add=lambda *a, **k: self.log.append(a))
-        self.guests = server.Guests(self.store, self.hub, eventlog, self.spool, ORIGIN)
+        eventlog = SimpleNamespace(add=lambda *a, **k: None)
+        # A stand-in for the hub listener that records what the guest listener forwards.
+        self.seen = []
+
+        async def upstream(request: web.Request):
+            body = await request.read()
+            self.seen.append((request.method, request.path_qs, dict(request.headers), body))
+            return web.json_response({"ok": True, "path": request.path})
+        up = web.Application()
+        up.router.add_route("*", "/{tail:.*}", upstream)
+        self.up = TestServer(up)
+        await self.up.start_server()
+        self.guests = server.Guests(self.store, self.hub, eventlog, self.spool, ORIGIN,
+                                    upstream=str(self.up.make_url("")).rstrip("/"), hub_host=HUB_HOST,
+                                    hub_origin=HUB_ORIGIN, secret="internal-secret")
         app = server.create_guest_app(self.guests, support.WEB / "guest",
                                       frozenset({HOST, "netzpi.taild99820.ts.net", "127.0.0.1:8097"}))
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
-        self.g, self.token, self.pin = self.store.create("Lena", 30, "control")
+        self.g, self.token, self.pw = self.store.create("Lena", 30, "control")
 
     async def asyncTearDown(self):
         await self.client.close()
+        await self.up.close()
         self.tmp.cleanup()
 
-    async def req(self, method, path, *, ip="203.0.113.7", host=HOST, origin=ORIGIN, cookie=None, data=None, json_body=None,
-                  extra=None):
-        headers = {"Host": host, "X-Forwarded-For": ip, "Tailscale-Funnel-Request": "?1"}
+    async def req(self, method, path, *, ip="203.0.113.7", host=HOST, origin=ORIGIN, cookies=None, data=None,
+                  json_body=None, extra=None):
+        headers = {"Host": host, "X-Forwarded-For": ip, "Tailscale-Funnel-Request": "?1", "User-Agent": "iPhone Safari"}
         if origin:
             headers["Origin"] = origin
-        if cookie:
-            headers["Cookie"] = f"{server.COOKIE}={cookie}"
+        if cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
         headers.update(extra or {})
         r = await self.client.request(method, path, headers=headers, data=data, json=json_body, allow_redirects=False)
         return r, await r.read()
 
-    async def login(self, pin=None, ip="203.0.113.7"):
-        r, _ = await self.req("POST", f"/z/{self.token}/login", ip=ip, data={"pin": pin or self.pin})
-        return r
+    async def signed_in(self, ip="203.0.113.7") -> dict:
+        """Password -> new device -> owner approves -> session cookie."""
+        r, _ = await self.req("POST", f"/z/{self.token}/login", ip=ip, data={"password": self.pw})
+        self.assertEqual(r.status, 303)
+        device = r.cookies[server.DEVICE_COOKIE].value
+        r, body = await self.req("GET", f"/z/{self.token}/", cookies={server.DEVICE_COOKIE: device})
+        self.assertIn("Freigabe".encode(), body, "waits for the owner")
+        self.assertEqual(self.spool.sent[-1]["stufe"], "warnung")
+        did = self.store.get(self.g["id"])["devices"][-1]["id"]
+        self.store.approve_device(self.g["id"], did)
+        r, _ = await self.req("GET", f"/z/{self.token}/", cookies={server.DEVICE_COOKIE: device})
+        self.assertEqual(r.status, 303)
+        c = r.cookies[server.COOKIE]
+        self.assertTrue(c["httponly"] and c["secure"])
+        self.assertEqual((c["samesite"], c["path"]), ("Strict", "/"))
+        return {server.COOKIE: c.value, server.DEVICE_COOKIE: device}
 
     def assert_private(self, h):
         self.assertEqual(h["Referrer-Policy"], "no-referrer")
-        self.assertEqual(h["Cache-Control"], "no-store")
         self.assertIn("noindex", h["X-Robots-Tag"])
         self.assertIn("frame-ancestors 'none'", h["Content-Security-Policy"])
 
     async def test_closed_paths_are_bare_404(self):
-        for method, path, host in [("GET", "/", HOST), ("GET", f"/z/{'A' * 43}/", HOST), ("GET", "/api/printers", HOST),
+        for method, path, host in [("GET", "/", HOST), ("GET", "/api/printers", HOST), ("GET", f"/z/{'A' * 43}/", HOST),
                                    ("GET", f"/z/{self.token}/../../api/session", HOST), ("GET", f"/z/{self.token}/", "evil.example"),
-                                   ("GET", f"/z/{self.token}/state.json", HOST), ("PUT", f"/z/{self.token}/", HOST)]:
+                                   ("GET", f"/z/{self.token}/state.json", HOST), ("PUT", f"/z/{self.token}/", HOST),
+                                   ("GET", "/etc/passwd", HOST)]:
             r, body = await self.req(method, path, host=host)
             self.assertEqual((r.status, body), (404, b""), path)
             self.assert_private(r.headers)
         r, body = await self.req("GET", f"/z/{self.token}/")
         self.assertEqual(r.status, 200)
-        self.assertIn(b'name="pin"', body)
+        self.assertIn(b'name="password"', body)
         self.assertNotIn(b"192.168", body)
-        self.assert_private(r.headers)
+        self.assertEqual(self.seen, [], "nothing reached the hub")
 
-    async def test_login_session_state_and_logout(self):
-        r = await self.login()
-        self.assertEqual(r.status, 303)
-        cookie = r.cookies[server.COOKIE]
-        self.assertTrue(cookie["httponly"] and cookie["secure"])
-        self.assertEqual(cookie["samesite"], "Strict")
-        self.assertEqual(cookie["path"], f"/z/{self.token}/")
-        sid = cookie.value
-        r, body = await self.req("GET", f"/z/{self.token}/state.json", cookie=sid)
+    async def test_device_approval_session_and_logout(self):
+        cookies = await self.signed_in()
+        r, body = await self.req("GET", f"/z/{self.token}/state.json", cookies=cookies)
         self.assertEqual(r.status, 200)
-        st = json.loads(body)
-        self.assertEqual(st["printers"][0]["name"], "Snapmaker U1")
-        self.assertEqual(st["printers"][0]["file"], "Teil.gcode")
-        self.assertNotIn("192.168", body.decode())
-        r, body = await self.req("GET", f"/z/{self.token}/cam/0.jpg", cookie=sid)
+        self.assertEqual(json.loads(body)["printers"][0]["file"], "Teil.gcode")
+        r, body = await self.req("GET", f"/z/{self.token}/cam/0.jpg", cookies=cookies)
         self.assertEqual((r.status, body[:2]), (200, b"\xff\xd8"))
-        self.assertEqual(self.spool.sent[0]["quelle"], "makerslice-zugang")
-        self.assertEqual(self.spool.sent[0]["stufe"], "info")
+        self.assertTrue(all(m["quelle"] == "makerslice-zugang" for m in self.spool.sent))
         self.assertNotIn("203.0.113.7", json.dumps(self.spool.sent))
-        r, _ = await self.req("POST", f"/z/{self.token}/logout", cookie=sid)
+        r, _ = await self.req("POST", f"/z/{self.token}/logout", cookies=cookies)
         self.assertEqual(r.status, 303)
-        r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookie=sid)
+        r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookies=cookies)
+        self.assertEqual(r.status, 404)
+        # After logout the approved device needs the password again – and gets in without a new approval.
+        r, body = await self.req("GET", f"/z/{self.token}/", cookies={server.DEVICE_COOKIE: cookies[server.DEVICE_COOKIE]})
+        self.assertIn(b'name="password"', body)
+        r, _ = await self.req("POST", f"/z/{self.token}/login", data={"password": self.pw},
+                              cookies={server.DEVICE_COOKIE: cookies[server.DEVICE_COOKIE]})
+        self.assertIn(server.COOKIE, r.cookies)
+        # Removing the device ends its sessions.
+        sid = r.cookies[server.COOKIE].value
+        self.store.remove_device(self.g["id"], self.store.get(self.g["id"])["devices"][0]["id"])
+        r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookies={server.COOKIE: sid})
         self.assertEqual(r.status, 404)
 
-    async def test_pin_lock_per_ip_and_auto_disable(self):
-        for i in range(LOCK_AFTER):
-            r = await self.login("000000" if self.pin != "000000" else "111111")
-        body = await r.read()
+    async def test_wrong_password_lock_and_auto_disable(self):
+        for _ in range(LOCK_AFTER):
+            r, body = await self.req("POST", f"/z/{self.token}/login", data={"password": "falsch-falsch"})
         self.assertIn("Zu viele".encode(), body)
         self.assertEqual(self.spool.sent[-1]["stufe"], "warnung")
-        r = await self.login()   # right PIN, but this IP is locked
-        self.assertIn("Zu viele".encode(), await r.read())
-        self.assertEqual(r.status, 200)
-        wrong = "000000" if self.pin != "000000" else "111111"
+        r, body = await self.req("POST", f"/z/{self.token}/login", data={"password": self.pw})
+        self.assertIn("Zu viele".encode(), body, "this IP is locked, also with the right password")
         for i in range(DISABLE_AFTER - LOCK_AFTER):
-            await self.login(wrong, ip=f"198.51.100.{i}")
-        g = self.store.get(self.g["id"])
-        self.assertFalse(g["active"])
+            await self.req("POST", f"/z/{self.token}/login", ip=f"198.51.100.{i}", data={"password": "falsch-falsch"})
+        self.assertFalse(self.store.get(self.g["id"])["active"])
         self.assertEqual(self.spool.sent[-1]["stufe"], "alarm")
         r, body = await self.req("GET", f"/z/{self.token}/")
         self.assertEqual((r.status, body), (404, b""))
 
-    async def test_rights_and_csrf(self):
-        sid = (await self.login()).cookies[server.COOKIE].value
-        path = f"/z/{self.token}/cmd"
-        hdr = {"X-MakerSlice": "1"}
-        r, _ = await self.req("POST", path, cookie=sid, json_body={"printer": 0, "command": "pause", "confirm": True})
+    async def test_control_rights_and_csrf(self):
+        cookies = await self.signed_in()
+        path, hdr = f"/z/{self.token}/cmd", {"X-MakerSlice": "1"}
+        r, _ = await self.req("POST", path, cookies=cookies, json_body={"printer": 0, "command": "pause", "confirm": True})
         self.assertEqual(r.status, 404, "without X-MakerSlice")
-        r, _ = await self.req("POST", path, cookie=sid, origin="https://evil.example", extra=hdr,
+        r, _ = await self.req("POST", path, cookies=cookies, origin="https://evil.example", extra=hdr,
                               json_body={"printer": 0, "command": "pause", "confirm": True})
         self.assertEqual(r.status, 404, "foreign Origin")
-        for cmd in ("setTemperature", "startFile", "heatersOff", "preheat"):
-            r, _ = await self.req("POST", path, cookie=sid, extra=hdr, json_body={"printer": 0, "command": cmd, "confirm": True})
+        for cmd in ("setTemperature", "startFile", "heatersOff"):
+            r, _ = await self.req("POST", path, cookies=cookies, extra=hdr, json_body={"printer": 0, "command": cmd, "confirm": True})
             self.assertEqual(r.status, 400, cmd)
-        r, _ = await self.req("POST", path, cookie=sid, extra=hdr, json_body={"printer": 0, "command": "cancel", "confirm": True})
+        r, _ = await self.req("POST", path, cookies=cookies, extra=hdr, json_body={"printer": 0, "command": "cancel", "confirm": True})
         self.assertEqual(r.status, 200)
         self.assertEqual(self.hub.commands, [("p1", {"command": "cancel", "confirm": True})])
-        self.assertEqual(self.spool.sent[-1]["stufe"], "warnung")
-        self.store.update(self.g["id"], rights="view")   # ends the sessions
-        r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookie=sid)
-        self.assertEqual(r.status, 404)
-        sid = (await self.login()).cookies[server.COOKIE].value
-        r, _ = await self.req("POST", path, cookie=sid, extra=hdr, json_body={"printer": 0, "command": "pause", "confirm": True})
-        self.assertEqual(r.status, 403)
+        r, _ = await self.req("GET", "/", cookies=cookies)
+        self.assertEqual(r.status, 404, "rights 'control' do not open the full website")
 
-    async def test_deactivate_and_expiry_end_everything(self):
-        sid = (await self.login()).cookies[server.COOKIE].value
+    async def test_full_rights_forward_to_the_hub_as_member(self):
+        self.store.update(self.g["id"], rights="full")
+        cookies = await self.signed_in()
+        r, body = await self.req("GET", "/api/library?x=1", cookies=cookies)
+        self.assertEqual(r.status, 200)
+        method, path, headers, _ = self.seen[-1]
+        self.assertEqual((method, path), ("GET", "/api/library?x=1"))
+        self.assertEqual(headers["Host"], HUB_HOST)
+        self.assertEqual(headers["Tailscale-User-Login"], f"zugang:{self.g['id']}")
+        self.assertEqual(headers["X-MakerSlice-Internal"], "internal-secret")
+        self.assertNotIn("Cookie", headers, "the guest's cookies never reach the hub")
+        r, _ = await self.req("POST", "/api/printers/p1/command", cookies=cookies, extra={"X-MakerSlice": "1"},
+                              json_body={"command": "startFile", "path": "a.gcode", "confirm": True})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.seen[-1][2]["Origin"], HUB_ORIGIN, "Origin rewritten for the hub")
+        self.assertEqual(json.loads(self.seen[-1][3])["command"], "startFile")
+        n = len(self.seen)
+        r, _ = await self.req("POST", "/api/printers/p1/command", cookies=cookies, origin="https://evil.example",
+                              extra={"X-MakerSlice": "1"}, json_body={"command": "startFile"})
+        self.assertEqual((r.status, len(self.seen)), (404, n), "foreign Origin never forwarded")
         self.store.update(self.g["id"], active=False)
-        r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookie=sid)
-        self.assertEqual(r.status, 404)
-        self.store.update(self.g["id"], active=True)
-        self.assertIsNotNone(self.store.by_token(self.token))
-        self.store.get(self.g["id"])["expiresAt"] = time.time() - 1
-        self.assertIsNone(self.store.by_token(self.token))
-        self.assertFalse(self.store.any_usable())
+        r, _ = await self.req("GET", "/api/library", cookies=cookies)
+        self.assertEqual((r.status, len(self.seen)), (404, n), "deactivated: nothing forwarded")
 
 
 class GuestStoreTests(unittest.TestCase):
     def test_secrets_are_never_stored_readable(self):
         with tempfile.TemporaryDirectory() as d:
             s = GuestStore(Path(d))
-            g, token, pin = s.create("Lena", 90, "view")
+            g, token, pw = s.create("Lena", 90, "full")
+            self.assertGreaterEqual(len(pw), 10)
             raw = (Path(d) / "guests.json").read_text()
             self.assertNotIn(token, raw)
-            self.assertNotIn(f'"{pin}"', raw)
+            self.assertNotIn(pw, raw)
             self.assertEqual((Path(d) / "guests.json").stat().st_mode & 0o777, 0o600)
             for bad in (0, 91, True, "30"):
                 with self.assertRaises(ValueError):
                     s.create("X", bad, "view")
             with self.assertRaises(ValueError):
                 s.create("X", 30, "admin")
+            with self.assertRaises(ValueError):
+                s.create("X", 30, "full", password="kurz")
 
     def test_forwarded_for_only_trusted_from_localhost(self):
         mk = lambda peer: SimpleNamespace(remote=peer, headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9"})

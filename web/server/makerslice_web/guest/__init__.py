@@ -1,12 +1,15 @@
-"""Gastzugang mit PIN – a public link + PIN for one person (e.g. the owner's girlfriend), agreed with netzpi:
+"""Gastzugang – a public link + password for one person (e.g. the owner's girlfriend), no Tailscale needed:
 own listener 127.0.0.1:8097, Tailscale Funnel on HTTPS 10000 only while at least one access is usable (root helper
-makerslice-guest-funnel.path/.service), rights "view" or "control" (pause / resume / cancel only), expiry ≤ 90 days,
-PIN lock, every login and action logged and sent to netzpi (source "makerslice-zugang").
+makerslice-guest-funnel.path/.service). Every new device must be approved by the owner. Rights "view", "control"
+(pause / resume / cancel) or "full" (the whole website as a member, see users.py). Expiry ≤ 90 days, password lock,
+every login and action logged and sent to netzpi (source "makerslice-zugang").
 
-Hub routes (tailnet only, like every hub route):
-    GET    /api/guests              list + funnel state
-    POST   /api/guests              {name, days, rights, pin?} → {guest, link, pin}   (link and PIN shown once)
-    PATCH  /api/guests/{gid}        {active?, days?, rights?, resetPin?} → {guest, pin?}
+Hub routes (tailnet only, owner only – users.py):
+    GET    /api/guests                              list + funnel state
+    POST   /api/guests                              {name, days, rights, password?} → {guest, link, password}
+    PATCH  /api/guests/{gid}                        {active?, days?, rights?, resetPassword?} → {guest, password?}
+    POST   /api/guests/{gid}/devices/{did}/approve  approve a waiting device
+    DELETE /api/guests/{gid}/devices/{did}          remove a device (ends its sessions)
     DELETE /api/guests/{gid}"""
 from __future__ import annotations
 
@@ -49,7 +52,11 @@ class GuestAccess:
                 "text": text, "createdAt": int(g["createdAt"]), "expiresAt": int(g["expiresAt"]),
                 "lastLoginAt": g.get("lastLoginAt") and int(g["lastLoginAt"]),
                 "lastActionAt": g.get("lastActionAt") and int(g["lastActionAt"]),
-                "failTotal": g.get("failTotal", 0), "sessions": self.guests.count(g["id"])}
+                "failTotal": g.get("failTotal", 0), "sessions": self.guests.count(g["id"]),
+                "devices": [{"id": d["id"], "label": d.get("label"), "net": d.get("net"), "approved": bool(d.get("approved")),
+                             "createdAt": int(d.get("createdAt") or 0), "lastSeen": int(d.get("lastSeen") or 0)}
+                            for d in g.get("devices", [])],
+                "waiting": sum(1 for d in g.get("devices", []) if not d.get("approved"))}
 
     def link(self, token: str) -> str:
         return f"{self.origin}/z/{token}/"
@@ -90,16 +97,16 @@ async def create_guest(request: web.Request) -> web.Response:
     rights = body.get("rights", "view")
     if rights not in RIGHTS:
         raise invalid("Ungültige Rechte.", "rights")
-    pin = body.get("pin") or None
-    if pin is not None and not (isinstance(pin, str) and len(pin) == 6 and pin.isdigit()):
-        raise invalid("Die PIN hat genau 6 Ziffern.", "pin")
+    password = body.get("password") or None
+    if password is not None and not (isinstance(password, str) and 10 <= len(password) <= 128):
+        raise invalid("Das Passwort braucht mindestens 10 Zeichen.", "password")
     name = body.get("name")
     if not isinstance(name, str) or not name.strip():
         raise invalid("Bitte einen Namen eintragen.", "name")
-    g, token, pin = await asyncio.to_thread(a.store.create, name, _days(body.get("days")), rights, pin)
+    g, token, password = await asyncio.to_thread(a.store.create, name, _days(body.get("days")), rights, password)
     a.sync()
     log.info("Gastzugang %s angelegt (%s, %s Tage)", g["id"], rights, body.get("days"))
-    return web.json_response({"guest": a.public_json(g), "link": a.link(token), "pin": pin}, status=201)
+    return web.json_response({"guest": a.public_json(g), "link": a.link(token), "password": password}, status=201)
 
 
 async def patch_guest(request: web.Request) -> web.Response:
@@ -118,14 +125,35 @@ async def patch_guest(request: web.Request) -> web.Response:
             raise invalid("Ungültige Rechte.", "rights")
         kw["rights"] = body["rights"]
     try:
-        g, pin = await asyncio.to_thread(a.store.update, request.match_info["gid"], reset_pin=body.get("resetPin") is True, **kw)
+        g, password = await asyncio.to_thread(a.store.update, request.match_info["gid"],
+                                              reset_password=body.get("resetPassword") is True, **kw)
     except KeyError:
         raise ApiError(404, "not_found", "Diesen Zugang gibt es nicht mehr.") from None
     a.sync()
     out = {"guest": a.public_json(g)}
-    if pin:
-        out["pin"] = pin
+    if password:
+        out["password"] = password
     return web.json_response(out)
+
+
+async def approve_device(request: web.Request) -> web.Response:
+    a = request.app[ACCESS]
+    try:
+        g = await asyncio.to_thread(a.store.approve_device, request.match_info["gid"], request.match_info["did"])
+    except KeyError:
+        raise ApiError(404, "not_found", "Dieses Gerät gibt es nicht mehr.") from None
+    log.info("Gastzugang %s: Gerät freigegeben", g["id"])
+    return web.json_response({"guest": a.public_json(g)})
+
+
+async def remove_device(request: web.Request) -> web.Response:
+    a = request.app[ACCESS]
+    try:
+        g = await asyncio.to_thread(a.store.remove_device, request.match_info["gid"], request.match_info["did"])
+    except KeyError:
+        raise ApiError(404, "not_found", "Dieses Gerät gibt es nicht mehr.") from None
+    a.sync()
+    return web.json_response({"guest": a.public_json(g)})
 
 
 async def delete_guest(request: web.Request) -> web.Response:
@@ -139,6 +167,7 @@ async def delete_guest(request: web.Request) -> web.Response:
 
 
 GID = r"{gid:g[0-9a-f]{16}}"
+DID = r"{did:d[0-9a-f]{12}}"
 
 
 def setup(app: web.Application) -> None:
@@ -147,6 +176,8 @@ def setup(app: web.Application) -> None:
     r.add_post("/api/guests", create_guest)
     r.add_patch(f"/api/guests/{GID}", patch_guest)
     r.add_delete(f"/api/guests/{GID}", delete_guest)
+    r.add_post(f"/api/guests/{GID}/devices/{DID}/approve", approve_device)
+    r.add_delete(f"/api/guests/{GID}/devices/{DID}", remove_device)
 
 
 async def service(app: web.Application):
@@ -162,7 +193,10 @@ async def service(app: web.Application):
     await asyncio.to_thread(store.load)
     alerts = app.get(ALERTS)
     spool = getattr(alerts, "spool", None)
-    guests = Guests(store, app[HUB], app[EVENTLOG], spool, origin)
+    from ..users import INTERNAL
+    hub_host = urlsplit(cfg.public_origin).netloc or host
+    guests = Guests(store, app[HUB], app[EVENTLOG], spool, origin, upstream=f"http://127.0.0.1:{cfg.port}",
+                    hub_host=hub_host, hub_origin=cfg.public_origin.rstrip("/"), secret=app[INTERNAL])
     funnel = Funnel(cfg.state_dir / "guest-funnel" / "wanted", cfg.guest_funnel_state)
     access = GuestAccess(store, funnel, guests, origin)
     funnel.want(store.any_usable(), force=True)   # also "off" at every start
