@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import os
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -32,7 +35,8 @@ TICK = 30.0
 
 
 class GuestAccess:
-    def __init__(self, store: GuestStore, funnel: Funnel, guests, origin: str) -> None:
+    def __init__(self, store: GuestStore, funnel: Funnel, guests, origin: str, status_path: Path | None = None) -> None:
+        self.status_path = status_path
         self.store = store
         self.funnel = funnel
         self.guests = guests
@@ -64,6 +68,24 @@ class GuestAccess:
     def sync(self) -> None:
         self.guests.purge()
         self.funnel.want(self.store.any_usable())
+        self.write_status()
+
+    def write_status(self) -> None:
+        """netzpi's Funnel-Wache alarms when Funnel 10000 is open for > 3 min while this says 0. Only the count –
+        no names, tokens or IPs. Atomic (tmp + rename), 0644 so the root-owned watcher can read it."""
+        if self.status_path is None:
+            return
+        n = sum(1 for g in self.store.guests if self.store.usable(g))
+        data = json.dumps({"v": 1, "aktive_zugaenge": n, "zeit": int(time.time())}, separators=(",", ":"))
+        tmp = self.status_path.with_name(".status.json.tmp")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            with os.fdopen(fd, "w", encoding="ascii") as f:
+                f.write(data)
+            os.chmod(tmp, 0o644)     # umask must not narrow it
+            os.replace(tmp, self.status_path)
+        except OSError as e:
+            log.warning("Zugangsstatus für netzpi nicht schreibbar: %s", e)
 
     async def loop(self) -> None:
         while True:
@@ -198,8 +220,9 @@ async def service(app: web.Application):
     guests = Guests(store, app[HUB], app[EVENTLOG], spool, origin, upstream=f"http://127.0.0.1:{cfg.port}",
                     hub_host=hub_host, hub_origin=cfg.public_origin.rstrip("/"), secret=app[INTERNAL])
     funnel = Funnel(cfg.state_dir / "guest-funnel" / "wanted", cfg.guest_funnel_state)
-    access = GuestAccess(store, funnel, guests, origin)
+    access = GuestAccess(store, funnel, guests, origin, cfg.zugang_status)
     funnel.want(store.any_usable(), force=True)   # also "off" at every start
+    access.write_status()
     app[ACCESS] = access
     hosts = frozenset({f"{host}:{PUBLIC_PORT}", host, f"127.0.0.1:{cfg.guest_port}", f"localhost:{cfg.guest_port}"})
     guest_app = create_guest_app(guests, cfg.live_dir.parent / "guest", hosts)

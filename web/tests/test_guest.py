@@ -246,3 +246,27 @@ class GuestStoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ZugangStatusTests(unittest.TestCase):
+    def test_status_file_for_netzpi(self):
+        import os
+        from makerslice_web.guest import GuestAccess
+        with tempfile.TemporaryDirectory() as d:
+            store = GuestStore(Path(d))
+            path = Path(d) / "status.json"
+            access = GuestAccess(store, None, None, ORIGIN, path)
+            access.write_status()
+            data = json.loads(path.read_text())
+            self.assertEqual((data["v"], data["aktive_zugaenge"]), (1, 0))
+            self.assertLess(abs(data["zeit"] - time.time()), 5)
+            g, token, pw = store.create("Lena", 30, "full")
+            store.create("Alt", 1, "view")
+            store.guests[-1]["expiresAt"] = time.time() - 1
+            access.write_status()
+            raw = path.read_text()
+            self.assertEqual(json.loads(raw)["aktive_zugaenge"], 1, "expired accesses do not count")
+            for secret in ("Lena", token, pw, g["id"]):
+                self.assertNotIn(secret, raw)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
+            self.assertEqual(sorted(os.listdir(d)), ["guests.json", "status.json"], "no tmp file left")

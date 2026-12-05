@@ -13,6 +13,8 @@ Environment=MAKERSLICE_SEED=snapmakerU1:moonraker:192.168.68.57 MAKERSLICE_RSS_L
 Environment=MAKERSLICE_LIBRARY_MB=2048 MAKERSLICE_VIEWER_LISTEN=127.0.0.1:8096
 Environment=MAKERSLICE_VIEWER_ORIGIN=https://netzpi.taild99820.ts.net:8443 MAKERSLICE_SPOOL_DIR=/var/spool/netzpi-meldungen
 Environment=MAKERSLICE_FUNNEL_STATE=/run/makerslice-funnel/state MAKERSLICE_CLOUD_REPO=fxkoch/makerslice-slicer
+# For netzpi's Funnel-Wache (2026-12-05): number of usable guest accesses, written every 30 s and on every change.
+Environment=MAKERSLICE_ZUGANG_STATUS=/run/makerslice-zugang/status.json
 Restart=on-failure
 RestartSec=5
 Nice=5
@@ -28,6 +30,8 @@ StateDirectory=makerslice-web
 StateDirectoryMode=0700
 CacheDirectory=makerslice-web
 CacheDirectoryMode=0700
+RuntimeDirectory=makerslice-zugang
+RuntimeDirectoryMode=0755
 InaccessiblePaths=/etc/netzpi -/opt/AdGuardHome -/var/lib/netzpi -/opt/netzpi -/run/dbus -/run/systemd/private
 # netzpi's Telegram spool (root, 1733: write-only, the service cannot list it). "-": without the folder the service
 # still starts and alerts go to the journal only (API.md 18.3).
