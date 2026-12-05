@@ -23,13 +23,19 @@ public struct OrcaJob: Sendable {
         id = "\(f.string(from: now))-\(short.isEmpty ? "job" : short)-\(UUID().uuidString.prefix(6).lowercased())"
 
         let maxTool = objects.map(\.tool).max() ?? 0
-        let filaments = (0...maxTool).map { settings.filament(for: $0) }
+        // Effective values: ASA/ABS/PC/PA profiles carry the warp rules (fan, bed) like in the app's own slicer.
+        let eff = settings.effective
+        let filaments = (0...maxTool).map { eff.filament(for: $0) }
+        var process = Self.processOverrides(settings)
+        if Set(objects.map(\.tool)).contains(where: { eff.filament(for: $0).isWarpProne }) {
+            Self.applyWarpLimits(&process)
+        }
         let manifest: [String: Any] = [
             "printer": settings.printer.rawValue,
             "name": name,
             "model": Self.modelFileName,
             "plate": 1,
-            "process": Self.processOverrides(settings),
+            "process": process,
             "machine": Self.machineOverrides(settings),
             "filaments": filaments.map { f in
                 ["preset": f.orcaPresetName ?? "", "type": f.type, "overrides": Self.filamentOverrides(f, settings: settings)]
@@ -141,6 +147,22 @@ public struct OrcaJob: Sendable {
             "retraction_speed": num(s.retractSpeed),
             "retraction_minimum_travel": num(s.retractMinTravel),
         ]
+    }
+
+    /// ASA/ABS/PC/PA printed: slower walls (the app's 200 mm/s pull them off the bed) and Orca's auto brim when the
+    /// user chose none (OrcaSlicer sizes it from height, footprint and material).
+    static func applyWarpLimits(_ o: inout [String: String]) {
+        func cap(_ key: String, _ limit: Double) {
+            if let v = o[key].flatMap(Double.init), v > limit { o[key] = num(limit) }
+        }
+        cap("outer_wall_speed", Filament.warpOuterWallSpeed)
+        for key in ["inner_wall_speed", "sparse_infill_speed", "internal_solid_infill_speed", "top_surface_speed"] {
+            cap(key, Filament.warpOtherSpeed)
+        }
+        if o["brim_type"] == "no_brim" {
+            o["brim_type"] = "auto_brim"
+            o.removeValue(forKey: "brim_width")
+        }
     }
 
     public static func filamentOverrides(_ f: Filament, settings s: PrintSettings) -> [String: String] {

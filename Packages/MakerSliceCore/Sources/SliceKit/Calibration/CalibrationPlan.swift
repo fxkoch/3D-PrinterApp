@@ -56,7 +56,8 @@ public enum CalibrationFactory {
         s.primeTower = false
         s.ironing = false
         s.spiralVase = false
-        s.brimWidth = 4
+        // Towers stand on a small footprint; ASA/ABS/PC/PA peel off them with only 4 mm of brim.
+        s.brimWidth = filament.isWarpProne ? Filament.warpBrimWidth : 4
         s.layerGCodes = []
         s.retractLengthSteps = []
         s.footerGCode = []

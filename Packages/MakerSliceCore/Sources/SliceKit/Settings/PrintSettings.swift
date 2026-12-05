@@ -290,6 +290,10 @@ public struct PrintSettings: Codable, Equatable, Sendable {
             s.ironing = false
             s.bottomLayers = max(bottomLayers, 1)
         }
+        // ASA, ABS, PC, PA …: little part cooling, warm bed (see WarpGuard.swift). Per head, so PLA in another head
+        // keeps its own values.
+        let maxBed = machine.maxBedTemp
+        s.filaments = s.filaments.map { $0.warpGuarded(maxBed: maxBed).cappedBed(maxBed) }
         return s
     }
     public var bedSize: Double { machine.bedSize }

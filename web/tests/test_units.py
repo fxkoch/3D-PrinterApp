@@ -369,3 +369,22 @@ class ReadBodyTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarpBrimTests(__import__("unittest").TestCase):
+    """ASA/ABS/PC/PA without a chosen brim get OrcaSlicer's auto brim in cloud jobs (2026-12 ASA towers peeled off)."""
+
+    def test_auto_brim_only_for_warping_materials(self):
+        import json
+        from makerslice_web.cloud import orcajob as o
+        s = dict(printerModel="snapmakerU1", quality="standard", infillPattern="grid", wallLoops=2,
+                 infillDensity=15, support="off", brim=False, plateType="Textured PEI Plate")
+        job = lambda t: json.loads(o.manifest(s, name="t", model="m.3mf", plate=1, arrange=True,
+                                               filaments=[{"type": t, "color": "#ffffff"}]))["process"]
+        self.assertEqual(job("ASA")["brim_type"], "auto_brim")
+        self.assertNotIn("brim_width", job("ASA"))
+        self.assertEqual(job("PETG")["brim_type"], "no_brim")
+        self.assertEqual(job("PCTG")["brim_type"], "no_brim")
+        self.assertEqual(json.loads(o.manifest(dict(s, brim=True), name="t", model="m.3mf", plate=1, arrange=True,
+                                               filaments=[{"type": "ASA", "color": "#fff"}]))["process"]["brim_type"],
+                         "outer_only", "a chosen brim stays as chosen")

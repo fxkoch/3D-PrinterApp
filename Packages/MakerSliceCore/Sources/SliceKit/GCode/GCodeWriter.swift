@@ -193,7 +193,8 @@ public struct GCodeWriter {
                     let flow = extrusion.flow
                     let maxSpeed = filament.maxVolumetricSpeed / (extrusion.width * height * max(flow, 0.05))
                     let roleSlowdown = extrusion.role == .bridge || extrusion.role == .ironing ? 1 : slowdown
-                    let speed = max(min(extrusion.speed, maxSpeed) * roleSlowdown, 5)
+                    var speed = max(min(extrusion.speed, maxSpeed) * roleSlowdown, 5)
+                    if let limit = filament.warpSpeedLimit(isOuterWall: extrusion.role == .outerWall) { speed = min(speed, limit) }
                     let ePerMM = extrusionPerMM(width: extrusion.width, height: height, filament: filament) * flow
                     var points = Array(extrusion.points.dropFirst())
                     if extrusion.closed { points.append(start) }
@@ -415,7 +416,8 @@ public struct GCodeWriter {
             let filament = settings.filament(for: island.tool)
             for e in island.extrusions {
                 let maxSpeed = filament.maxVolumetricSpeed / (e.width * height * max(e.flow, 0.05))
-                t += e.lengthMM / max(min(e.speed, maxSpeed), 1)
+                let limit = filament.warpSpeedLimit(isOuterWall: e.role == .outerWall) ?? .infinity
+                t += e.lengthMM / max(min(e.speed, maxSpeed, limit), 1)
             }
         }
         return t

@@ -211,13 +211,18 @@ public enum FilamentLibrary {
         let candidates = entries(for: printer).map(\.filament)
         let t = type.uppercased().trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty, t != "NONE" else { return nil }
-        if let vendor, let v = candidates.first(where: {
-            $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame && $0.name.uppercased().hasSuffix(" " + t)
-        }) {
-            return v
+        // Support materials ("Breakaway Support For PLA") end in the type too but are never what a head reports.
+        let isSupport = { (f: Filament) in f.name.localizedCaseInsensitiveContains("support") && !t.contains("SUPPORT") }
+        if let vendor {
+            let sameVendor = candidates.filter { $0.vendor.caseInsensitiveCompare(vendor) == .orderedSame && !isSupport($0) }
+            if let v = sameVendor.first(where: { $0.name.uppercased() == "\(vendor) \(t)".uppercased() })
+                ?? sameVendor.first(where: { $0.name.uppercased().hasSuffix(" " + t) }) {
+                return v
+            }
         }
-        let own = entries(for: printer).filter { $0.scope != "any" }.map(\.filament)
+        let own = entries(for: printer).filter { $0.scope != "any" }.map(\.filament).filter { !isSupport($0) }
         if let exact = own.first(where: { $0.name.uppercased().hasSuffix(" " + t) && $0.name.hasPrefix("Generic") })
+            ?? own.first(where: { $0.name.uppercased() == "SNAPMAKER " + t || $0.name.uppercased() == "ANYCUBIC " + t })
             ?? own.first(where: { $0.name.uppercased().hasSuffix(" " + t) })
             ?? own.first(where: { $0.type.uppercased() == t }) {
             return exact

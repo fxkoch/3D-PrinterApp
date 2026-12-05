@@ -30,6 +30,9 @@ PRINTERS = {
         "process": "0.20 Standard @Snapmaker U1 (0.4 nozzle)",
         "filament_tag": "@U1",
         "brand": "Snapmaker",
+        # Klipper's heater_bed max_temp on the U1 is 100 °C; Snapmaker's own ASA/ABS @U1 presets ask for 110 °C,
+        # which the printer rejects (M140 out of range) – cap every bed temperature.
+        "max_bed_temp": 100,
     },
     "kobraS1": {
         "vendor": "Anycubic",
@@ -168,6 +171,23 @@ def propagate_plate_temps(f: dict) -> None:
                     f[k + suffix] = hot
 
 
+def cap_bed_temps(f: dict, limit: int | None) -> None:
+    """Every plate temperature (all plate types, first and other layers) at most the printer's bed limit."""
+    if not limit:
+        return
+    for k in list(f):
+        if k.endswith("_plate_temp") or k.endswith("_plate_temp_initial_layer"):
+            v = f[k]
+            vals = v if isinstance(v, list) else [v]
+            capped = []
+            for x in vals:
+                try:
+                    capped.append(str(min(int(float(str(x))), limit)) if str(x).strip() else x)
+                except ValueError:
+                    capped.append(x)
+            f[k] = capped if isinstance(v, list) else capped[0]
+
+
 def find_resources(orca_bin: Path, vendor: str, explicit: Path | None = None) -> Path:
     """Folder whose profiles/<vendor>/machine holds the JSON profiles.
 
@@ -248,6 +268,7 @@ def main() -> int:
         f.update({"type": "filament", "from": "system", **compat})
         propagate_plate_temps(f)
         apply(f, entry.get("overrides", {}))
+        cap_bed_temps(f, printer.get("max_bed_temp"))
         p = work / f"filament_{i + 1}.json"
         p.write_text(json.dumps(f, indent=1))
         filament_paths.append(str(p))

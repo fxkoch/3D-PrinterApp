@@ -84,10 +84,25 @@ def process_overrides(s: dict) -> dict:
     return o
 
 
+WARP_FAMILIES = ("ASA", "ABS", "PC", "PA", "PPA", "PPS", "HIPS")
+
+
+def is_warp_prone(material: str) -> bool:
+    """ASA, ABS, PC, PA …: shrink while cooling and peel off the bed (rules as in the app's WarpGuard.swift)."""
+    t = (material or "").upper().strip()
+    return any(t == f or t.startswith(f + "-") or t.startswith(f + " ") for f in WARP_FAMILIES) \
+        or t.startswith("PA6") or t.startswith("PA12")
+
+
 def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filaments: list[dict]) -> bytes:
+    process = process_overrides(s)
+    # Warping materials without a chosen brim get OrcaSlicer's auto brim (sized from height, footprint, material).
+    if process["brim_type"] == "no_brim" and any(is_warp_prone(f.get("type", "")) for f in filaments):
+        process["brim_type"] = "auto_brim"
+        process.pop("brim_width", None)
     job = {
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
-        "process": process_overrides(s), "machine": {},
+        "process": process, "machine": {},
         "filaments": [{"preset": "", "type": f["type"],
                        "overrides": {"filament_type": f["type"], "filament_colour": f["color"].upper()}}
                       for f in filaments],

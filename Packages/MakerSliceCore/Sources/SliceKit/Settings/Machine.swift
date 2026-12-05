@@ -62,10 +62,13 @@ public struct MachineProfile: Equatable, Sendable {
     public var slotLabel: String
     /// False for open printers (A1): materials that need warm, still air (ABS, ASA, PC, PA) warp and smell there.
     public var enclosed = true
+    /// Highest bed temperature the firmware accepts (°C). The U1's Klipper config says max_temp 100 for heater_bed:
+    /// a higher M140 is rejected, so vendor profiles with 110 °C (Snapmaker ASA/ABS @U1) must be capped. nil = no cap.
+    public var maxBedTemp: Int? = nil
 
     public static let snapmakerU1 = MachineProfile(
         model: .snapmakerU1, bedSize: 270, maxHeight: 270, toolCount: 4, multiMaterial: .toolChanger,
-        filamentScope: "u1", supportsPlateTypes: PlateType.allCases, slotLabel: "Kopf "
+        filamentScope: "u1", supportsPlateTypes: PlateType.allCases, slotLabel: "Kopf ", maxBedTemp: 100
     )
 
     public static let kobraS1 = MachineProfile(

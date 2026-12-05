@@ -89,7 +89,8 @@ def main():
                 e["source"] += " (S1 Max, gleiche Hotend-Familie)"
                 add(e)
     for n in names(snapmaker, "Snapmaker"):
-        if "@U1 0.4 nozzle" in n or n.endswith("@Snapmaker U1"):
+        # Snapmaker's own presets are named "Snapmaker PETG @U1"; brand presets "... @Snapmaker U1" / "@U1 0.4 nozzle".
+        if "@U1 0.4 nozzle" in n or n.endswith("@Snapmaker U1") or (n.endswith("@U1") and not n.endswith(" base")):
             add(entry(snapmaker, n, "u1"))
     for n in names(snapmaker, "OrcaFilamentLibrary"):
         if n.endswith("@System") and not n.startswith("fdm_") and "Generic" not in n:
