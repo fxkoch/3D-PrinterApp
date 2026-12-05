@@ -265,14 +265,28 @@ def main() -> int:
            str(model)]
     if job.get("arrange"):
         cmd[1:1] = ["--arrange", "1"]
-    print("Orca:", " ".join(cmd), flush=True)
     env = dict(os.environ)
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          env=env, timeout=args.timeout)
-    (job_dir / "orca.log").write_text(proc.stdout)
-    print(proc.stdout[-6000:])
 
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        print("Orca:", " ".join(command), flush=True)
+        p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           env=env, timeout=args.timeout)
+        print(p.stdout[-6000:])
+        return p
+
+    proc = run(cmd)
+    log = proc.stdout
     produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)
+    # Projects from MakerWorld / Bambu Studio are placed for another bed (or another plate of a multi-plate
+    # project): Orca then finds nothing inside the U1's print volume. Arrange them on this bed and try once more.
+    if not produced and "fully inside the print volume" in proc.stdout and not job.get("arrange"):
+        print("Objekte liegen außerhalb der Druckplatte – ordne sie neu an und versuche es erneut.", flush=True)
+        retry = cmd[:1] + ["--arrange", "1", "--allow-rotations"] + cmd[1:]
+        proc = run(retry)
+        log += "\n--- retry with --arrange 1 --allow-rotations ---\n" + proc.stdout
+        produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)
+    (job_dir / "orca.log").write_text(log)
+
     result = {"ok": False, "returncode": proc.returncode, "presets": {
         "machine": printer["machine"], "process": printer["process"], "filaments": used_presets}}
     warnings = [l.strip() for l in proc.stdout.splitlines() if "warning" in l.lower()][:20]
