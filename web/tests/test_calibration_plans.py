@@ -56,3 +56,25 @@ class PlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoreTests(unittest.TestCase):
+    def test_saved_values_become_orca_overrides(self):
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.calibration.store import CalibrationStore
+        with tempfile.TemporaryDirectory() as d:
+            s = CalibrationStore(Path(d))
+            s.put("snapmakerU1", "PETG HF", "temperature", 250)
+            s.put("snapmakerU1", "PETG", "flow", 0.96)
+            s.put("snapmakerU1", "PETG", "pressureAdvance", 0.035)
+            again = CalibrationStore(Path(d))
+            again.load()
+            self.assertEqual(again.overrides("snapmakerU1", "PETG"),
+                             {"nozzle_temperature": "250", "nozzle_temperature_initial_layer": "250",
+                              "filament_flow_ratio": "0.96", "pressure_advance": "0.035", "enable_pressure_advance": "1"})
+            self.assertEqual(again.overrides("kobraS1", "PETG"), {})
+            again.remove("snapmakerU1", "PETG", "flow")
+            self.assertNotIn("flow", again.get("snapmakerU1", "PETG"))
+            with self.assertRaises(ValueError):
+                s.put("snapmakerU1", "PLA", "fire", 1)
