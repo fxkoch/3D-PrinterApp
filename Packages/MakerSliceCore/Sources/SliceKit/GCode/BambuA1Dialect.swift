@@ -346,7 +346,11 @@ struct BambuA1Dialect: MachineDialect {
             "G90",
             "M400",
         ]
-        lines += [
+        // Appended piece by piece: one long `[…] + map + […] + map + […]` expression made the Linux Swift 6.0
+        // compiler give up ("unable to type-check this expression in reasonable time", CI 2026-12-05).
+        let testIndented: [String] = test.map { "    " + $0 }
+        let retryIndented: [String] = test.map { "    " + $0.replacingOccurrences(of: "X128 E8 ", with: "X128 E10 ") }
+        lines.append(contentsOf: [
             ";===== bed leveling end ================================",
             "G1 X108.000 Y-0.500 F30000",
             "G1 Z0.300 F1200",
@@ -360,7 +364,9 @@ struct BambuA1Dialect: MachineDialect {
             "    G90",
             "    M83",
             "    M109 S\(nozzle)",
-        ] + test.map { "    " + $0 } + [
+        ] as [String])
+        lines.append(contentsOf: testIndented)
+        lines.append(contentsOf: [
             "M900 R",
             "M1002 judge_flag extrude_cali_flag",
             "M622 J1",
@@ -370,13 +376,15 @@ struct BambuA1Dialect: MachineDialect {
             "    G1 Z-0.700 F1200",
             "    G90",
             "    M83",
-        ] + test.map { "    " + $0.replacingOccurrences(of: "X128 E8 ", with: "X128 E10 ") } + [
+        ] as [String])
+        lines.append(contentsOf: retryIndented)
+        lines.append(contentsOf: [
             "M623",
             "G1 Z0.2",
             ";========turn off light and wait extrude temperature =============",
             "M1002 gcode_claim_action : 0",
             "M400",
-        ]
+        ] as [String])
         // The nozzle touched the top of the texture when homing.
         if s.plateType == .texturedPEI { lines.append("G29.1 Z-0.02 ; for Textured PEI Plate") }
         lines += [
