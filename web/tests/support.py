@@ -9,6 +9,7 @@ these simulators – never to a real printer.
 from __future__ import annotations
 
 import os
+import json
 import socket
 import subprocess
 import sys
@@ -45,11 +46,17 @@ def port_in_use(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) == 0
 
 
-def make_config(name: str, port: int, **overrides) -> Config:
+def make_config(name: str, port: int, owner: str | None = "felix@example", members=(), **overrides) -> Config:
+    """Config for a test app; users.json makes `owner` the owner (users.py: no owner = no access)."""
     base = TMP / name
     values = dict(state_dir=base / "state", cache_dir=base / "cache", port=port, dev_user=None,
                   allow_loopback_printers=True)
     values.update(overrides)
+    if owner is not None:
+        state = Path(values["state_dir"])
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "users.json").write_text(json.dumps({"owner": owner, "members": [
+            {"login": m, "name": m.split("@")[0], "active": True, "createdAt": 0, "devices": []} for m in members]}))
     return Config(**values)
 
 

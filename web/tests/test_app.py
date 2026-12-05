@@ -53,7 +53,7 @@ class GuardTest(AppTest):
         r = await self.get("/api/session", **LOGIN)
         self.assertEqual(r.status, 200)
         s = await r.json()
-        self.assertEqual(s["user"], {"login": "felix@example", "name": "Felix"})
+        self.assertEqual(s["user"], {"login": "felix@example", "name": "Felix", "role": "owner"})
         self.assertEqual(s["limits"]["temperature"]["tool"]["minWhilePrinting"], 150)
         self.assertEqual([m["id"] for m in s["models"]], ["snapmakerU1", "kobraS1", "bambuP1S", "bambuA1"])
         self.assertEqual(r.headers["Cache-Control"], "no-store")

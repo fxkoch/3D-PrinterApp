@@ -9,6 +9,7 @@ import { settingsRows as cloudRows } from './cloudsetup.js';
 import { settingsRows as accountRows } from './account.js';
 import { settingsRows as alertRows } from './alerts.js';
 import { settingsRows as guestRows } from './guests.js';
+import { settingsRows as userRows } from './users.js';
 import { settingsRows as shareRows } from './share.js';
 import { settingsRows as libraryRows } from './library.js';
 
@@ -18,6 +19,7 @@ function partRows(fn) {
 
 export function settingsView() {
   const s = store.session;
+  const owner = s.user?.role !== 'member';
   return {
     nav: ui.navBar({ title: 'Einstellungen', large: true }),
     body: h('div', null,
@@ -25,12 +27,14 @@ export function settingsView() {
       ui.group({ footer: 'Zeigt zusätzlich Gerätedetails (Adresse, Verbindung, Firmware, Lüfter) und das Vorheizen. Gilt nur für diesen Browser.' },
         h('label', { class: 'row' }, h('span', { class: 'grow' }, 'Expertenmodus'),
           ui.toggle({ checked: prefs.expert, label: 'Expertenmodus', onChange: (v) => { prefs.expert = v; } }))),
-      partRows(cloudRows),
-      partRows(accountRows),
+      // Members (shared via Tailscale) do not see what only the owner may change (the server refuses it anyway).
+      owner && partRows(cloudRows),
+      owner && partRows(accountRows),
       partRows(libraryRows),
-      partRows(alertRows),
-      partRows(guestRows),
-      partRows(shareRows),
+      owner && partRows(alertRows),
+      owner && partRows(userRows),
+      owner && partRows(guestRows),
+      owner && partRows(shareRows),
       ui.group({ header: 'Zugang', footer: 'Nur über Tailscale erreichbar. netzpi spricht im Heimnetz mit den Druckern – unterwegs muss nur Tailscale an sein.' },
         h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login ?? '–')),
         h('div', { class: 'row' }, h('span', null, 'Adresse'), h('span', { class: 'value ellipsis' }, location.host))),
