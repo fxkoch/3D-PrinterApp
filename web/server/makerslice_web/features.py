@@ -17,7 +17,7 @@ from .outbound import Outbound
 from .vault import Vault
 
 # Order matters: later parts use earlier ones (cloud → library, share → preview, alerts → hub/eventlog).
-FEATURES = ("discover", "library", "cloud", "preview", "share", "alerts")
+FEATURES = ("discover", "library", "cloud", "preview", "share", "alerts", "guest")
 
 OUTBOUND = web.AppKey("outbound", Outbound)
 VAULT = web.AppKey("vault", Vault)

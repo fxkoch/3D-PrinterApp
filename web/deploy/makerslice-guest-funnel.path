@@ -1,0 +1,11 @@
+[Unit]
+Description=MakerSlice Web: Gast-Funnel-Wunsch beobachten (Port 10000 nur bei aktivem Gastzugang)
+Documentation=file:/opt/makerslice-web/API.md
+
+[Path]
+# The unprivileged service (DynamicUser) writes "on"/"off" here (temp file + rename) – API.md 17.4.
+PathChanged=/var/lib/private/makerslice-web/guest-funnel/wanted
+Unit=makerslice-guest-funnel.service
+
+[Install]
+WantedBy=multi-user.target

@@ -35,14 +35,19 @@ def new_name(now: float | None = None) -> str:
     return f"makerslice-{int(now if now is not None else time.time())}-{secrets.token_hex(4)}"
 
 
+SOURCES = ("makerslice", "makerslice-zugang")   # own source for guest access: logins must not eat the print-alarm quota
+
+
 def build_message(*, stufe: str, art: str, drucker: str | None, titel: str, text: str, zeit: float,
-                  bild: str | None, name: str) -> bytes:
+                  bild: str | None, name: str, quelle: str = "makerslice") -> bytes:
     """The validated JSON bytes; raises InvalidMessage when netzpi would reject it."""
     if not NAME_RE.match(name):
         raise InvalidMessage("name")
     if stufe not in LEVELS:
         raise InvalidMessage("stufe")
-    msg = {"v": 1, "quelle": "makerslice", "stufe": stufe, "art": clean(art, 40) or "info",
+    if quelle not in SOURCES:
+        raise InvalidMessage("quelle")
+    msg = {"v": 1, "quelle": quelle, "stufe": stufe, "art": clean(art, 40) or "info",
            "titel": clean(titel, 120).replace("\n", " "), "text": clean(text, 1500), "zeit": int(zeit)}
     if drucker:
         msg["drucker"] = clean(drucker, 60).replace("\n", " ")
@@ -91,7 +96,7 @@ class Spool:
             return False
 
     def deliver(self, *, stufe: str, art: str, drucker: str | None, titel: str, text: str,
-                picture: bytes | None = None, now: float | None = None) -> str:
+                picture: bytes | None = None, now: float | None = None, quelle: str = "makerslice") -> str:
         """Writes picture (if any, ≤ 1 MB JPEG) and message; returns the name. Blocking – run in a worker thread."""
         now = time.time() if now is None else now
         name = new_name(now)
@@ -99,7 +104,7 @@ class Spool:
         if picture is not None and picture[:2] == b"\xff\xd8" and len(picture) <= MAX_PICTURE:
             bild = f"{name}.jpg"
         data = build_message(stufe=stufe, art=art, drucker=drucker, titel=titel, text=text, zeit=now, bild=bild,
-                             name=name)
+                             name=name, quelle=quelle)
         if bild is not None:
             try:
                 _write(self.folder / bild, picture)
@@ -107,6 +112,6 @@ class Spool:
                 log.warning("Bild für netzpi nicht geschrieben (%s) – Meldung ohne Bild", e.strerror or e)
                 bild = None
                 data = build_message(stufe=stufe, art=art, drucker=drucker, titel=titel, text=text, zeit=now,
-                                     bild=None, name=name)
+                                     bild=None, name=name, quelle=quelle)
         _write(self.folder / f"{name}.json", data)
         return name

@@ -1,0 +1,29 @@
+[Unit]
+Description=MakerSlice Web: Funnel HTTPS 10000 an/aus für den Gastzugang (Root-Helfer, nur Port 10000)
+Documentation=file:/opt/makerslice-web/API.md
+After=tailscaled.service
+
+[Service]
+Type=oneshot
+Environment=FUNNEL_PORT=10000
+ExecStart=/bin/sh /opt/makerslice-web/deploy/makerslice-funnel.sh
+RuntimeDirectory=makerslice-guest-funnel
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+TimeoutStartSec=90
+# Root only for the tailscale CLI (local socket /run/tailscale). It runs exactly the two 10000 commands of the script.
+ProtectSystem=strict
+ReadWritePaths=/run/makerslice-guest-funnel /run/tailscale
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+InaccessiblePaths=/etc/netzpi -/opt/AdGuardHome -/var/lib/netzpi -/opt/netzpi
+UMask=0022

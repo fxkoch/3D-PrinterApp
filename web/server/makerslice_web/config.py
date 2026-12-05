@@ -42,6 +42,9 @@ class Config:
     spool_dir: Path = Path("/var/spool/netzpi-meldungen")
     funnel_state: Path = Path("/run/makerslice-funnel/state")
     cloud_repo: str = "fxkoch/3D-PrinterApp"
+    # Gastzugang (guest/): own listener on 127.0.0.1, published by the root helper on Funnel HTTPS 10000.
+    guest_port: int = 8097
+    guest_funnel_state: Path = Path("/run/makerslice-guest-funnel/state")
     # Only with dev_user: base URLs of fake services, {"github": "http://127.0.0.1:28700", …}.
     test_endpoints: dict = field(default_factory=dict)
 
@@ -140,6 +143,8 @@ def load(argv: list[str] | None = None, env: dict | None = None) -> Config:
     ap.add_argument("--spool-dir", default=env.get("MAKERSLICE_SPOOL_DIR", "/var/spool/netzpi-meldungen"))
     ap.add_argument("--funnel-state", default=env.get("MAKERSLICE_FUNNEL_STATE", "/run/makerslice-funnel/state"))
     ap.add_argument("--cloud-repo", default=env.get("MAKERSLICE_CLOUD_REPO", "fxkoch/3D-PrinterApp"))
+    ap.add_argument("--guest-port", type=int, default=_env_int(env, "MAKERSLICE_GUEST_PORT", 8097))
+    ap.add_argument("--guest-funnel-state", default=env.get("MAKERSLICE_GUEST_FUNNEL_STATE", "/run/makerslice-guest-funnel/state"))
     ap.add_argument("--dev-user", default=None, help="NUR lokale Tests: Login, wenn der Tailscale-Kopf fehlt")
     ap.add_argument("--allow-loopback-printers", action="store_true", help="NUR lokale Tests: Simulatoren auf 127.0.0.1")
     ap.add_argument("--test-endpoints", default=None, help="NUR mit --dev-user: JSON mit Basis-URLs der Attrappen")
@@ -163,6 +168,7 @@ def load(argv: list[str] | None = None, env: dict | None = None) -> Config:
             dev_user=a.dev_user, allow_loopback_printers=a.allow_loopback_printers,
             library_mb=a.library_mb, viewer_host=vhost, viewer_port=vport, viewer_origin=a.viewer_origin,
             spool_dir=Path(a.spool_dir), funnel_state=Path(a.funnel_state), cloud_repo=a.cloud_repo,
+            guest_port=a.guest_port, guest_funnel_state=Path(a.guest_funnel_state),
             test_endpoints=endpoints,
         )
     except ValueError as e:

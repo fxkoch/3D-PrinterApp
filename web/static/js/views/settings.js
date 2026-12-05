@@ -8,6 +8,7 @@ import { store, prefs } from '../store.js';
 import { settingsRows as cloudRows } from './cloudsetup.js';
 import { settingsRows as accountRows } from './account.js';
 import { settingsRows as alertRows } from './alerts.js';
+import { settingsRows as guestRows } from './guests.js';
 import { settingsRows as shareRows } from './share.js';
 import { settingsRows as libraryRows } from './library.js';
 
@@ -28,6 +29,7 @@ export function settingsView() {
       partRows(accountRows),
       partRows(libraryRows),
       partRows(alertRows),
+      partRows(guestRows),
       partRows(shareRows),
       ui.group({ header: 'Zugang', footer: 'Nur über Tailscale erreichbar. netzpi spricht im Heimnetz mit den Druckern – unterwegs muss nur Tailscale an sein.' },
         h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login ?? '–')),

@@ -5,6 +5,7 @@ After=tailscaled.service
 
 [Service]
 Type=oneshot
+Environment=FUNNEL_PORT=8443
 ExecStart=/bin/sh /opt/makerslice-web/deploy/makerslice-funnel.sh
 RuntimeDirectory=makerslice-funnel
 RuntimeDirectoryPreserve=yes

@@ -15,7 +15,7 @@ set -euo pipefail
 PI=${PI:-felix@192.168.68.76}
 DEST=/opt/makerslice-web
 UNIT=makerslice-web.service
-FUNNEL_UNITS="makerslice-funnel.path makerslice-funnel.service"
+FUNNEL_UNITS="makerslice-funnel.path makerslice-funnel.service makerslice-guest-funnel.path makerslice-guest-funnel.service"
 TARGET=http://127.0.0.1:8095
 HERE=$(cd "$(dirname "$0")" && pwd)
 STAGE='.makerslice-web-stage'
@@ -32,7 +32,7 @@ fi
 
 echo "› Dateien zum Pi kopieren"
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude='__pycache__' --exclude='.DS_Store' -czf - \
-    server static live deploy README.md API.md DESIGN.md \
+    server static live guest deploy README.md API.md DESIGN.md \
   | ssh_pi "rm -rf ~/$STAGE && mkdir ~/$STAGE && tar -C ~/$STAGE -xzf -"
 
 echo "› Installieren (sudo auf dem Pi)"
@@ -57,8 +57,8 @@ rm -rf $DEST.old
 mv $DEST.new $DEST
 rm -rf $DEST.old ~felix/$STAGE
 systemctl daemon-reload
-systemctl enable makerslice-funnel.path >/dev/null 2>&1
-systemctl restart makerslice-funnel.path
+systemctl enable makerslice-funnel.path makerslice-guest-funnel.path >/dev/null 2>&1
+systemctl restart makerslice-funnel.path makerslice-guest-funnel.path
 systemctl enable $UNIT >/dev/null 2>&1
 systemctl restart $UNIT
 [ -d /var/spool/netzpi-meldungen ] || echo "  Hinweis: /var/spool/netzpi-meldungen fehlt – Meldungen nur im Journal"
@@ -86,11 +86,12 @@ else
   echo "$serve" >&2
   exit 1
 fi
-# The hub (443) must never be public; only the viewer on 8443 may be, and only while a share is active.
+# The hub (443) must never be public; only the viewer on 8443 (active share) and the guest listener on 10000
+# (active guest access) may be.
 funnel=$(ssh_pi "sudo -n tailscale funnel status --json 2>/dev/null" || true)
 if python3 -I -c 'import json,sys; c=json.loads(sys.argv[1] or "{}"); a=c.get("AllowFunnel") or {}; \
-    sys.exit(0 if any(v and not k.endswith(":8443") for k,v in a.items()) else 1)' "$funnel" 2>/dev/null; then
-  echo "WARNUNG: Funnel ist auf einem anderen Port als 8443 an – der Hub darf nur im Tailnet erreichbar sein." >&2
+    sys.exit(0 if any(v and not (k.endswith(":8443") or k.endswith(":10000")) for k,v in a.items()) else 1)' "$funnel" 2>/dev/null; then
+  echo "WARNUNG: Funnel ist auf einem anderen Port als 8443/10000 an – der Hub darf nur im Tailnet erreichbar sein." >&2
 fi
 
 ssh_pi "systemctl --no-pager --lines=0 status $UNIT | head -5; ps -o rss=,cmd= -C python3 | grep makerslice || true"
