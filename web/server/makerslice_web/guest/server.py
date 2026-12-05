@@ -52,7 +52,8 @@ PROXIED = "guest.proxied"
 
 
 def empty(status: int = 404) -> web.Response:
-    return web.Response(status=status, body=b"")
+    # text/plain: without a type Safari offers the empty body as a download ("login laden?").
+    return web.Response(status=status, body=b"", content_type="text/plain")
 
 
 def see_other(location: str) -> web.Response:
@@ -277,8 +278,12 @@ def _app_page(token: str) -> web.Response:
 
 
 def _same_origin(request: web.Request, origin: str) -> bool:
+    """CSRF check for writes. Form posts (login, logout) carry "Origin: null" because of Referrer-Policy: no-referrer
+    (Fetch spec); then the browser-set Sec-Fetch-Site must say same-origin (Safari ≥ 16.4, Chrome, Firefox)."""
     got = request.headers.get("Origin", "")
-    return got == origin or (got == f"http://{request.host}" and request.host.startswith(("127.0.0.1:", "localhost:")))
+    if got == origin or (got == f"http://{request.host}" and request.host.startswith(("127.0.0.1:", "localhost:"))):
+        return True
+    return got in ("", "null") and request.headers.get("Sec-Fetch-Site") == "same-origin"
 
 
 def _cookie(resp: web.StreamResponse, name: str, value: str) -> None:

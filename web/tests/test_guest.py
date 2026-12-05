@@ -156,6 +156,15 @@ class GuestServerTests(unittest.IsolatedAsyncioTestCase):
         r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookies={server.COOKIE: sid})
         self.assertEqual(r.status, 404)
 
+    async def test_safari_form_post_with_origin_null(self):
+        r, body = await self.req("POST", f"/z/{self.token}/login", origin="null", data={"password": self.pw},
+                                 extra={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(r.status, 303, "Safari sends Origin: null for form posts under no-referrer")
+        r, body = await self.req("POST", f"/z/{self.token}/login", origin="null", data={"password": self.pw},
+                                 extra={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual((r.status, body), (404, b""))
+        self.assertTrue(r.headers["Content-Type"].startswith("text/plain"), "no download prompt in Safari")
+
     async def test_wrong_password_lock_and_auto_disable(self):
         for _ in range(LOCK_AFTER):
             r, body = await self.req("POST", f"/z/{self.token}/login", data={"password": "falsch-falsch"})
