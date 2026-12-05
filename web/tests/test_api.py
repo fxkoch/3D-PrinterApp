@@ -97,8 +97,11 @@ class MoonrakerApiTest(ApiCase):
         self.assertEqual(data["printers"][0]["hasSecret"], True)
         state = data["states"][self.pid]
         self.assertTrue(state["online"])
-        self.assertEqual(state["capabilities"], {"temperatures": True, "light": True, "speed": "percent", "files": True,
-                                                 "uploadOnly": True, "camera": "snapshot"})
+        caps = state["capabilities"]
+        self.assertEqual({k: caps[k] for k in ("temperatures", "light", "speed", "files", "uploadOnly", "camera")},
+                         {"temperatures": True, "light": True, "speed": "percent", "files": True,
+                          "uploadOnly": True, "camera": "snapshot"})
+        self.assertTrue(caps["filament"]["extrude"])
         self.assertEqual(state["status"]["purifier"]["mode"], "Umluft (Filter)")
         status, data = await self.call("PUT", f"/api/printers/{self.pid}",
                                        {"name": "U1 Werkstatt", "host": f"127.0.0.1:{self.fake_port}", "model": "snapmakerU1"})

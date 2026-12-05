@@ -162,8 +162,10 @@ class Driver:
         return True
 
     def capabilities(self, status: PrinterStatus | None) -> dict:
+        from .. import machine_ops
         return {"temperatures": True, "light": self.has_light(status), "speed": self.speed_control,
-                "files": self.lists_files, "uploadOnly": self.can_upload_only, "camera": self.camera_kind}
+                "files": self.lists_files, "uploadOnly": self.can_upload_only, "camera": self.camera_kind,
+                **machine_ops.capabilities(self.conn, status)}
 
     def log(self, level: str, message: str) -> None:
         self.events.append(Event(level, message))

@@ -16,8 +16,8 @@ const VERBS = {
   light: 'Licht schalten', speedMode: 'Tempo ändern', speedPercent: 'Tempo ändern', startFile: 'Drucken',
 };
 
-export async function command(printer, body) {
-  const verb = body.command === 'setTemperature' ? (body.heater === 'bed' ? 'Bett heizen' : 'Düse heizen') : VERBS[body.command];
+export async function command(printer, body, verbOverride) {
+  const verb = verbOverride || (body.command === 'setTemperature' ? (body.heater === 'bed' ? 'Bett heizen' : 'Düse heizen') : VERBS[body.command]);
   if (pending[printer.id]) return false;
   pending[printer.id] = verb;
   changed();

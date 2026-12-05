@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 
-from . import constants, drivers
+from . import constants, drivers, machine_ops
 from .camera import Feed
 from .drivers.base import Driver
 from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
@@ -200,6 +200,7 @@ class PrinterHub:
                  broadcast: Callable[[str, dict], None], watchers: Callable[[], int]) -> None:
         self.store = store
         self.eventlog = eventlog
+        self._long_tasks: set[asyncio.Task] = set()
         self.allow_loopback = allow_loopback
         self.broadcast = broadcast
         self.watchers = watchers
@@ -344,12 +345,23 @@ class PrinterHub:
         if rt.command_lock.locked():
             raise ApiError(409, "command_running", "Es läuft schon ein Befehl für diesen Drucker.")
         title, text, action = self._plan(rt, body)
+        timeout = machine_ops.LONG.get(body["command"], COMMAND_TIMEOUT)
         rt.last_command = (body["command"], time.time())
+        if timeout > COMMAND_TIMEOUT:
+            # Minutes to hours (ACE loads, calibration): run detached, the page follows rt.busy over SSE. Started
+            # under the lock right away so a second request is refused.
+            await rt.command_lock.acquire()
+            rt.busy = title
+            rt.emit()
+            task = asyncio.create_task(self._run_long(rt, title, text, action, timeout))
+            self._long_tasks.add(task)
+            task.add_done_callback(self._long_tasks.discard)
+            return rt
         async with rt.command_lock:
             rt.busy = title
             rt.emit()
             try:
-                await asyncio.wait_for(action(rt.driver), COMMAND_TIMEOUT)
+                await asyncio.wait_for(action(rt.driver), timeout)
             except (PrinterError, asyncio.TimeoutError) as e:
                 err = e if isinstance(e, PrinterError) else PrinterTimeout()
                 self.eventlog.add("error", f"{text} fehlgeschlagen: {err}", rt.conn.name, rt.conn.id)
@@ -360,11 +372,28 @@ class PrinterHub:
         await rt.poll()
         return rt
 
+    async def _run_long(self, rt: Runtime, title: str, text: str, action: Callable, timeout: float) -> None:
+        try:
+            await asyncio.wait_for(action(rt.driver), timeout)
+            self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
+        except (PrinterError, asyncio.TimeoutError) as e:
+            err = e if isinstance(e, PrinterError) else PrinterTimeout()
+            self.eventlog.add("error", f"{title} fehlgeschlagen: {err}", rt.conn.name, rt.conn.id)
+        except Exception as e:  # noqa: BLE001 – never lose the lock
+            log.exception("Befehl %s", title)
+            self.eventlog.add("error", f"{title} fehlgeschlagen: {e}", rt.conn.name, rt.conn.id)
+        finally:
+            rt.busy = None
+            rt.command_lock.release()
+            rt.emit()
+            with contextlib.suppress(Exception):
+                await rt.poll()
+
     def _plan(self, rt: Runtime, body: dict) -> tuple[str, str, Callable]:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile"}
+                 "speedPercent", "startFile", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile") and body.get("confirm") is not True:
@@ -373,6 +402,8 @@ class PrinterHub:
             raise ApiError(502, "unreachable", rt.error or f"{UNREACHABLE_PREFIX}noch keine Verbindung")
         s = rt.status
         caps = rt.driver.capabilities(s)
+        if cmd in machine_ops.COMMANDS:
+            return machine_ops.plan(rt, body)
 
         def not_now(message: str) -> ApiError:
             return ApiError(409, "not_allowed_now", message)

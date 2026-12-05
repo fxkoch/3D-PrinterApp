@@ -10,6 +10,7 @@ import * as act from '../actions.js';
 import { pickAndSend, sendCard, isSending } from '../send.js';
 import { previewPanel } from './preview.js';
 import { sharePanel } from './share.js';
+import { filamentPanel, calibrationPanel } from './machine.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
 const expandedFiles = new Set();
@@ -31,6 +32,8 @@ export function detailBody(printer) {
     parts.push(slot(sharePanel, printer, st));
     parts.push(temperaturePanel(printer, st));
     parts.push(materialPanel(printer, st));
+    parts.push(slot(filamentPanel, printer, st));
+    parts.push(slot(calibrationPanel, printer, st));
     parts.push(devicePanel(printer, st));
     parts.push(filesPanel(printer, st));
   }

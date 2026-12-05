@@ -1,0 +1,104 @@
+"""Filament handling and automatic calibration (machine_ops.py): G-code, limits, refusals – no real printer."""
+from __future__ import annotations
+
+import asyncio
+import unittest
+from types import SimpleNamespace as NS
+
+import support  # noqa: F401 – import path
+
+from makerslice_web import machine_ops
+from makerslice_web.errors import ApiError
+from makerslice_web.status import AceSlot, MultiACE
+
+
+class FakeDriver:
+    def __init__(self):
+        self.sent = []
+
+    async def run_gcode(self, script, timeout=10):
+        self.sent.append((script, timeout))
+
+
+def runtime(state="idle", temp=25.0, ace=True, model="snapmakerU1", kind="moonraker", swap=False):
+    heads = [AceSlot(0, True, "PLA"), None, AceSlot(2, True, "PETG"), None]
+    status = NS(state=state, is_active=state in ("printing", "paused"), activeTool=0,
+                tools=[NS(temperature=temp, target=0)] * 4,
+                ace=MultiACE("multi", [], heads, swap) if ace else None)
+    rt = NS(conn=NS(kind=kind, model=model), status=status, driver=FakeDriver(), busy=None, emitted=0)
+    rt.emit = lambda: setattr(rt, "emitted", rt.emitted + 1)
+    return rt
+
+
+def run(rt, body):
+    title, text, action = machine_ops.plan(rt, body)
+    asyncio.run(action(rt.driver))
+    return [g for g, _ in rt.driver.sent]
+
+
+class MachineOpsTests(unittest.TestCase):
+    def test_extrude_needs_a_hot_nozzle_and_known_lengths(self):
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(temp=120), {"command": "extrude", "millimetres": 10})
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(temp=220), {"command": "extrude", "millimetres": 500})
+        self.assertEqual(run(runtime(temp=220), {"command": "extrude", "millimetres": -50}), ["M83\nG1 E-50.0 F300"])
+
+    def test_nothing_moves_during_a_print_or_a_swap(self):
+        for rt in (runtime(state="printing", temp=220), runtime(state="paused", temp=220), runtime(swap=True)):
+            with self.assertRaises(ApiError) as e:
+                machine_ops.plan(rt, {"command": "loadHead", "head": 0})
+            self.assertEqual(e.exception.status, 409)
+
+    def test_ace_commands(self):
+        self.assertEqual(run(runtime(), {"command": "loadHead", "head": 2}), ["ACE_LOAD_HEAD HEAD=2"])
+        self.assertEqual(run(runtime(), {"command": "unloadHead", "head": 0}), ["ACE_UNLOAD_HEAD HEAD=0"])
+        self.assertEqual(run(runtime(), {"command": "aceDry", "unit": 1, "on": True, "temperature": 50, "minutes": 240}),
+                         ["ACE_DRY ACE=1 TEMP=50 DURATION=240"])
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(), {"command": "aceDry", "unit": 0, "on": True, "temperature": 70})
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(ace=False), {"command": "loadHead", "head": 0})
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(), {"command": "loadHead", "head": 4})
+
+    def test_calibration_sequence_and_heaters_off(self):
+        rt = runtime()
+        sent = run(rt, {"command": "calibrate", "steps": ["pa", "mesh", "offsets"], "bedTemperature": 70, "confirm": True})
+        self.assertEqual(sent, ["G28", "XYZ_OFFSET_CALIBRATE_ALL", "AUTO_BED_MESH_CALIBRATE TEMP=70 PAUSE_TIME=60000",
+                                "BED_MESH_PROFILE SAVE=default", "ACE_PA_CALIBRATE HEAD=0 FORCE=1",
+                                "ACE_PA_CALIBRATE HEAD=2 FORCE=1", "SAVE_CONFIG RESTART=0",
+                                "M140 S0\nM104 T0 S0\nM104 T1 S0\nM104 T2 S0\nM104 T3 S0"])
+        self.assertGreater(rt.emitted, 5, "progress shown step by step")
+
+    def test_calibration_refusals_and_heaters_off_after_a_failure(self):
+        for body in ({"command": "calibrate", "steps": ["mesh"], "bedTemperature": 70},           # not confirmed
+                     {"command": "calibrate", "steps": [], "bedTemperature": 70, "confirm": True},
+                     {"command": "calibrate", "steps": ["mesh"], "bedTemperature": 110, "confirm": True},
+                     {"command": "calibrate", "steps": ["fire"], "bedTemperature": 55, "confirm": True}):
+            with self.assertRaises(ApiError):
+                machine_ops.plan(runtime(), body)
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(model="kobraS1"), {"command": "calibrate", "steps": ["mesh"], "bedTemperature": 55, "confirm": True})
+        rt = runtime()
+
+        async def boom(script, timeout=10):
+            rt.driver.sent.append((script, timeout))
+            if script.startswith("AUTO_BED"):
+                raise RuntimeError("probe failed")
+        rt.driver.run_gcode = boom
+        _, _, action = machine_ops.plan(rt, {"command": "calibrate", "steps": ["mesh"], "bedTemperature": 55, "confirm": True})
+        with self.assertRaises(RuntimeError):
+            asyncio.run(action(rt.driver))
+        self.assertTrue(rt.driver.sent[-1][0].startswith("M140 S0"), "heaters off even after a failure")
+
+    def test_capabilities(self):
+        caps = machine_ops.capabilities(runtime().conn, runtime().status)
+        self.assertTrue(caps["autoCalibrate"] and caps["filament"]["aceLoad"])
+        self.assertIsNone(machine_ops.capabilities(NS(kind="bambuLAN", model="x"), None)["filament"])
+        no_ace = machine_ops.capabilities(NS(kind="moonraker", model="snapmakerU1"), runtime(ace=False).status)
+        self.assertNotIn("pa", [x["id"] for x in no_ace["calibrationSteps"]])
+
+
+if __name__ == "__main__":
+    unittest.main()
