@@ -94,7 +94,9 @@ def is_warp_prone(material: str) -> bool:
         or t.startswith("PA6") or t.startswith("PA12")
 
 
-def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filaments: list[dict]) -> bytes:
+def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filaments: list[dict],
+             process_extra: dict | None = None, filament_extra: list[dict] | None = None) -> bytes:
+    """filament_extra[i]: more Orca filament keys for filament i (saved calibration values, a calibration test)."""
     process = process_overrides(s)
     # Warping materials without a chosen brim get OrcaSlicer's auto brim (sized from height, footprint, material).
     if process["brim_type"] == "no_brim" and any(is_warp_prone(f.get("type", "")) for f in filaments):
@@ -102,10 +104,11 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         process.pop("brim_width", None)
     job = {
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
-        "process": process, "machine": {},
+        "process": {**process, **(process_extra or {})}, "machine": {},
         "filaments": [{"preset": "", "type": f["type"],
-                       "overrides": {"filament_type": f["type"], "filament_colour": f["color"].upper()}}
-                      for f in filaments],
+                       "overrides": {**((filament_extra or [])[i] if i < len(filament_extra or []) else {}),
+                                     "filament_type": f["type"], "filament_colour": f["color"].upper()}}
+                      for i, f in enumerate(filaments)],
     }
     return (json.dumps(job, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
 

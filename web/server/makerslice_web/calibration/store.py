@@ -18,19 +18,21 @@ class CalibrationStore:
     def __init__(self, state_dir: Path) -> None:
         self.path = state_dir / "calibration.json"
         self.results: dict = {}
+        self.pending: list[dict] = []   # printed tests waiting for "which step looks best" (newest first, ≤ 20)
 
     def load(self) -> None:
         try:
-            self.results = json.loads(self.path.read_text(encoding="utf-8")).get("results", {})
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.results, self.pending = data.get("results", {}), data.get("pending", [])
         except (OSError, ValueError):
-            self.results = {}
+            self.results, self.pending = {}, []
 
     def save(self) -> None:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = self.path.with_name(".calibration.json.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "results": self.results}, f, indent=1)
+            json.dump({"version": 1, "results": self.results, "pending": self.pending}, f, indent=1)
         os.replace(tmp, self.path)
 
     def put(self, printer: str, material: str, kind: str, value: float) -> None:
@@ -48,6 +50,17 @@ class CalibrationStore:
         else:
             mats.get(key, {}).pop(kind, None)
         self.save()
+
+    def add_pending(self, entry: dict) -> None:
+        self.pending = [entry] + [p for p in self.pending if p["id"] != entry["id"]][:19]
+        self.save()
+
+    def take_pending(self, pid: str) -> dict | None:
+        entry = next((p for p in self.pending if p["id"] == pid), None)
+        if entry is not None:
+            self.pending.remove(entry)
+            self.save()
+        return entry
 
     def get(self, printer: str, material: str) -> dict:
         return {k: v["value"] for k, v in self.results.get(printer, {}).get(material_key(material), {}).items()}

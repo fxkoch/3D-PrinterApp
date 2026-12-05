@@ -607,3 +607,7 @@ a.row { color: var(--label); }
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
   .spinner { animation: spin 2s steps(8) infinite !important; }
 }
+
+/* Filament calibration dialog: one choice per line (views/machine.js) */
+.segmented.vertical { flex-direction: column; height: auto; border-radius: 12px; }
+.segmented.vertical > button { padding: 8px 10px; text-align: left; border-radius: 10px; }

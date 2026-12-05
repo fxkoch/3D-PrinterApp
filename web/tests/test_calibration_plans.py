@@ -78,3 +78,45 @@ class StoreTests(unittest.TestCase):
             self.assertNotIn("flow", again.get("snapmakerU1", "PETG"))
             with self.assertRaises(ValueError):
                 s.put("snapmakerU1", "PLA", "fire", 1)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_saved_and_test_overrides_reach_the_job(self):
+        import json
+        from makerslice_web.cloud import orcajob
+        s = {**orcajob.DEFAULTS, "printerModel": "snapmakerU1", "wallLoops": 2, "infillDensity": 15}
+        p = plans.plan("temperature", "PETG")
+        job = json.loads(orcajob.manifest(s, name="T", model="model.stl", plate=1, arrange=True,
+                                          filaments=[{"type": "PETG", "color": "#ff0000"}],
+                                          process_extra=p["process"], filament_extra=[p["filament"]]))
+        self.assertEqual(job["filaments"][0]["overrides"]["nozzle_temperature"], "260")
+        self.assertEqual(job["filaments"][0]["overrides"]["filament_colour"], "#FF0000")
+        self.assertEqual(job["process"]["enable_prime_tower"], "0")
+
+
+class RouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pick_step_saves_value(self):
+        import shutil
+        from aiohttp.test_utils import TestClient, TestServer
+        from makerslice_web.app import create_app
+        from makerslice_web.calibration import STORE
+        port = support.free_port()
+        cfg = support.make_config(f"cal-{port}", port, guest_port=support.free_port(), viewer_port=support.free_port())
+        app = create_app(cfg)
+        client = TestClient(TestServer(app, host="127.0.0.1", port=port))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        self.addCleanup(shutil.rmtree, support.TMP / f"cal-{port}", True)
+        st = app[STORE]
+        p = plans.plan("flow", "PETG", flow_ratio=1.0)
+        st.add_pending({"id": "c0123456789ab", "kind": "flow", "material": "PETG", "printerModel": "snapmakerU1", "head": 2,
+                        "steps": p["steps"], "note": "", "name": "x", "jobId": "j", "at": 0})
+        h = {"Host": f"127.0.0.1:{port}", "Tailscale-User-Login": "felix@example", "Origin": cfg.public_origin, "X-MakerSlice": "1"}
+        r = await client.post("/api/calibration/result", json={"testId": "c0123456789ab", "step": 3}, headers=h)
+        self.assertEqual(r.status, 200)
+        data = await r.json()
+        self.assertEqual(data["saved"]["value"], 0.98)
+        self.assertEqual(data["pending"], [])
+        self.assertEqual(st.overrides("snapmakerU1", "PETG"), {"filament_flow_ratio": "0.98"})
+        r = await client.delete("/api/calibration/snapmakerU1/PETG/flow", headers=h)
+        self.assertEqual((r.status, st.get("snapmakerU1", "PETG")), (200, {}))

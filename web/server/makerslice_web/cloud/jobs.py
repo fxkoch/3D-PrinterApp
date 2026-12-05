@@ -229,7 +229,9 @@ class SliceManager:
         s["printerId"] = pid
         return s
 
-    async def start(self, body: dict) -> SliceJob:
+    calibration = None   # calibration.store.CalibrationStore, set by the calibration feature
+
+    async def start(self, body: dict, calib: dict | None = None) -> SliceJob:
         iid = body.get("itemId")
         it = self.library.get(iid if isinstance(iid, str) else "")
         if it["kind"] not in ("model", "project"):
@@ -237,6 +239,7 @@ class SliceManager:
         if it["size"] > orcajob.MAX_MODEL_BYTES:
             raise ApiError(413, "too_large", f"„{it['name']}“ ist zu groß für das Cloud-Slicing (höchstens 75 MB).")
         s = self._settings(body, it)
+        s["calibration"] = calib
         if it["format"] in ("stl", "obj") and s["head"] > 0 and it["size"] > orcajob.MAX_MESH_BYTES:
             raise ApiError(413, "too_large", "Für einen anderen Druckkopf als Kopf 1 darf das Modell höchstens 50 MB groß sein.")
         if not self.settings.configured:
@@ -270,8 +273,16 @@ class SliceManager:
             work.mkdir(mode=0o700, parents=True, exist_ok=True)
             gh = GitHub(self.ob, self.settings)
             model_path, model_name = await self._model_file(it, s, work)
+            calib = s.get("calibration")
+            extra = []
+            for k, f in enumerate(s["filaments"]):
+                o = self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {}
+                if calib and k == s["head"]:
+                    o.update(calib["filament"])
+                extra.append(o)
             data = orcajob.manifest(s, name=it["name"], model=model_name, plate=s["plate"], arrange=s["arrange"],
-                                    filaments=s["filaments"])
+                                    filaments=s["filaments"], process_extra=calib["process"] if calib else None,
+                                    filament_extra=extra)
             self._set(job, "uploading")
             branch, _ = await gh.verify()
             await gh.ensure_jobs_branch(branch)
@@ -297,6 +308,11 @@ class SliceManager:
                     raise cloud_failed("Der G-Code ist auf GitHub nicht abrufbar." + (f"\n{job.run_url}" if job.run_url else ""))
                 info = art_info or info
                 shutil.move(str(art_gcode), str(gcode))
+            if calib:
+                from ..calibration.plans import insert_layer_gcode
+                text = await asyncio.to_thread(gcode.read_text, encoding="utf-8", errors="replace")
+                text = insert_layer_gcode(text, calib["layerGCode"], calib["footer"])
+                await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
             name, file_name = orcajob.result_name(it["name"], s["quality"])
             grams = None
             if isinstance(info.get("filament_g"), str):

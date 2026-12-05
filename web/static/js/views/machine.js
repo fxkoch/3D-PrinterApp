@@ -5,7 +5,8 @@
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as act from '../actions.js';
-import { changed } from '../store.js';
+import { changed, resource } from '../store.js';
+import { post } from '../api.js';
 
 const MIN_NOZZLE = 170;
 const heatFor = (type) => {
@@ -139,6 +140,106 @@ async function startCalibration(printer, steps) {
 // Segmented control that keeps its own state (inside a dialog nothing re-renders).
 function pick(options, value, onPick) {
   const el = ui.segmented(options, value, () => {}, { label: 'Betttemperatur' });
+  [...el.children].forEach((b, i) => {
+    b.onclick = () => {
+      [...el.children].forEach((x, k) => x.setAttribute('aria-pressed', String(k === i)));
+      onPick(options[i].value);
+    };
+  });
+  return el;
+}
+
+// ---------- Filament kalibrieren (calibration/ on the server; the app's CalibrationOverviewView) ----------
+
+const CLOUD_PRINTERS = ['snapmakerU1', 'kobraS1'];
+const calData = () => resource('calibration', '/api/calibration', { maxAge: 10000 });
+const calReload = () => resource('calibration', '/api/calibration', { maxAge: 0 });
+const picks = new Map();   // test id -> chosen step index
+
+function headFilaments(s) {
+  const n = Math.max(1, Math.min(4, s.tools?.length || 1));
+  return Array.from({ length: n }, (_, k) => {
+    const a = s.ace?.headSlots?.[k];
+    const f = s.filaments?.[k];
+    const material = (a?.present && a.material) || (f?.present && f.type) || null;
+    return { head: k, material, color: (a?.present && a.color) || (f?.present && f.color) || '#FFFFFF' };
+  });
+}
+
+function fmtValue(kind, v) {
+  if (kind === 'temperature') return `${Math.round(v)} °C`;
+  if (kind === 'flow') return `Fluss ${v.toFixed(3)}`;
+  if (kind === 'pressureAdvance') return `PA ${v.toFixed(3)}`;
+  return `max. ${v.toFixed(1)} mm³/s`;
+}
+
+export function filamentCalibrationPanel(printer, st) {
+  const s = st.status;
+  if (!s || !CLOUD_PRINTERS.includes(printer.model)) return null;
+  const d = calData();
+  if (!d) return ui.panel('Filament kalibrieren', 'steps', ui.spinner(null, 'start'));
+  const content = [h('p', { class: 't-footnote secondary' },
+    'Testdrucke wie in der App: Temperatur, Fluss, Pressure Advance und max. Fluss. Danach wählst du die beste Stufe – der Wert gilt ab dann bei jedem Slicen mit diesem Material.')];
+  for (const t of d.pending.filter((x) => x.printerModel === printer.model)) {
+    const kindName = d.kinds.find((k) => k.id === t.kind)?.name ?? t.kind;
+    const sel = h('select', { class: 'field', 'aria-label': 'Beste Stufe', onchange: (e) => picks.set(t.id, Number(e.target.value)) },
+      h('option', { value: '' }, 'Beste Stufe wählen …'),
+      t.steps.map((x) => h('option', { value: String(x.index), selected: picks.get(t.id) === x.index }, `${x.label} (${x.zFrom}–${x.zTo} mm)`)));
+    content.push(ui.divider(),
+      h('p', { class: 't-subheadline w600' }, `${kindName}: ${t.material} (Kopf ${t.head + 1})`),
+      h('p', { class: 't-caption secondary' }, `${t.note} ${d.kinds.find((k) => k.id === t.kind)?.summary ?? ''}`),
+      sel,
+      h('div', { class: 'btn-wrap' },
+        ui.button('Wert speichern', { size: 'sub', prominent: true, onClick: async () => {
+          if (!picks.has(t.id)) { ui.toast('Bitte zuerst die beste Stufe wählen.'); return; }
+          try {
+            const r = await post('/api/calibration/result', { testId: t.id, step: picks.get(t.id) });
+            ui.toast(`Gespeichert: ${t.material} ${fmtValue(r.saved.kind, r.saved.value)}`);
+          } catch (err) { ui.showError('Speichern fehlgeschlagen', err.message); }
+          calReload(); changed();
+        } })));
+  }
+  const saved = d.results[printer.model] ?? {};
+  const mats = Object.keys(saved).filter((m) => Object.keys(saved[m]).length);
+  if (mats.length) {
+    content.push(ui.divider(), h('p', { class: 't-caption w600' }, 'Gespeicherte Werte'));
+    for (const m of mats) {
+      content.push(h('p', { class: 't-footnote' }, `${m}: `, Object.entries(saved[m]).map(([k, v]) => fmtValue(k, v.value)).join(' · ')));
+    }
+  }
+  content.push(ui.button('Testdruck vorbereiten …', { iconName: 'steps', prominent: true, wide: true, onClick: () => startTest(printer, s, d) }));
+  return ui.panel('Filament kalibrieren', 'steps', content);
+}
+
+async function startTest(printer, s, d) {
+  const heads = headFilaments(s).filter((x) => x.material);
+  if (!heads.length) { ui.showError('Kein Filament erkannt', 'Bitte zuerst einen Kopf mit Filament laden.'); return; }
+  let head = heads[0];
+  let kind = d.kinds[0].id;
+  const ok = await ui.alertDialog({
+    title: 'Testdruck vorbereiten',
+    message: 'Der Test wird in der Cloud geslict und landet in der Bibliothek. Drucken startest du dort selbst.',
+    build: () => [
+      h('p', { class: 't-caption secondary' }, 'Filament'),
+      choice(heads.map((x) => ({ value: x, label: `Kopf ${x.head + 1}: ${x.material}` })), head, (v) => { head = v; }),
+      h('p', { class: 't-caption secondary' }, 'Test'),
+      choice(d.kinds.map((k) => ({ value: k.id, label: `${k.name} (${k.effort})` })), kind, (v) => { kind = v; }),
+    ],
+    buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Slicen', value: true, primary: true }],
+  });
+  if (!ok) return;
+  try {
+    await post('/api/calibration/start', { printerModel: printer.model, printerId: printer.id, head: head.head,
+      material: head.material, color: /^#[0-9A-Fa-f]{6}$/.test(head.color || '') ? head.color : '#FFFFFF', kind });
+    ui.toast('Wird in der Cloud geslict – danach in der Bibliothek drucken und hier die beste Stufe eintragen.', 5000);
+  } catch (err) { ui.showError('Test nicht gestartet', err.message); }
+  calReload(); changed();
+}
+
+// A vertical single choice that keeps its own state (inside a dialog nothing re-renders).
+function choice(options, value, onPick) {
+  const el = h('div', { class: 'segmented vertical', role: 'group' },
+    options.map((o) => h('button', { type: 'button', 'aria-pressed': String(o.value === value) }, o.label)));
   [...el.children].forEach((b, i) => {
     b.onclick = () => {
       [...el.children].forEach((x, k) => x.setAttribute('aria-pressed', String(k === i)));
