@@ -15,20 +15,24 @@ import math
 import re
 import struct
 
-KINDS = ("temperature", "flow", "pressureAdvance", "maxFlow")
-NAMES = {"temperature": "Temperatur", "flow": "Fluss", "pressureAdvance": "Pressure Advance", "maxFlow": "Max. Fluss"}
+KINDS = ("temperature", "flow", "pressureAdvance", "retraction", "maxFlow")
+NAMES = {"temperature": "Temperatur", "flow": "Fluss", "pressureAdvance": "Pressure Advance", "retraction": "Rückzug",
+         "maxFlow": "Max. Fluss"}
 SUMMARY = {
     "temperature": "Turm mit 7 Temperaturen – die Stufe mit sauberen Brücken, glatten Wänden und ohne Fäden gewinnt.",
     "flow": "Treppe mit 9 Flussstufen – die Stufe mit der glattesten, geschlossenen Oberseite gewinnt.",
     "pressureAdvance": "Hohler Turm mit 13 Stufen – die Stufe mit den schärfsten Ecken ohne Wülste oder Lücken gewinnt.",
+    "retraction": "Turm mit zwei Säulen – die kleinste Rückzugslänge ohne Fäden zwischen den Säulen gewinnt.",
     "maxFlow": "Vasen-Zylinder, der immer schneller wird – die höchste Stufe, die noch glatt und geschlossen ist.",
 }
-EFFORT = {"temperature": "ca. 45 min", "flow": "ca. 35 min", "pressureAdvance": "ca. 25 min", "maxFlow": "ca. 20 min"}
+EFFORT = {"temperature": "ca. 45 min", "flow": "ca. 35 min", "pressureAdvance": "ca. 25 min", "retraction": "ca. 50 min",
+          "maxFlow": "ca. 20 min"}
 WARP_PRONE = ("ABS", "ASA", "PC", "PA")
 # Typical nozzle temperatures (profile value, min, max) when the printer does not tell more – as in the app's profiles.
 MATERIAL_TEMPS = {"PLA": (215, 190, 230), "PETG": (245, 230, 260), "ABS": (255, 240, 270), "ASA": (260, 240, 270),
                   "TPU": (225, 210, 240), "PLA-CF": (220, 200, 240), "PETG-CF": (250, 240, 270), "PA": (270, 250, 290)}
 LAYER = 0.2
+RETRACT_MARK = 0.8   # retraction length the test is sliced with; rewrite_retractions() changes it per height
 LINE = 0.42
 
 
@@ -158,6 +162,14 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         footer = [f"SET_PRESSURE_ADVANCE ADVANCE={pressure_advance if pressure_advance is not None else 0.02:.3f}"]
         mesh, name = hollow_tower(36, 0.9, seg * len(steps)), "Pressure-Advance-Turm"
         note = "13 Stufen von 0,000 bis 0,060, alle 2 mm Höhe."
+    elif kind == "retraction":
+        values = [0, 0.2, 0.4, 0.6, 0.8, 1.0] if key.startswith("TPU") else [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6]
+        seg = 8.0
+        steps = [_step(i, v, f"{v:.1f} mm", i * seg, (i + 1) * seg) for i, v in enumerate(values)]
+        # A known retraction length the post-processor can find, no z-hop and no wipe (they hide the stringing).
+        filament.update({"filament_retraction_length": f"{RETRACT_MARK}", "filament_z_hop": "0", "filament_wipe": "0"})
+        mesh, name = pillar_tower(len(steps), seg), "Rückzug-Turm"
+        note = f"{len(steps)} Stufen von {values[0]:.1f} mm (unten) bis {values[-1]:.1f} mm (oben), alle 8 mm."
     else:  # maxFlow
         targets = [6.0 + 2 * i for i in range(11)]
         seg = 3.0
@@ -171,8 +183,9 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         footer = ["M220 S100"]
         mesh, name = cylinder(15, seg * len(targets) + 1), "Max-Fluss-Turm"
         note = "11 Stufen von 6 bis 26 mm³/s, alle 3 mm Höhe (Vasenmodus). Gespeichert wird der gewählte Wert minus 15 %."
+    retract = [(st["zFrom"], st["value"]) for st in steps] if kind == "retraction" else []
     return {"kind": kind, "name": name, "note": note, "material": key, "steps": steps, "mesh": stl(mesh, name),
-            "process": process, "filament": filament, "layerGCode": layer, "footer": footer}
+            "process": process, "filament": filament, "layerGCode": layer, "footer": footer, "retract": retract}
 
 
 # OrcaSlicer: ";Z:0.2" (generic printers) or "; Z_HEIGHT: 0.2" (Bambu-style G-code).
@@ -204,3 +217,28 @@ def insert_layer_gcode(gcode: str, layer: list[tuple[float, list[str]]], footer:
     if not footer_done:
         out += ["; MakerSlice Kalibrierung: Ende", *footer]
     return "\n".join(out) + "\n"
+
+
+E_ONLY_RE = re.compile(r"^G1 E(-?)(\d*\.\d+|\d+)((?: F\d+(?:\.\d+)?)?)\s*(;.*)?$")
+
+
+def rewrite_retractions(gcode: str, steps: list[tuple[float, float]], mark: float = RETRACT_MARK) -> tuple[str, int]:
+    """Retraction test: every pure-E move of exactly ±mark (retract / unretract, sliced without wipe) gets the length
+    of the step at the current layer height. Returns (G-code, number of changed moves)."""
+    steps = sorted(steps)
+    out, changed, value = [], 0, steps[0][1] if steps else mark
+    for line in gcode.splitlines():
+        m = Z_RE.match(line)
+        if m:
+            z = float(m.group(1))
+            value = next((v for zz, v in reversed(steps) if z + 1e-6 >= zz), value)
+        else:
+            e = E_ONLY_RE.match(line)
+            if e and abs(float(e.group(2)) - mark) < 1e-6:
+                if value <= 0:
+                    line = "; MakerSlice Kalibrierung: kein Rückzug"
+                else:
+                    line = f"G1 E{e.group(1)}{value:.2f}{e.group(3)}"
+                changed += 1
+        out.append(line)
+    return "\n".join(out) + "\n", changed

@@ -170,6 +170,7 @@ function fmtValue(kind, v) {
   if (kind === 'temperature') return `${Math.round(v)} °C`;
   if (kind === 'flow') return `Fluss ${v.toFixed(3)}`;
   if (kind === 'pressureAdvance') return `PA ${v.toFixed(3)}`;
+  if (kind === 'retraction') return `Rückzug ${v.toFixed(1)} mm`;
   return `max. ${v.toFixed(1)} mm³/s`;
 }
 
@@ -179,7 +180,7 @@ export function filamentCalibrationPanel(printer, st) {
   const d = calData();
   if (!d) return ui.panel('Filament kalibrieren', 'steps', ui.spinner(null, 'start'));
   const content = [h('p', { class: 't-footnote secondary' },
-    'Testdrucke wie in der App: Temperatur, Fluss, Pressure Advance und max. Fluss. Danach wählst du die beste Stufe – der Wert gilt ab dann bei jedem Slicen mit diesem Material.')];
+    'Testdrucke wie in der App: Temperatur, Fluss, Pressure Advance, Rückzug und max. Fluss. Danach wählst du die beste Stufe – der Wert gilt ab dann bei jedem Slicen mit diesem Material.')];
   for (const t of d.pending.filter((x) => x.printerModel === printer.model)) {
     const kindName = d.kinds.find((k) => k.id === t.kind)?.name ?? t.kind;
     const sel = h('select', { class: 'field', 'aria-label': 'Beste Stufe', onchange: (e) => picks.set(t.id, Number(e.target.value)) },

@@ -120,3 +120,19 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st.overrides("snapmakerU1", "PETG"), {"filament_flow_ratio": "0.98"})
         r = await client.delete("/api/calibration/snapmakerU1/PETG/flow", headers=h)
         self.assertEqual((r.status, st.get("snapmakerU1", "PETG")), (200, {}))
+
+
+class RetractionTests(unittest.TestCase):
+    def test_retract_moves_rewritten_per_height(self):
+        p = plans.plan("retraction", "PETG")
+        self.assertEqual(p["filament"]["filament_retraction_length"], "0.8")
+        self.assertEqual([v for _, v in p["retract"]][:3], [0.2, 0.4, 0.6])
+        g = ";Z:0.2\nG1 E-.8 F2100\nG1 X1 Y1 F9000\nG1 E.8 F2100\nG1 X2 E.05\n;Z:8.2\nG1 E-.8 F2100\nG1 E-.5\n"
+        out, n = plans.rewrite_retractions(g, p["retract"])
+        lines = out.splitlines()
+        self.assertEqual(n, 3)
+        self.assertEqual(lines[1:4], ["G1 E-0.20 F2100", "G1 X1 Y1 F9000", "G1 E0.20 F2100"])
+        self.assertEqual(lines[6:8], ["G1 E-0.40 F2100", "G1 E-.5"], "other lengths untouched")
+        tpu = plans.plan("retraction", "TPU")
+        out, _ = plans.rewrite_retractions(";Z:0.2\nG1 E-.8 F2100\n", tpu["retract"])
+        self.assertIn("kein Rückzug", out)

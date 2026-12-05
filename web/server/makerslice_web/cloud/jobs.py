@@ -309,9 +309,13 @@ class SliceManager:
                 info = art_info or info
                 shutil.move(str(art_gcode), str(gcode))
             if calib:
-                from ..calibration.plans import insert_layer_gcode
+                from ..calibration.plans import insert_layer_gcode, rewrite_retractions
                 text = await asyncio.to_thread(gcode.read_text, encoding="utf-8", errors="replace")
                 text = insert_layer_gcode(text, calib["layerGCode"], calib["footer"])
+                if calib.get("retract"):
+                    text, moved = rewrite_retractions(text, calib["retract"])
+                    if not moved:
+                        raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
             name, file_name = orcajob.result_name(it["name"], s["quality"])
             grams = None

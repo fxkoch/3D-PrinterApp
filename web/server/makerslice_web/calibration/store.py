@@ -11,7 +11,8 @@ from pathlib import Path
 from .plans import KINDS, material_key
 
 ORCA_KEYS = {"temperature": "nozzle_temperature", "flow": "filament_flow_ratio",
-             "pressureAdvance": "pressure_advance", "maxFlow": "filament_max_volumetric_speed"}
+             "pressureAdvance": "pressure_advance",
+             "retraction": "filament_retraction_length", "maxFlow": "filament_max_volumetric_speed"}
 
 
 class CalibrationStore:
