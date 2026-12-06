@@ -286,7 +286,12 @@ class SliceManager:
                 else ({}, [{} for _ in s["filaments"]], [], [])
             extra = []
             for k, f in enumerate(s["filaments"]):
-                o = {**tip_fil[k], **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
+                # U1: Snapmaker's PETG profile switches z-hop off (filament_z_hop = 0); the nozzle then knocked over the
+                # thin walls of cookie cutters (2026-12-06). Always lift 0.4 mm, plain lift – the calibration tests
+                # that need it off (retraction tower) override it below.
+                base = {"filament_z_hop": "0.4", "filament_z_hop_types": "Normal Lift"} \
+                    if s["printerModel"] == "snapmakerU1" else {}
+                o = {**base, **tip_fil[k], **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
                 if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
                     # PA measured by the printer / multiACE per spool must not be replaced by the profile default.
                     o["enable_pressure_advance"] = "0"

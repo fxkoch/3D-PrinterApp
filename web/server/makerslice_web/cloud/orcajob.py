@@ -115,6 +115,8 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         process["brim_type"] = "auto_brim"
         process.pop("brim_width", None)
     if s["printerModel"] == "snapmakerU1":
+        # Travel around printed walls instead of across them: thin, tall parts are not hit by the nozzle.
+        process["reduce_crossing_wall"] = "1"
         # Prime tower that does not tip over (community + Snapmaker advice): rib walls with fillets and a wider brim,
         # wider still for ASA/ABS/PC/PA. Only used when the job has more than one filament.
         warp = any(is_warp_prone(f.get("type", "")) for f in filaments)
@@ -168,16 +170,17 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
                             "internal_solid_infill_speed": "150", "top_surface_speed": "100"})
             applied.append(f"{t}: Lüfter 10–20 %, erste 3 Schichten ohne Lüfter, Wände max. 100/150 mm/s (gegen Verziehen)")
         elif t.startswith("PETG"):
-            per[i].update({"nozzle_temperature": "240", "filament_retraction_length": "0.6", "filament_z_hop": "0",
+            # Z-hop stays ON (printer's 0.4 mm): without it the nozzle knocked over the thin walls of cookie cutters
+            # (2026-12-06). Walls slower: tall thin PETG walls wobble at 200/300 mm/s.
+            per[i].update({"nozzle_temperature": "240", "filament_retraction_length": "0.6",
                            "fan_min_speed": "30", "fan_max_speed": "40"})
-            applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, kein Z-Hop, Lüfter 30–40 % (weniger Fäden, feste Schichten)")
+            process.setdefault("outer_wall_speed", "150")
+            process.setdefault("inner_wall_speed", "200")
+            applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, Lüfter 30–40 %, Wände max. 150/200 mm/s (weniger Fäden, feste Schichten)")
         elif t.startswith("TPU"):
             per[i].update({"filament_retraction_length": "0.8", "filament_retract_length_toolchange": "3",
                            "filament_max_volumetric_speed": "3.5"})
             applied.append(f"{t}: Rückzug 0,8 mm, beim Kopfwechsel 3 mm, max. 3,5 mm³/s (gegen Stauchen und Staus)")
-    if any(t.startswith("PETG") for t in types) and not s.get("brim"):
-        process["elefant_foot_compensation"] = "0.2"
-        applied.append("PETG: Elefantenfuß-Ausgleich 0,2 mm")
     wet = sorted(t for t in types if t.startswith(("PETG", "TPU", "PA", "PC")))
     if wet:
         hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")
