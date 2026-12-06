@@ -188,8 +188,9 @@ function materialPanel(printer, s0) {
     content.push(ui.divider());
     if (!ace.isMultiMode) content.push(h('p', { class: 't-caption secondary' }, 'Modus: Normal – der ACE wird nicht für den Druck genutzt.'));
     for (const u of ace.units ?? []) {
-      content.push(h('p', { class: 't-caption secondary' }, u.connected ? `${u.model} – Fächer` : `${u.model} – nicht verbunden`));
-      if (u.connected && u.slots?.length) {
+      if (u.connected) continue;    // a connected box: its slots are the heads row above
+      content.push(h('p', { class: 't-caption c-orange' }, `${u.model} – nicht verbunden`));
+      if (false) {
         content.push(h('div', { class: 'slots' }, u.slots.map((sl) => h('div', { class: 'slot' },
           ui.swatch(sl.index + 1, { color: sl.color, empty: !sl.present, small: true }),
           h('span', { class: 'slot-label' }, !sl.present ? 'leer' : (sl.material || 'Spule'))))));
@@ -262,13 +263,18 @@ function devicePanel(printer, st) {
     if (cells.length) content.push(h('div', { class: 'grid3' }, cells));
   }
   if (caps.speed && caps.speed !== 'none') {
-    // Leise-Modus (living room): half speed for every print until switched off – the hub re-applies it at each start.
+    // Leise-Modus (living room), kept for every print until switched off; the hub re-applies it at each start.
+    const q = st.quiet === true ? 'full' : (st.quiet || 'off');
+    const hasHood = !!s.purifier;
     if (content.length) content.push(ui.divider());
-    content.push(h('label', { class: 'row-toggle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)'),
-      ui.toggle({ checked: !!st.quiet, disabled: act.isBusy(printer.id), label: 'Leise-Modus', onChange: (on) => act.command(printer, { command: 'quiet', on }, 'Leise-Modus') })),
-    h('p', { class: 't-caption secondary' }, st.quiet
-      ? 'An: halbes Tempo und Haube 30 % für jeden Druck – deutlich leiser, dauert etwa doppelt so lange.'
-      : 'Halbes Tempo und leise Haube für jeden Druck, bis du ihn ausschaltest.'));
+    content.push(h('div', { class: 'subtitle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)')),
+      ui.segmented([{ value: 'off', label: 'Aus' }, ...(hasHood ? [{ value: 'hood', label: 'Haube leise' }] : []), { value: 'full', label: 'Ganz leise' }], q,
+        (mode) => act.command(printer, { command: 'quiet', mode }, 'Leise-Modus'), { disabled: act.isBusy(printer.id), label: 'Leise-Modus' }),
+      h('p', { class: 't-caption secondary' }, {
+        off: 'Normales Tempo, Haube wie vom Drucker vorgegeben.',
+        hood: 'Nur die Haubenlüfter laufen mit 30 % – leiser bei vollem Tempo. Wird es in der Kammer zu warm, dreht die Haube selbst hoch.',
+        full: 'Haube 30 % und halbes Tempo – am leisesten, ein Druck dauert etwa doppelt so lange.',
+      }[q]));
   }
   const speed = speedContent(printer, st);
   if (speed) {

@@ -75,7 +75,7 @@ class Runtime:
             "busy": self.busy,
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
-            "quiet": self.hub.quiet.get(self.conn.id, False),
+            "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
         }
 
     def emit(self) -> None:
@@ -207,7 +207,9 @@ class PrinterHub:
         # state dir; the poll loop re-applies it after every print start (start G-code resets the speed factor).
         self.quiet_path = store.path.parent / "quiet.json"
         try:
-            self.quiet: dict[str, bool] = {k: True for k, v in json.loads(self.quiet_path.read_text()).items() if v}
+            raw = json.loads(self.quiet_path.read_text())
+            # older files: {pid: true} = the full mode
+            self.quiet: dict[str, str] = {k: ("full" if v is True else v) for k, v in raw.items() if v in (True, "hood", "full")}
         except (OSError, ValueError, AttributeError):
             self.quiet = {}
         self._quiet_applied: dict[str, float] = {}
@@ -350,9 +352,11 @@ class PrinterHub:
     # --- Leise-Modus ------------------------------------------------------------------------------------------------
     QUIET_PERCENT = 50
 
-    def set_quiet(self, pid: str, on: bool) -> None:
-        if on:
-            self.quiet[pid] = True
+    QUIET_MODES = ("hood", "full")   # hood: only the top cover fan quieter; full: also half speed
+
+    def set_quiet(self, pid: str, mode: str | None) -> None:
+        if mode in self.QUIET_MODES:
+            self.quiet[pid] = mode
         else:
             self.quiet.pop(pid, None)
         with contextlib.suppress(OSError):
@@ -361,15 +365,19 @@ class PrinterHub:
             tmp.replace(self.quiet_path)
 
     async def enforce_quiet(self, rt: Runtime) -> None:
-        """While the mode is on and a print runs: keep it at half speed (Bambu: speed mode "Leise")."""
+        """While a quiet mode is on and a print runs: "full" keeps half speed (Bambu: speed mode "Leise"), both
+        modes keep the top cover fan quiet."""
         s = rt.status
-        if not self.quiet.get(rt.conn.id) or s is None or s.state != "printing" or rt.command_lock.locked():
+        mode = self.quiet.get(rt.conn.id)
+        if not mode or s is None or s.state != "printing" or rt.command_lock.locked():
             return
         if time.monotonic() - self._quiet_applied.get(rt.conn.id, 0) < 20:
             return
         speed = rt.driver.capabilities(s)["speed"]
         try:
-            if speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - self.QUIET_PERCENT) > 2):
+            if mode != "full":
+                pass
+            elif speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - self.QUIET_PERCENT) > 2):
                 self._quiet_applied[rt.conn.id] = time.monotonic()
                 await rt.driver.set_speed_percent(self.QUIET_PERCENT)
                 self.eventlog.add("info", f"Leise-Modus: Tempo {self.QUIET_PERCENT} %", rt.conn.name, rt.conn.id)
@@ -471,30 +479,36 @@ class PrinterHub:
         if cmd in machine_ops.COMMANDS:
             return machine_ops.plan(rt, body)
         if cmd == "quiet":
-            on = body.get("on")
-            if not isinstance(on, bool):
-                raise invalid("Ungültiger Wert.", "on")
-            if caps["speed"] == "none":
+            mode = body.get("mode")
+            if mode is None and isinstance(body.get("on"), bool):      # older pages
+                mode = "full" if body["on"] else "off"
+            if mode not in ("off", "hood", "full"):
+                raise invalid("Ungültiger Wert.", "mode")
+            if mode == "full" and caps["speed"] == "none":
                 raise ApiError(409, "unsupported", "Dieser Drucker lässt sich nicht langsamer stellen.")
+            new = None if mode == "off" else mode
+            prev = self.quiet.get(rt.conn.id)
 
             async def quiet(d: Driver) -> None:
-                self.set_quiet(rt.conn.id, on)
+                self.set_quiet(rt.conn.id, new)
                 self._quiet_applied.pop(rt.conn.id, None)
                 if s.state == "printing" or s.state == "paused":
-                    if caps["speed"] == "percent":
-                        await d.set_speed_percent(self.QUIET_PERCENT if on else 100)
-                    else:
-                        await d.set_speed_mode(1 if on else 2)
+                    if new == "full" or prev == "full":
+                        if caps["speed"] == "percent":
+                            await d.set_speed_percent(self.QUIET_PERCENT if new == "full" else 100)
+                        elif caps["speed"] == "modes":
+                            await d.set_speed_mode(1 if new == "full" else 2)
                     p = s.purifier
-                    if not on and p is not None and p.modeId in (1, 2, 3) and hasattr(d, "run_gcode"):
+                    if new is None and prev and p is not None and p.modeId in (1, 2, 3) and hasattr(d, "run_gcode"):
                         # back to the start G-code's 60 % (cooling mode keeps its temperature control)
                         extra = (f" ALARM_TEMP={p.criticalTemp or 51:g} DYNAMIC_FAN_CONTROL=1" if p.modeId == 1 else "")
                         await d.run_gcode(f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp or 45:g} "
                                           f"FAN_SPEED=0.6{extra}", timeout=30)
-            return ("Leise-Modus", f"Leise-Modus {'an – halbes Tempo für jeden Druck' if on else 'aus – normales Tempo'}",
-                    quiet)
-        if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id):
-            self.set_quiet(rt.conn.id, False)   # a speed chosen by hand ends the Leise-Modus
+            text = {"off": "Leise-Modus aus", "hood": "Leise-Modus: nur Haube leise, normales Tempo",
+                    "full": "Leise-Modus: Haube leise und halbes Tempo"}[mode]
+            return "Leise-Modus", text, quiet
+        if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id) == "full":
+            self.set_quiet(rt.conn.id, "hood")   # a speed chosen by hand keeps only the quiet cover
 
         def not_now(message: str) -> ApiError:
             return ApiError(409, "not_allowed_now", message)

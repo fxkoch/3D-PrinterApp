@@ -138,7 +138,7 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
                     status=NS(state="printing", speedPercent=100.0, speedMode=None))
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [], "off by default")
-            hub.set_quiet("p1", True)
+            hub.set_quiet("p1", "full")
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [50])
             await hub.enforce_quiet(rt)
@@ -159,4 +159,9 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(hood), 1)
             again = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
                                allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
-            self.assertTrue(again.quiet.get("p1"), "kept across restarts")
+            self.assertEqual(again.quiet.get("p1"), "full", "kept across restarts")
+            again.set_quiet("p1", "hood")
+            sent.clear(); again._quiet_applied.clear(); rt.status.speedPercent = 100.0
+            rt.status.purifier.exhaustBase = 0.6
+            await again.enforce_quiet(rt)
+            self.assertEqual(sent, [], "hood mode keeps the speed")
