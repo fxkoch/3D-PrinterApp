@@ -95,9 +95,22 @@ export function openSlice(itemId, { onClose }) {
   function applyLoaded(item, chooseHead = false) {
     const loaded = loadedOf(F.printerId);
     F.filaments = loaded.map((f) => (f ? { ...f } : null));
-    if (chooseHead && !is3mf(item)) F.head = Math.max(0, loaded.findIndex(Boolean));
+    if (chooseHead && !is3mf(item)) F.head = preferredHead(item, loaded);
     fillNeeded(item);
   }
+  // The head to print a model with: the material named in the model (e.g. "Halter ASA"), else the head used last on
+  // this printer, else the first loaded one.
+  function preferredHead(item, loaded) {
+    const mats = cloud()?.materials ?? [];
+    const words = String(item.name ?? '').toUpperCase().split(/[^A-Z0-9-]+/);
+    const named = [...mats].sort((a, b) => b.length - a.length).find((m) => words.includes(m.toUpperCase()));
+    if (named) { const i = loaded.findIndex((f) => f?.type === named); if (i >= 0) return i; }
+    let last = null;
+    try { last = Number(localStorage.getItem(`ms.sliceHead.${F.printerId}`)); } catch { /* private mode */ }
+    if (Number.isInteger(last) && loaded[last]) return last;
+    return Math.max(0, loaded.findIndex(Boolean));
+  }
+
   function fillNeeded(item) {
     for (const i of needed(item)) if (!F.filaments[i]) F.filaments[i] = { type: normalizeType('PLA'), color: DEFAULT_COLOR };
   }
@@ -136,6 +149,7 @@ export function openSlice(itemId, { onClose }) {
   async function submit(item) {
     if (submitting) return;
     submitting = true; slicedSig = sig(); render();
+    try { if (!is3mf(item)) localStorage.setItem(`ms.sliceHead.${F.printerId}`, String(F.head)); } catch { /* private mode */ }
     const needs = new Set(needed(item));
     const body = {
       itemId, printerModel: F.printerModel, printerId: F.printerId, plate: is3mf(item) ? F.plate : 1,
@@ -336,6 +350,10 @@ export function openSlice(itemId, { onClose }) {
           cls: 't-footnote', iconName: 'info',
           onClick: () => ui.alertDialog({ title: 'Hinweise von OrcaSlicer', build: () => h('ul', { class: 'warn-list t-footnote' }, res.warnings.map((w) => h('li', null, w))) }),
         })),
+        (res.tips?.length || res.hints?.length) ? h('div', { class: 'slice-tips' },
+          res.tips?.length ? h('p', { class: 't-caption w600' }, 'Automatisch berücksichtigt') : null,
+          (res.tips ?? []).map((t) => h('p', { class: 't-caption secondary' }, '✓ ', t)),
+          (res.hints ?? []).map((t) => h('p', { class: 't-caption c-orange' }, '• ', t))) : null,
         res.itemId && libSendCard(res.itemId),
         printer
           ? h('div', { class: 'btn-row' },

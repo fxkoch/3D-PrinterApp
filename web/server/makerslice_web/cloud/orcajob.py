@@ -131,6 +131,48 @@ def settings_text(s: dict) -> str:
 
 def result_name(model_name: str, quality: str, material: str | None = None) -> tuple[str, str]:
     """(library name, file name): „‹Modellname›_‹Material›_‹0.20›mm“ (material: what the model prints with)."""
-    tag = (f"{re.sub(r'[^A-Za-z0-9+-]', '', material)}_" if material else "") + f"{layer_height(quality):.2f}mm"
+    mat = re.sub(r"[^A-Za-z0-9+-]", "", material or "")
+    named = mat and mat.upper() in re.split(r"[^A-Z0-9+-]+", model_name.upper())   # "Halter ASA" stays "Halter ASA"
+    tag = (f"{mat}_" if mat and not named else "") + f"{layer_height(quality):.2f}mm"
     base = re.sub(r"[^A-Za-z0-9 ._()+\-äöüÄÖÜß]", "_", model_name).strip(" .")[:80] or "Modell"
     return f"{model_name[:110]}_{tag}", f"{base}_{tag}.gcode"
+
+
+def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict, list[dict], list[str], list[str]]:
+    """The app's material tips (PrintAdvisor) applied automatically: (process keys, filament keys per filament,
+    applied tips, hints). Filament keys are defaults – saved calibration values replace them (jobs.py)."""
+    process: dict = {}
+    per = [{} for _ in filaments]
+    applied, hints = [], []
+    types = {filaments[i]["type"].upper() for i in used if i < len(filaments)}
+    for i in used:
+        if i >= len(filaments):
+            continue
+        t = filaments[i]["type"].upper()
+        if is_warp_prone(t):
+            per[i].update({"fan_min_speed": "10", "fan_max_speed": "20", "overhang_fan_speed": "40",
+                           "close_fan_the_first_x_layers": "3"})
+            process.update({"outer_wall_speed": "100", "inner_wall_speed": "150", "sparse_infill_speed": "150",
+                            "internal_solid_infill_speed": "150", "top_surface_speed": "100"})
+            applied.append(f"{t}: Lüfter 10–20 %, erste 3 Schichten ohne Lüfter, Wände max. 100/150 mm/s (gegen Verziehen)")
+        elif t.startswith("PETG"):
+            per[i].update({"nozzle_temperature": "240", "filament_retraction_length": "0.6", "filament_z_hop": "0",
+                           "fan_min_speed": "30", "fan_max_speed": "40"})
+            applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, kein Z-Hop, Lüfter 30–40 % (weniger Fäden, feste Schichten)")
+        elif t.startswith("TPU"):
+            per[i].update({"filament_retraction_length": "0.8", "filament_retract_length_toolchange": "3",
+                           "filament_max_volumetric_speed": "3.5"})
+            applied.append(f"{t}: Rückzug 0,8 mm, beim Kopfwechsel 3 mm, max. 3,5 mm³/s (gegen Stauchen und Staus)")
+    if any(t.startswith("PETG") for t in types) and not s.get("brim"):
+        process["elefant_foot_compensation"] = "0.2"
+        applied.append("PETG: Elefantenfuß-Ausgleich 0,2 mm")
+    wet = sorted(t for t in types if t.startswith(("PETG", "TPU", "PA", "PC")))
+    if wet:
+        hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")
+    if any(is_warp_prone(t) for t in types):
+        hints.append("ASA/ABS: Haube zu, Kammer 15–20 min vorheizen, Platte waschen, dünn Klebestift.")
+    if any("CF" in t for t in types):
+        hints.append("Carbonfaser-Filament nur mit gehärteter Düse drucken – Messingdüsen verschleißen schnell.")
+    if any(t.startswith("TPU") for t in types):
+        hints.append("TPU langsam drucken und möglichst von Hand laden, nicht über den ACE.")
+    return process, per, applied, hints

@@ -136,3 +136,18 @@ class RetractionTests(unittest.TestCase):
         tpu = plans.plan("retraction", "TPU")
         out, _ = plans.rewrite_retractions(";Z:0.2\nG1 E-.8 F2100\n", tpu["retract"])
         self.assertIn("kein Rückzug", out)
+
+
+class MaterialTipTests(unittest.TestCase):
+    def test_tips_per_material(self):
+        from makerslice_web.cloud import orcajob
+        fils = [{"type": "PETG", "color": "#000000"}, {"type": "ASA", "color": "#FFFFFF"}, {"type": "TPU", "color": "#FF0000"}]
+        process, per, applied, hints = orcajob.material_tips({"brim": False}, fils, [0, 1, 2])
+        self.assertEqual(per[0]["nozzle_temperature"], "240")
+        self.assertEqual(per[1]["fan_max_speed"], "20")
+        self.assertEqual(per[2]["filament_retraction_length"], "0.8")
+        self.assertEqual((process["outer_wall_speed"], process["elefant_foot_compensation"]), ("100", "0.2"))
+        self.assertEqual(len(applied), 4)
+        self.assertTrue(any("trocken" in x for x in hints))
+        p2, per2, a2, _ = orcajob.material_tips({"brim": True}, [{"type": "PLA", "color": "#FFFFFF"}], [0])
+        self.assertEqual((p2, per2, a2), ({}, [{}], []))

@@ -274,9 +274,12 @@ class SliceManager:
             gh = GitHub(self.ob, self.settings)
             model_path, model_name = await self._model_file(it, s, work)
             calib = s.get("calibration")
+            used = [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
+            tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used) if not calib \
+                else ({}, [{} for _ in s["filaments"]], [], [])
             extra = []
             for k, f in enumerate(s["filaments"]):
-                o = self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {}
+                o = {**tip_fil[k], **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
                 if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
                     # PA measured by the printer / multiACE per spool must not be replaced by the profile default.
                     o["enable_pressure_advance"] = "0"
@@ -284,7 +287,7 @@ class SliceManager:
                     o.update(calib["filament"])
                 extra.append(o)
             data = orcajob.manifest(s, name=it["name"], model=model_name, plate=s["plate"], arrange=s["arrange"],
-                                    filaments=s["filaments"], process_extra=calib["process"] if calib else None,
+                                    filaments=s["filaments"], process_extra=calib["process"] if calib else tip_process,
                                     filament_extra=extra)
             self._set(job, "uploading")
             branch, _ = await gh.verify()
@@ -341,7 +344,8 @@ class SliceManager:
                                                estimate=estimate if any(estimate.values()) else None)
             warnings = [str(w)[:300] for w in info.get("warnings") or [] if isinstance(w, str)][:20]
             job.result = {"itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
-                          "grams": grams, "layers": layers, "bytes": item["size"], "warnings": warnings}
+                          "grams": grams, "layers": layers, "bytes": item["size"], "warnings": warnings,
+                          "tips": tips, "hints": hints}
         except asyncio.CancelledError:
             release()
             self._finish(job, "cancelled", "Slicen abgebrochen.")
