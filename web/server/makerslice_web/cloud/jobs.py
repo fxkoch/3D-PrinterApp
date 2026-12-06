@@ -44,6 +44,9 @@ def fmt_duration(seconds) -> str:
     return f"{max(1, m)} min"
 
 
+RAW_MESH_MAX = 20 * 1024 * 1024
+
+
 @dataclass
 class SliceJob:
     id: str
@@ -385,8 +388,9 @@ class SliceManager:
         src = self.library.path_of(it)
         if it["format"] == "3mf":
             return src, "model.3mf"
-        if s["head"] == 0:
+        if s["head"] == 0 and it["size"] <= RAW_MESH_MAX:
             return src, f"model.{it['format']}"
+        # Large STL/OBJ (often ASCII from CAD tools): as a zip-compressed 3MF – GitHub refuses big blobs (HTTP 422).
         out = work / "model.3mf"
         params = work / "mesh.json"
         cx, cy = orcajob.BED[s["printerModel"]]
