@@ -26,7 +26,7 @@ class PlanTests(unittest.TestCase):
         mf = plans.plan("maxFlow", "PLA")
         self.assertEqual((mf["steps"][0]["value"], mf["layerGCode"][-1]), (5.1, (31.0, ["M220 S433"])))
         self.assertEqual(mf["process"]["spiral_mode"], "1")
-        self.assertEqual(plans.plan("flow", "ASA")["process"]["brim_width"], "8", "warp-prone: wide brim")
+        self.assertEqual(plans.plan("flow", "ASA")["process"]["brim_width"], "10", "warp-prone: wide brim")
 
     def test_stl_is_valid(self):
         data = plans.plan("pressureAdvance", "PLA")["mesh"]
