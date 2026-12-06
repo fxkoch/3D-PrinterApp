@@ -234,6 +234,10 @@ class SliceManager:
         if pid is not None and not (isinstance(pid, str) and re.match(r"^[0-9A-F-]{36}$", pid)):
             raise invalid("Ungültiger Drucker.", "printerId")
         s["printerId"] = pid
+        try:
+            s["options"] = orcajob.expert_options(body.get("options"), printer)
+        except ValueError as e:
+            raise invalid(e.args[1], f"options.{e.args[0]}") from None
         return s
 
     calibration = None   # calibration.store.CalibrationStore, set by the calibration feature
@@ -299,7 +303,8 @@ class SliceManager:
                     o.update(calib["filament"])
                 extra.append(o)
             data = orcajob.manifest(s, name=it["name"], model=model_name, plate=s["plate"], arrange=s["arrange"],
-                                    filaments=s["filaments"], process_extra=calib["process"] if calib else tip_process,
+                                    filaments=s["filaments"],
+                                    process_extra=calib["process"] if calib else {**tip_process, **s.get("options", {})},
                                     filament_extra=extra)
             self._set(job, "uploading")
             branch, _ = await gh.verify()

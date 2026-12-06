@@ -276,6 +276,18 @@ function devicePanel(printer, st) {
         full: 'Haube 30 % und halbes Tempo – am leisesten, ein Druck dauert etwa doppelt so lange.',
       }[q]));
   }
+  if (printer.model === 'snapmakerU1' && st.startPrefs) {
+    // Start options of the printer's own print dialog, kept per printer and set right before every start.
+    const sp = st.startPrefs;
+    if (content.length) content.push(ui.divider());
+    content.push(h('div', { class: 'subtitle' }, icon('sliders'), h('span', null, 'Vor jedem Druck')),
+      [['flow', 'Fluss kalibrieren'], ['shaper', 'Schwingungsausgleich messen'], ['timelapse', 'Zeitraffer aufnehmen']].map(([k, l]) =>
+        h('label', { class: 'row-toggle' }, h('span', null, l),
+          ui.toggle({ checked: !!sp[k], disabled: act.isBusy(printer.id), label: l,
+            onChange: (v) => act.command(printer, { command: 'startPrefs', prefs: { [k]: v } }, 'Startoptionen') }))),
+      h('p', { class: 't-caption secondary' }, 'Das Bett wird immer vermessen. „Fluss kalibrieren“ misst den Druckvorschub (Pressure Advance) jedes '
+        + 'benutzten Kopfs, etwa 1–2 Minuten pro Kopf; hat die Spule schon einen gespeicherten Wert (multiACE), wird übersprungen.'));
+  }
   const speed = speedContent(printer, st);
   if (speed) {
     if (content.length) content.push(ui.divider());

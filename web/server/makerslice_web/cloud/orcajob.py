@@ -7,6 +7,7 @@ import math
 import re
 import secrets
 import time
+from pathlib import Path
 
 PRINTERS = ("snapmakerU1", "kobraS1")
 BED = {"snapmakerU1": (270.0, 270.0), "kobraS1": (250.0, 250.0)}
@@ -34,7 +35,61 @@ COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 def session_block() -> dict:
     return {"printers": list(PRINTERS), "maxModelBytes": MAX_MODEL_BYTES, "qualities": QUALITIES,
             "infillPatterns": INFILL_PATTERNS, "supports": SUPPORTS, "plateTypes": PLATE_TYPES, "materials": MATERIALS,
-            "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS}
+            "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS, "nativeKeys": list(NATIVE_KEYS)}
+
+
+# --- Expert mode: every setting of the vendor slicer (the app's SlicerOptionsView) --------------------------------
+# web/static/data/slicer-options.json is generated from the app's catalog (tools/settings/build_web_catalog.py).
+CATALOG_PATH = Path(__file__).resolve().parents[3] / "static" / "data" / "slicer-options.json"
+# Set by the page's own controls (quality, walls, infill, supports, brim, plate) – not offered twice.
+NATIVE_KEYS = ("layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern", "enable_support",
+               "support_on_build_plate_only", "brim_type", "curr_bed_type")
+MAX_OPTIONS = 300
+_catalog: dict[str, dict] | None = None
+_NUM = re.compile(r"^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$")
+
+
+def catalog() -> dict[str, dict]:
+    global _catalog
+    if _catalog is None:
+        try:
+            _catalog = {o["key"]: o for o in json.loads(CATALOG_PATH.read_text())["options"]}
+        except (OSError, ValueError, KeyError):
+            _catalog = {}
+    return _catalog
+
+
+def expert_options(raw, printer: str) -> dict[str, str]:
+    """Checks the expert values of a slice request: known key for this printer, value of the right kind. Raises
+    ValueError(key, message)."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or len(raw) > MAX_OPTIONS:
+        raise ValueError("options", "Ungültige Experten-Einstellungen.")
+    cat = catalog()
+    out = {}
+    for key, value in raw.items():
+        o = cat.get(key) if isinstance(key, str) else None
+        if key in NATIVE_KEYS:
+            raise ValueError(key, "Diese Einstellung wird oben auf der Seite gewählt.")
+        if o is None or printer not in o["printers"]:
+            raise ValueError(str(key)[:60], "Diese Einstellung gibt es für diesen Drucker nicht.")
+        if not isinstance(value, str) or len(value) > 200 or any(ord(c) < 32 for c in value):
+            raise ValueError(key, f"Ungültiger Wert für „{o['title']}“.")
+        v = value.strip().replace(",", ".") if o["kind"] != "text" else value.strip()
+        kind = o["kind"]
+        ok = {"bool": v in ("0", "1"), "choice": v in [c[0] for c in o["choices"]],
+              "int": re.fullmatch(r"-?[0-9]+", v) is not None, "float": _NUM.match(v) is not None,
+              "floatOrPercent": _NUM.match(v.removesuffix("%")) is not None,
+              "percent": _NUM.match(v.removesuffix("%")) is not None, "text": True}.get(kind, False)
+        if ok and kind in ("int", "float") and (o["min"] is not None and float(v) < o["min"]
+                                                  or o["max"] is not None and float(v) > o["max"]):
+            ok = False
+        if not ok:
+            rng = f" ({o['min']}–{o['max']} {o['unit']})".replace("None", "…") if kind in ("int", "float") else ""
+            raise ValueError(key, f"Ungültiger Wert für „{o['title']}“{rng}.")
+        out[key] = v
+    return out
 
 
 def num(v: float, digits: int = 3) -> str:
@@ -140,7 +195,9 @@ def settings_text(s: dict) -> str:
     walls = f"{s['wallLoops']} Wand" if s["wallLoops"] == 1 else f"{s['wallLoops']} Wände"
     pattern = next(p["name"] for p in INFILL_PATTERNS if p["id"] == s["infillPattern"])
     support = {"off": "Stützen aus", "buildPlateOnly": "Stützen vom Druckbett", "everywhere": "Stützen überall"}[s["support"]]
-    return f"{h} mm · {walls} · {s['infillDensity']} % {pattern} · {support} · {'mit Brim' if s['brim'] else 'ohne Brim'}"
+    n = len(s.get("options") or {})
+    extra = f" · {n} Experten-Einstellung{'en' if n != 1 else ''}" if n else ""
+    return f"{h} mm · {walls} · {s['infillDensity']} % {pattern} · {support} · {'mit Brim' if s['brim'] else 'ohne Brim'}{extra}"
 
 
 def result_name(model_name: str, quality: str, material: str | None = None) -> tuple[str, str]:
@@ -150,6 +207,15 @@ def result_name(model_name: str, quality: str, material: str | None = None) -> t
     tag = (f"{mat}_" if mat and not named else "") + f"{layer_height(quality):.2f}mm"
     base = re.sub(r"[^A-Za-z0-9 ._()+\-äöüÄÖÜß]", "_", model_name).strip(" .")[:80] or "Modell"
     return f"{model_name[:110]}_{tag}", f"{base}_{tag}.gcode"
+
+
+def _slower(current: str | None, limit: float) -> str:
+    """The lower of an already set speed and a limit, as Orca text."""
+    try:
+        v = min(float(current), limit) if current else limit
+    except ValueError:
+        v = limit
+    return str(int(v)) if v == int(v) else str(v)
 
 
 def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict, list[dict], list[str], list[str]]:
@@ -168,19 +234,33 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
                            "close_fan_the_first_x_layers": "3"})
             process.update({"outer_wall_speed": "100", "inner_wall_speed": "150", "sparse_infill_speed": "150",
                             "internal_solid_infill_speed": "150", "top_surface_speed": "100"})
-            applied.append(f"{t}: Lüfter 10–20 %, erste 3 Schichten ohne Lüfter, Wände max. 100/150 mm/s (gegen Verziehen)")
+            process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 50)
+            applied.append(f"{t}: Lüfter 10–20 %, erste 3 Schichten ohne Lüfter, Wände max. 100/150 mm/s, "
+                           "erste Schicht max. 50 mm/s (gegen Verziehen)")
         elif t.startswith("PETG"):
             # Z-hop stays ON (printer's 0.4 mm): without it the nozzle knocked over the thin walls of cookie cutters
             # (2026-12-06). Walls slower: tall thin PETG walls wobble at 200/300 mm/s.
+            # First layer slow and the bed a bit warmer: the U1 profile prints first-layer solid areas at ~95 mm/s,
+            # large PETG areas (cookie-stamp plates) then did not stick and were dragged along (2026-12-06).
             per[i].update({"nozzle_temperature": "240", "filament_retraction_length": "0.6",
-                           "fan_min_speed": "30", "fan_max_speed": "40"})
+                           "fan_min_speed": "30", "fan_max_speed": "40",
+                           "hot_plate_temp_initial_layer": "75", "textured_plate_temp_initial_layer": "75"})
             process.setdefault("outer_wall_speed", "150")
             process.setdefault("inner_wall_speed", "200")
-            applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, Lüfter 30–40 %, Wände max. 150/200 mm/s (weniger Fäden, feste Schichten)")
+            process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 30)
+            process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 40)
+            applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, Lüfter 30–40 %, Wände max. 150/200 mm/s, "
+                           "erste Schicht 30/40 mm/s bei 75 °C Bett (weniger Fäden, feste Schichten, gute Haftung)")
         elif t.startswith("TPU"):
             per[i].update({"filament_retraction_length": "0.8", "filament_retract_length_toolchange": "3",
                            "filament_max_volumetric_speed": "3.5"})
-            applied.append(f"{t}: Rückzug 0,8 mm, beim Kopfwechsel 3 mm, max. 3,5 mm³/s (gegen Stauchen und Staus)")
+            process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 20)
+            process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 20)
+            applied.append(f"{t}: Rückzug 0,8 mm, beim Kopfwechsel 3 mm, max. 3,5 mm³/s, erste Schicht 20 mm/s "
+                           "(gegen Stauchen und Staus)")
+    if any(i < len(filaments) for i in used):
+        # Every material: large solid first-layer areas at the profile's ~95 mm/s come off the plate.
+        process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 60)
     wet = sorted(t for t in types if t.startswith(("PETG", "TPU", "PA", "PC")))
     if wet:
         hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")

@@ -10,6 +10,7 @@ import { store, changed, library, libraryItem, putFeature, resource } from '../s
 import { sendLocal, libSendCard, isLibSending } from '../send.js';
 import { formatLine, coverOf } from './library.js';
 import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel } from './slicetips.js';
+import { openExpert, loadOptions, saveOptions, SLICER } from './expert.js';
 
 const ACTIVE = ['preparing', 'uploading', 'queued', 'slicing', 'downloading'];
 const DEFAULT_COLOR = '#FCE94F';
@@ -82,7 +83,7 @@ export function openSlice(itemId, { onClose }) {
       printerModel: model, printerId: printer?.id ?? null,
       quality: d.quality, wallLoops: d.wallLoops, infillDensity: d.infillDensity, infillPattern: d.infillPattern,
       support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0, supportHead: null,
-      filaments: [null, null, null, null],
+      filaments: [null, null, null, null], options: expertFor(model),
     };
     applyLoaded(item, true);
     if (canAnalyze(item)) {
@@ -95,6 +96,12 @@ export function openSlice(itemId, { onClose }) {
         render();
       });
     }
+  }
+
+  // Expert values of this printer model, remembered in this browser (keys of the page's own controls left out).
+  function expertFor(model) {
+    const native = cloud()?.nativeKeys ?? [];
+    return Object.fromEntries(Object.entries(loadOptions(model)).filter(([k]) => !native.includes(k)));
   }
 
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
@@ -143,6 +150,7 @@ export function openSlice(itemId, { onClose }) {
 
   function setModel(item, model) {
     F.printerModel = model;
+    F.options = expertFor(model);
     F.printerId = printersOf(model).sort((a, b) => Number(isOnline(b)) - Number(isOnline(a)))[0]?.id ?? null;
     applyLoaded(item, true);
     render();
@@ -156,7 +164,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments]);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options]);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -171,6 +179,7 @@ export function openSlice(itemId, { onClose }) {
       head: is3mf(item) ? 0 : F.head,
       supportHead: !is3mf(item) && F.support !== 'off' ? F.supportHead ?? null : null,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
+      options: Object.keys(F.options).length ? { ...F.options } : undefined,
     };
     try {
       const r = await post('/api/slice', body);
@@ -326,6 +335,24 @@ export function openSlice(itemId, { onClose }) {
       h('p', { class: 't-caption2 tertiary num' }, settingsText()));
   }
 
+  // Expert mode (the app's "Experte" → "Alle Slicer-Einstellungen").
+  function expertPanel(item) {
+    const n = Object.keys(F.options).length;
+    const material = F.filaments[is3mf(item) ? 0 : F.head]?.type ?? 'PLA';
+    const show = () => openExpert({
+      model: F.printerModel, material, options: F.options, nativeKeys: cloud()?.nativeKeys ?? [],
+      onChange: (o) => { F.options = o; saveOptions(F.printerModel, o); render(); },
+    });
+    return ui.panel('Experte', 'gear',
+      h('button', { type: 'button', class: 'prow x-open', onclick: show },
+        h('span', { class: 't-body grow' }, 'Alle Slicer-Einstellungen'),
+        h('span', { class: ['t-body', n ? 'c-accent' : 'secondary'] }, n ? `${n} geändert` : ''),
+        icon('chev-r', 'tertiary')),
+      h('p', { class: 't-caption secondary' }, `Die komplette Einstellungsliste von ${SLICER[F.printerModel] ?? 'OrcaSlicer'} – mit Erklärung und `
+        + `Empfehlung für den ${modelInfo(F.printerModel)?.shortName ?? F.printerModel} und dein Material. Geänderte Werte bleiben für diesen Drucker gespeichert.`),
+      n > 0 && h('div', null, ui.plain('Alle zurücksetzen', { cls: 't-footnote', onClick: () => { F.options = {}; saveOptions(F.printerModel, {}); render(); } })));
+  }
+
   function hints(cfg) {
     return h('div', { class: 'slice-hints' },
       h('p', { class: 'note-line' }, icon('cloud'), h('span', null, 'Wird mit dem echten OrcaSlicer auf GitHub geslict – meist 1–3 Minuten. Die Seite darf dabei zu sein.')),
@@ -417,7 +444,7 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), printPanel(item), hints(cfg)));
+      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), printPanel(item), expertPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();

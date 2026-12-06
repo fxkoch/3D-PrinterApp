@@ -155,8 +155,27 @@ class MaterialTipTests(unittest.TestCase):
         self.assertNotIn("filament_z_hop", per[0], "PETG keeps the printer's z-hop (thin walls were knocked over)")
         self.assertEqual(len(applied), 3)
         self.assertTrue(any("trocken" in x for x in hints))
+        self.assertEqual((process["initial_layer_speed"], process["initial_layer_infill_speed"]), ("20", "20"),
+                         "the slowest first layer of the used materials (TPU) wins")
+        self.assertEqual(per[0]["textured_plate_temp_initial_layer"], "75")
         p2, per2, a2, _ = orcajob.material_tips({"brim": True}, [{"type": "PLA", "color": "#FFFFFF"}], [0])
-        self.assertEqual((p2, per2, a2), ({}, [{}], []))
+        self.assertEqual((p2, per2, a2), ({"initial_layer_infill_speed": "60"}, [{}], []),
+                         "every material: first-layer solid areas at most 60 mm/s (U1 profile: ~95)")
+        p3, *_ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}], [0])
+        self.assertEqual((p3["initial_layer_speed"], p3["initial_layer_infill_speed"]), ("30", "40"))
+
+
+class ExpertOptionTests(unittest.TestCase):
+    def test_checked_against_the_catalog(self):
+        from makerslice_web.cloud import orcajob
+        ok = orcajob.expert_options({"initial_layer_infill_speed": "35", "seam_position": "back",
+                                     "elefant_foot_compensation": "0,1", "top_surface_line_width": "105%"}, "snapmakerU1")
+        self.assertEqual(ok["elefant_foot_compensation"], "0.1")
+        self.assertEqual(orcajob.expert_options(None, "snapmakerU1"), {})
+        for bad in ({"wall_loops": "3"}, {"seam_position": "middle"}, {"unknown_key": "1"},
+                    {"initial_layer_infill_speed": "fast"}, {"enable_arc_fitting": "yes"}, {"seam_gap": "1\n2"}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                orcajob.expert_options(bad, "snapmakerU1")
 
 
 class SupportMaterialTests(unittest.TestCase):

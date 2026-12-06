@@ -50,3 +50,30 @@
 /* Shape tips (views/slicetips.js) */
 .tip-row { display: grid; gap: 2px; padding: 6px 0; border-top: .5px solid var(--separator); }
 .tip-row:first-of-type { border-top: 0; }
+
+/* Expert mode: all slicer settings (views/expert.js) */
+.expert-sheet .expert { padding-bottom: 24px; }
+.x-pages { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; scrollbar-width: none; }
+.x-pages::-webkit-scrollbar { display: none; }
+.x-page { border: 0; font-size: 13px; line-height: 16px; padding: 6px 11px; opacity: 1; color: var(--label); cursor: pointer; display: inline-flex; gap: 5px; align-items: center; }
+.x-page.active .x-count { background: #fff; color: var(--accent); }
+.x-count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 9999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
+.x-row { gap: 8px; align-items: center; }
+.x-title { min-width: 0; overflow-wrap: anywhere; }
+.x-title.changed { color: var(--accent); }
+.x-input-wrap { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.x-input { width: 84px; text-align: right; padding: 6px 8px; font-variant-numeric: tabular-nums; }
+.x-input.changed { color: var(--accent); }
+.x-input.invalid { box-shadow: 0 0 0 1.5px var(--red) inset; }
+.x-info { flex: none; border: 0; background: none; padding: 4px; color: var(--label-3); display: grid; place-items: center; cursor: pointer; }
+.x-info[aria-expanded="true"] { color: var(--accent); }
+.x-info .icon { width: 20px; height: 20px; }
+.x-detail { display: grid; gap: 8px; padding: 4px 16px 14px; }
+.x-effect { display: flex; gap: 8px; align-items: flex-start; }
+.x-effect > .icon { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.x-glyph { width: 18px; flex: none; text-align: center; font-size: 12px; line-height: 18px; }
+.c-yellow { color: var(--yellow, #d9a400); }
+.x-open { width: 100%; border: 0; background: none; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.expert .list > .x-row-wrap { padding: 0 16px; }
+.expert .list > .x-row-wrap + .x-row-wrap { border-top: .5px solid var(--separator); }
+.expert .x-detail { padding: 2px 0 14px; }

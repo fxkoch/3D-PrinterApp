@@ -44,6 +44,7 @@ class Runtime:
         self.hub = hub
         self.conn = conn
         self.driver: Driver = drivers.make(conn)
+        self.driver.start_prefs = lambda: hub.start_prefs.get(conn.id, {})
         self.status: PrinterStatus | None = None
         self.online = False
         self.error: str | None = None
@@ -76,6 +77,7 @@ class Runtime:
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
+            "startPrefs": {**PrinterHub.START_PREFS, **self.hub.start_prefs.get(self.conn.id, {})},
         }
 
     def emit(self) -> None:
@@ -213,6 +215,15 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.quiet = {}
         self._quiet_applied: dict[str, float] = {}
+        # Start options per printer (Snapmaker U1, like the printer's own print dialog): calibrate the flow (pressure
+        # advance) and the vibration compensation before the print, timelapse. start_prefs.json in the state dir.
+        self.start_prefs_path = store.path.parent / "start_prefs.json"
+        try:
+            raw = json.loads(self.start_prefs_path.read_text())
+            self.start_prefs: dict[str, dict] = {k: {n: v[n] for n in self.START_PREFS if isinstance(v.get(n), bool)}
+                                                 for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, ValueError, AttributeError):
+            self.start_prefs = {}
         self.allow_loopback = allow_loopback
         self.broadcast = broadcast
         self.watchers = watchers
@@ -349,6 +360,16 @@ class PrinterHub:
         await rt.poll()
         return rt
 
+    # --- Startoptionen ----------------------------------------------------------------------------------------------
+    START_PREFS = {"flow": False, "shaper": False, "timelapse": False}
+
+    def set_start_prefs(self, pid: str, prefs: dict) -> None:
+        self.start_prefs[pid] = {k: bool(prefs.get(k, v)) for k, v in self.START_PREFS.items()}
+        with contextlib.suppress(OSError):
+            tmp = self.start_prefs_path.with_name(".start_prefs.json.tmp")
+            tmp.write_text(json.dumps(self.start_prefs))
+            tmp.replace(self.start_prefs_path)
+
     # --- Leise-Modus ------------------------------------------------------------------------------------------------
     QUIET_PERCENT = 50
 
@@ -467,7 +488,7 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", "quiet", *machine_ops.COMMANDS}
+                 "speedPercent", "startFile", "quiet", "startPrefs", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile") and body.get("confirm") is not True:
@@ -478,6 +499,19 @@ class PrinterHub:
         caps = rt.driver.capabilities(s)
         if cmd in machine_ops.COMMANDS:
             return machine_ops.plan(rt, body)
+        if cmd == "startPrefs":
+            if rt.conn.model != "snapmakerU1":
+                raise ApiError(409, "unsupported", "Startoptionen gibt es nur für den Snapmaker U1.")
+            prefs = body.get("prefs")
+            if not isinstance(prefs, dict) or any(k not in self.START_PREFS or not isinstance(v, bool) for k, v in prefs.items()):
+                raise invalid("Ungültiger Wert.", "prefs")
+            merged = {**self.START_PREFS, **self.start_prefs.get(rt.conn.id, {}), **prefs}
+            names = {"flow": "Fluss kalibrieren", "shaper": "Schwingungsausgleich messen", "timelapse": "Zeitraffer"}
+            on = [names[k] for k, v in merged.items() if v]
+
+            async def save(d: Driver) -> None:
+                self.set_start_prefs(rt.conn.id, merged)
+            return "Startoptionen", "Vor jedem Druck: " + (", ".join(on) if on else "nur Bett vermessen"), save
         if cmd == "quiet":
             mode = body.get("mode")
             if mode is None and isinstance(body.get("on"), bool):      # older pages

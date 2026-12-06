@@ -318,6 +318,7 @@ fehlgeschlagen: ‹Meldung›“).
 | `speedMode` | `mode: 1…3` | aktiv, `speed == "modes"` | „Tempo ändern“ | „Tempo Leise“ |
 | `speedPercent` | `percent: 30…150` | aktiv, `speed == "percent"` | „Tempo ändern“ | „Tempo 50 %“ |
 | `startFile` | `path`, `confirm: true` | `capabilities.files`, nicht aktiv | „Drucken“ | „Druck gestartet: ‹Datei›“ |
+| `startPrefs` | `prefs: {flow?, shaper?, timelapse?: bool}` | nur Snapmaker U1 | „Startoptionen“ | „Vor jedem Druck: Fluss kalibrieren, …“ |
 
 Temperaturgrenzen (wie Android `TemperatureDialog`): Bett 0–110 °C, Düse 0–300 °C; **während eines Drucks**
 (printing/paused) Bett 30–110 °C, Düse 150–300 °C und kein Ausschalten. Verstoß → `422 out_of_range` „Erlaubt:
@@ -1058,6 +1059,11 @@ Branch des Repositorys).
 - `filaments[k]` = Kopf bzw. ACE-Fach k (0-basiert), `null` = nicht genutzt. Gebraucht werden: STL/OBJ die Einträge
   `0…head`; 3MF-Projekt die ersten `len(projectFilaments)` (mehr als 4 → `422 too_many_filaments`). Fehlende gebrauchte
   Einträge → `400 invalid` (`field: "filaments"`). `type` aus `features.cloud.materials`, `color` `#RRGGBB`.
+- `options` (optional): Experten-Werte `{Orca-Schlüssel: Text}` aus `static/data/slicer-options.json` (erzeugt aus dem
+  Katalog der App, `tools/settings/build_web_catalog.py`). Schlüssel muss es für `printerModel` geben, Wert passend zur
+  Art (`bool` 0/1, `choice`, Zahl im Bereich, Prozent); die Schlüssel der eigenen Bedienelemente (`nativeKeys` in
+  `features.cloud`) sind ausgeschlossen. Sonst `400 invalid` mit `field: "options.‹Schlüssel›"`. Die Werte gelten zuletzt,
+  also auch vor den automatischen Material-Tipps.
 - `head` (nur STL/OBJ): welcher Kopf/Fach druckt das Modell. `plate` (nur 3MF): Platte, Vorgabe 1. `arrange`: STL/OBJ
   immer `true`; 3MF Vorgabe `false`.
 - Nur ein Auftrag zur Zeit (`409 slice_running`); nicht eingerichtet → `409 not_configured`.

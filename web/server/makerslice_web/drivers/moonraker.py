@@ -151,8 +151,12 @@ class MoonrakerDriver(Driver):
         can only be set while idle, so right before the start."""
         if self.conn.model != "snapmakerU1":
             return
+        prefs = self.start_prefs() if callable(getattr(self, "start_prefs", None)) else {}
+        # The other start options of the printer's print dialog (hub.START_PREFS), set together with the bed mesh.
+        flags = (f"BED_LEVEL=1 FLOW_CALIBRATE={int(bool(prefs.get('flow')))} "
+                 f"SHAPER_CALIBRATE={int(bool(prefs.get('shaper')))} TIME_LAPSE_CAMERA={int(bool(prefs.get('timelapse')))}")
         try:
-            await self.run_gcode("SET_PRINT_PREFERENCES BED_LEVEL=1", timeout=15)
+            await self.run_gcode(f"SET_PRINT_PREFERENCES {flags}", timeout=15)
         except PrinterError as e:
             self.log("warning", f"Bettvermessung vor dem Druck nicht eingeschaltet: {e}")
 
