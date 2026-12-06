@@ -9,6 +9,7 @@ import { get, post, del } from '../api.js';
 import { store, changed, library, libraryItem, putFeature, resource } from '../store.js';
 import { sendLocal, libSendCard, isLibSending } from '../send.js';
 import { formatLine, coverOf } from './library.js';
+import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel } from './slicetips.js';
 
 const ACTIVE = ['preparing', 'uploading', 'queued', 'slicing', 'downloading'];
 const DEFAULT_COLOR = '#FCE94F';
@@ -55,7 +56,9 @@ export function openSlice(itemId, { onClose }) {
   let F = null;
   let fetched = null;
   let submitting = false;
-  let slicedSig = null;   // settings of the job shown in the bar – changed settings offer a new slice
+  let slicedSig = null;
+  let A = null;           // shape analysis on the phone: {state, result, error, undo, declined}
+  let stopAnalysis = () => {};   // settings of the job shown in the bar – changed settings offer a new slice
   // Attach to a job for this model that is still running (sheet opened again).
   let jobId = Object.values(store.features.sliceJobs).filter((j) => j.itemId === itemId && ACTIVE.includes(j.state))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]?.id ?? null;
@@ -82,6 +85,16 @@ export function openSlice(itemId, { onClose }) {
       filaments: [null, null, null, null],
     };
     applyLoaded(item, true);
+    if (canAnalyze(item)) {
+      A = { state: 'running', undo: {}, declined: new Set() };
+      stopAnalysis = startAnalysis(item, (msg) => {
+        if (closed) return;
+        if (!msg.ok) { A.state = 'error'; A.error = msg.error; render(); return; }
+        A.state = 'done'; A.result = msg.result;
+        A.undo = autoApply(tipsFor(A.result, F), F);
+        render();
+      });
+    }
   }
 
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
@@ -391,9 +404,9 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), printerPanel(item), materialPanel(item), printPanel(item), hints(cfg)));
+      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), printPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();
-  return { update: render, close() { closed = true; sheet.close(); } };
+  return { update: render, close() { closed = true; stopAnalysis(); sheet.close(); } };
 }

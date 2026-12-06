@@ -46,3 +46,7 @@
 .bar-run { display: flex; align-items: center; gap: 14px; }
 .bar-run .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .bar-content .btn-row > .btn { flex: 1 1 0; }
+
+/* Shape tips (views/slicetips.js) */
+.tip-row { display: grid; gap: 2px; padding: 6px 0; border-top: .5px solid var(--separator); }
+.tip-row:first-of-type { border-top: 0; }
