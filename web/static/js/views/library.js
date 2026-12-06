@@ -5,7 +5,7 @@ import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
 import { del } from '../api.js';
-import { store, changed, library, putFeature } from '../store.js';
+import { store, changed, library, putFeature, libraryItem } from '../store.js';
 import { pickAndUpload, libUploads, dismiss as dismissUpload } from '../libupload.js';
 import { accountNavRow } from './account.js';
 
@@ -30,7 +30,45 @@ export function usageText() {
 
 // The cover: the item's own picture, else the picture of plate 1 (3MF).
 export function coverOf(item) {
-  return item.cover || item.plates?.find((p) => p.thumbnail)?.thumbnail || null;
+  const own = item.cover || item.plates?.find((p) => p.thumbnail)?.thumbnail;
+  if (own) return own;
+  // Sliced G-code shows the picture of the model it came from; models without one get a rendered picture.
+  const parent = item.parentId ? libraryItem(item.parentId) : null;
+  if (parent && (parent.cover || parent.plates?.find((p) => p.thumbnail))) return coverOf(parent);
+  if (!item.cover && ['stl', 'obj', '3mf'].includes(item.format) && (item.size ?? 0) < 80 * 1024 * 1024) queueThumbnail(item);
+  if (parent && !parent.cover && ['stl', 'obj', '3mf'].includes(parent.format)) queueThumbnail(parent);
+  return null;
+}
+
+// Pictures for models that have none (STL/OBJ, 3MF without plate image): rendered on this device one after the
+// other in the analysis worker, then stored on the Pi for everyone (POST /api/library/<id>/cover).
+const thumbTried = new Set();
+const thumbQueue = [];
+let thumbBusy = false;
+function queueThumbnail(item) {
+  if (thumbTried.has(item.id) || typeof Worker === 'undefined') return;
+  thumbTried.add(item.id);
+  thumbQueue.push(item);
+  if (!thumbBusy) setTimeout(nextThumbnail, 500);
+}
+function nextThumbnail() {
+  const item = thumbQueue.shift();
+  if (!item) { thumbBusy = false; return; }
+  thumbBusy = true;
+  let worker;
+  try { worker = new Worker(new URL('../analyze-worker.js', import.meta.url), { type: 'module' }); } catch { thumbBusy = false; return; }
+  const done = () => { worker.terminate(); setTimeout(nextThumbnail, 200); };
+  worker.onerror = done;
+  worker.onmessage = async (e) => {
+    if (e.data?.ok && e.data.png) {
+      try {
+        await fetch(`/api/library/${item.id}/cover`, { method: 'POST', body: e.data.png, credentials: 'same-origin',
+          headers: { 'Content-Type': 'image/png', 'X-MakerSlice': '1' } });
+      } catch { /* the list keeps the placeholder */ }
+    }
+    done();
+  };
+  worker.postMessage({ url: `/api/library/${item.id}/file`, format: item.format, mode: 'thumbnail' });
 }
 
 async function cancelImport(job) {

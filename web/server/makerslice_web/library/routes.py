@@ -52,6 +52,19 @@ async def item_file(request: web.Request) -> web.StreamResponse:
     return resp
 
 
+async def put_cover(request: web.Request) -> web.Response:
+    lib = request.app[LIBRARY]
+    data = await request.read()
+    if sniff(data) not in ("image/png", "image/jpeg") or len(data) > 300 * 1024:
+        raise invalid("Bitte ein PNG- oder JPEG-Bild bis 300 KB.", "cover")
+    try:
+        await asyncio.to_thread(lib.set_cover, request.match_info["id"], data)
+    except ValueError:
+        raise invalid("Bild zu groß.", "cover") from None
+    lib.emit()
+    return web.json_response({"item": lib.item_json(lib.get(request.match_info["id"]))})
+
+
 async def item_cover(request: web.Request) -> web.Response:
     lib = request.app[LIBRARY]
     it = lib.get(request.match_info["id"])
@@ -185,6 +198,7 @@ def setup(app: web.Application) -> None:
     r.add_delete(f"/api/library/{ITEM}", delete_item)
     r.add_get(f"/api/library/{ITEM}/file", item_file)
     r.add_get(f"/api/library/{ITEM}/cover", item_cover)
+    r.add_post(f"/api/library/{ITEM}/cover", put_cover)
     r.add_get(f"/api/library/{ITEM}" + r"/plates/{n:\d{1,3}}.png", item_plate)
     r.add_post(f"/api/library/{ITEM}/check", check_item)
     r.add_post(f"/api/library/{ITEM}/send", send_item)

@@ -248,8 +248,66 @@ function analyze(mesh) {
   };
 }
 
+// Thumbnail for the library: shaded view from front-left above, z-buffer, transparent background, PNG.
+async function thumbnail(mesh, size = 256) {
+  if (typeof OffscreenCanvas === 'undefined') throw new Error('Kein OffscreenCanvas.');
+  const p = mesh.pos, n = mesh.n;
+  const rz = (-35 * Math.PI) / 180, rx = (55 * Math.PI) / 180;
+  const cz = Math.cos(rz), sz = Math.sin(rz), cx = Math.cos(rx), sx = Math.sin(rx);
+  const V = new Float32Array(n * 9);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let i = 0; i < n * 9; i += 3) {
+    const x = p[i] * cz - p[i + 1] * sz, y = p[i] * sz + p[i + 1] * cz, z = p[i + 2];
+    const vy = y * cx - z * sx, vz = y * sx + z * cx;      // tilt: looking down at about 35°
+    V[i] = x; V[i + 1] = -vz; V[i + 2] = vy;               // screen x, screen y (up = -), depth (bigger = farther)
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (-vz < minY) minY = -vz; if (-vz > maxY) maxY = -vz;
+  }
+  const scale = (size * 0.9) / Math.max(maxX - minX, maxY - minY, 1e-6);
+  const ox = (size - (maxX - minX) * scale) / 2, oy = (size - (maxY - minY) * scale) / 2;
+  const zbuf = new Float32Array(size * size).fill(Infinity);
+  const img = new ImageData(size, size);
+  const L = [-0.4, -0.7, 0.6]; const ll = Math.hypot(...L);
+  for (let t = 0; t < n; t++) {
+    const i = t * 9;
+    const ax = (V[i] - minX) * scale + ox, ay = (V[i + 1] - minY) * scale + oy, az = V[i + 2];
+    const bx = (V[i + 3] - minX) * scale + ox, by = (V[i + 4] - minY) * scale + oy, bz = V[i + 5];
+    const qx = (V[i + 6] - minX) * scale + ox, qy = (V[i + 7] - minY) * scale + oy, qz = V[i + 8];
+    const area = (bx - ax) * (qy - ay) - (qx - ax) * (by - ay);
+    if (Math.abs(area) < 1e-9) continue;
+    // Normal in view space for shading
+    const ux = V[i + 3] - V[i], uy = V[i + 4] - V[i + 1], uz = V[i + 5] - V[i + 2];
+    const wx = V[i + 6] - V[i], wy = V[i + 7] - V[i + 1], wz = V[i + 8] - V[i + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx;
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    if (nz > 0) { nx = -nx; ny = -ny; nz = -nz; }          // face the viewer
+    const lam = Math.max(0, -(nx * L[0] + ny * L[1] + nz * L[2]) / ll);
+    const shade = 0.35 + 0.65 * lam;
+    const r = Math.round(175 * shade + 30), g = Math.round(190 * shade + 30), b = Math.round(210 * shade + 35);
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx, qx))), x1 = Math.min(size - 1, Math.ceil(Math.max(ax, bx, qx)));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by, qy))), y1 = Math.min(size - 1, Math.ceil(Math.max(ay, by, qy)));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5, py = y + 0.5;
+        const w0 = ((bx - px) * (qy - py) - (qx - px) * (by - py)) / area;
+        const w1 = ((qx - px) * (ay - py) - (ax - px) * (qy - py)) / area;
+        const w2 = 1 - w0 - w1;
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        const z = w0 * az + w1 * bz + w2 * qz;
+        const k = y * size + x;
+        if (z >= zbuf[k]) continue;
+        zbuf[k] = z;
+        img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = 255;
+      }
+    }
+  }
+  const canvas = new OffscreenCanvas(size, size);
+  canvas.getContext('2d').putImageData(img, 0, 0);
+  return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+}
+
 self.onmessage = async (e) => {
-  const { url, format } = e.data;
+  const { url, format, mode } = e.data;
   try {
     const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`Datei nicht lesbar (HTTP ${res.status}).`);
@@ -258,6 +316,11 @@ self.onmessage = async (e) => {
     if (format === 'stl') await parseStl(blob, mesh);
     else if (format === 'obj') await parseObj(blob, mesh);
     else await parse3mf(blob, mesh);
+    if (mode === 'thumbnail') {
+      const png = await thumbnail(mesh);
+      self.postMessage({ ok: true, png }, [png]);
+      return;
+    }
     self.postMessage({ ok: true, result: analyze(mesh) });
   } catch (err) {
     self.postMessage({ ok: false, error: String(err?.message || err) });

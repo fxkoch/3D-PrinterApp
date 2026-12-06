@@ -228,6 +228,19 @@ class Library:
         ext = {"stl": ".stl", "obj": ".obj", "3mf": ".3mf", "gcode": ".gcode"}[it["format"]]
         return self.dir / f"{it['id']}{ext}"
 
+    def set_cover(self, iid: str, data: bytes) -> dict:
+        """A picture rendered on a phone for a model without one (POST /api/library/{id}/cover); never replaces an
+        existing cover (3MF thumbnails, MakerWorld/Printables images)."""
+        it = self.get(iid)
+        if it.get("coverSize"):
+            return it
+        if len(data) > COVER_LIMIT:
+            raise ValueError("too large")
+        write_atomic(self.cover_path(it), data)
+        it["coverSize"] = len(data)
+        self.save()
+        return it
+
     def cover_path(self, it: dict) -> Path:
         return self.dir / f"{it['id']}.cover"
 

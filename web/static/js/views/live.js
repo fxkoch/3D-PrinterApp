@@ -180,7 +180,13 @@ function detailsPanel(s) {
     cells.push(ui.metric('flag', 'Fertig um', fmt.finishAt(s.remainingSeconds)));
   }
   if (s.printDuration > 0) cells.push(ui.metric('hourglass', 'Gedruckt seit', fmt.duration(s.printDuration)));
-  if (s.tools?.[0]) cells.push(ui.metric('flame', 'Düse', fmt.tempPair(s.tools[0])));
+  // Every head that heats or is hot (several on the U1), the active one marked – not always head 1.
+  const tools = s.tools ?? [];
+  tools.forEach((t, i) => {
+    if (tools.length > 1 && !(t.target > 0) && t.temperature < 50 && i !== s.activeTool) return;
+    const name = tools.length > 1 ? `Düse T${i + 1}${i === s.activeTool ? ' (aktiv)' : ''}` : 'Düse';
+    cells.push(ui.metric('flame', name, fmt.tempPair(t)));
+  });
   if (s.bed) cells.push(ui.metric('square-fill', 'Bett', fmt.tempPair(s.bed)));
   if (s.fanPercent != null) cells.push(ui.metric('fan', 'Lüfter', `${Math.trunc(s.fanPercent)} %`));
   const sl = speedLabel(s);
