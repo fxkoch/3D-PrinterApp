@@ -140,21 +140,20 @@ function temperaturePanel(printer, st) {
   const s = st.status;
   const caps = st.capabilities ?? {};
   const tools = s.tools ?? [];
-  const cells = tools.map((t, i) => ui.metric('flame', tools.length > 1 ? `Düse T${i + 1}` : 'Düse', fmt.tempPair(t)));
+  // Heads that are cold and switched off are summed up in one line instead of a tile each (U1: 4 heads).
+  const idle = (t, i) => tools.length > 1 && !(t.target > 0) && t.temperature < 50 && i !== s.activeTool;
+  const cells = tools.map((t, i) => (idle(t, i) ? null : ui.metric('flame', tools.length > 1 ? `Düse T${i + 1}` : 'Düse', fmt.tempPair(t)))).filter(Boolean);
+  const off = tools.map((t, i) => (idle(t, i) ? `T${i + 1}` : null)).filter(Boolean);
   if (s.bed) cells.push(ui.metric('square-fill', 'Bett', fmt.tempPair(s.bed)));
   if (s.chamber?.temperature != null) cells.push(ui.metric('cube', 'Kammer', fmt.temp(s.chamber.temperature)));
   const busy = act.isBusy(printer.id);
   const pur = s.purifier;
   return ui.panel('Temperaturen', 'thermo',
     h('div', { class: 'grid3' }, cells),
-    pur && [
-      ui.divider(),
-      h('div', { class: 'purifier-title' }, icon('wind'), h('span', null, `Haube: ${pur.mode}`)),
-      h('div', { class: 'grid3' },
-        ui.metric('fan', 'Filterlüfter', `${Math.trunc(pur.innerPercent ?? 0)} %`),
-        ui.metric('arrow-up-right-sq', 'Abluft', `${Math.trunc(pur.exhaustPercent ?? 0)} %`)),
-      pur.filterHours != null && h('p', { class: 't-caption secondary' }, `Filter: ${Math.round(pur.filterHours)} von 720 Betriebsstunden.`),
-    ],
+    off.length > 0 && h('p', { class: 't-caption secondary' }, `${off.join(', ')} aus`),
+    pur && h('p', { class: 't-caption secondary' },
+      `Haube: ${pur.mode.replace(/ \(.*\)/, '')} · Abluft ${Math.trunc(pur.exhaustPercent ?? 0)} % · Umluft ${Math.trunc(pur.innerPercent ?? 0)} %`,
+      pur.filterHours != null && pur.filterHours > 650 ? ` · Filter bald wechseln (${Math.round(pur.filterHours)}/720 h)` : ''),
     caps.temperatures && h('div', { class: 'btn-wrap' },
       ui.plain('Temperatur ändern', { iconName: 'flame', cls: 't-subheadline', disabled: busy, onClick: () => act.chooseHeater(printer) }),
       prefs.expert && !s.isActive && ui.plain('Vorheizen', { iconName: 'flame', cls: 't-subheadline', disabled: busy, onClick: () => act.preheatMenu(printer) })));
@@ -187,15 +186,9 @@ function materialPanel(printer, s0) {
   const ace = s.ace;
   if (ace) {
     content.push(ui.divider());
-    content.push(h('p', { class: 't-caption secondary' }, ace.isMultiMode
-      ? 'Modus: Mehrfarbig – jeder Druckkopf bekommt sein Filament aus dem ACE.'
-      : 'Modus: Normal – der ACE wird nicht für den Druck genutzt.'));
-    (ace.headSlots ?? []).forEach((hs, k) => {
-      if (!hs || !hs.present) return;
-      content.push(h('p', { class: 't-caption2 secondary' }, `Kopf ${k + 1} ← Fach ${hs.index + 1}${hs.material ? ` (${hs.material})` : ''}`));
-    });
+    if (!ace.isMultiMode) content.push(h('p', { class: 't-caption secondary' }, 'Modus: Normal – der ACE wird nicht für den Druck genutzt.'));
     for (const u of ace.units ?? []) {
-      content.push(h('p', { class: 't-caption w600' }, u.connected ? `${u.model} – Slots` : `${u.model} – nicht verbunden`));
+      content.push(h('p', { class: 't-caption secondary' }, u.connected ? `${u.model} – Fächer` : `${u.model} – nicht verbunden`));
       if (u.connected && u.slots?.length) {
         content.push(h('div', { class: 'slots' }, u.slots.map((sl) => h('div', { class: 'slot' },
           ui.swatch(sl.index + 1, { color: sl.color, empty: !sl.present, small: true }),
@@ -253,7 +246,6 @@ export function speedContent(printer, st) {
         `${cur} % ist zu schnell: Der Extruder kommt nicht nach, zermahlt das Filament und der Druck wird lückenhaft. Das stammt meist aus Befehlen einer Kalibrierung im Druck.`),
       h('div', null, ui.button('Auf 100 % stellen', { prominent: true, tone: 'warn', size: 'sub', disabled: busy, onClick: () => set(100) })),
     ],
-    h('p', { class: 't-footnote secondary' }, 'Leise ist halbes Tempo: ruhigere Bewegungen, der Druck dauert etwa doppelt so lang. Lüfter bleiben unverändert.'),
   ];
 }
 
@@ -275,8 +267,8 @@ function devicePanel(printer, st) {
     content.push(h('label', { class: 'row-toggle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)'),
       ui.toggle({ checked: !!st.quiet, disabled: act.isBusy(printer.id), label: 'Leise-Modus', onChange: (on) => act.command(printer, { command: 'quiet', on }, 'Leise-Modus') })),
     h('p', { class: 't-caption secondary' }, st.quiet
-      ? 'An: jeder Druck läuft mit halbem Tempo und die Haube mit 30 % Lüfter – deutlich leiser, dauert etwa doppelt so lange. Wird es in der Kammer zu warm, dreht die Haube selbst wieder hoch. Gilt, bis du ihn ausschaltest.'
-      : 'Halbes Tempo und leiser Haubenlüfter für jeden Druck, bis du ihn ausschaltest.'));
+      ? 'An: halbes Tempo und Haube 30 % für jeden Druck – deutlich leiser, dauert etwa doppelt so lange.'
+      : 'Halbes Tempo und leise Haube für jeden Druck, bis du ihn ausschaltest.'));
   }
   const speed = speedContent(printer, st);
   if (speed) {
@@ -297,7 +289,7 @@ function filesPanel(printer, st) {
   const caps = st.capabilities ?? {};
   const hint = printer.kind === 'bambuLAN'
     ? 'G-Code oder ein geslictes 3MF aus Bambu Studio/OrcaSlicer. Filament n aus dem Slicer kommt aus AMS-Slot n (ohne AMS: externe Spule).'
-    : 'Fertig geslicte G-Code-Datei oder ein geslictes 3MF-Projekt, z. B. aus OrcaSlicer oder Anycubic Slicer Next.';
+    : 'G-Code oder geslictes 3MF – Modelle slicen geht über die Bibliothek.';
   const parts = [
     sendCard(printer),
     ui.button('Datei senden', { iconName: 'doc-up', prominent: true, wide: true, disabled: isSending(printer.id), onClick: () => pickAndSend(printer) }),

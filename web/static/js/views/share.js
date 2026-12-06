@@ -86,7 +86,11 @@ export function sharePanel(printer, st) {
         navigator.share && ui.button('Teilen …', { iconName: 'share', onClick: () => webShare(share) })));
     }
   }
-  if (problem) parts.push(h('p', { class: 'note-line c-orange' }, icon('warn-fill'), h('span', null, problem)));
+  if (problem && share) parts.push(h('p', { class: 'note-line c-orange' }, icon('warn-fill'), h('span', null, problem)));
+  if (!share) {
+    // Off: just the switch – the explanation follows in the sheet when it is switched on.
+    return h('div', { class: 'panel compact-row' }, h('label', { class: 'row-toggle' }, icon('broadcast'), h('span', null, 'Livestream für Freunde teilen'), parts[0].lastChild));
+  }
   parts.push(footer);
   return ui.panel('Livestream teilen', 'broadcast', parts);
 }

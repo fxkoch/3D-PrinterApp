@@ -50,7 +50,7 @@ PREHEAT = [
     {"material": "ABS", "tool": 260, "bed": 100},
 ]
 
-FILES_SHOWN = 15
+FILES_SHOWN = 5
 FILES_MAX_LISTED = 200
 
 PRINT_EXTENSIONS = (".gcode", ".gco", ".g", ".3mf")

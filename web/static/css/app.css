@@ -611,3 +611,7 @@ a.row { color: var(--label); }
 /* Filament calibration dialog: one choice per line (views/machine.js) */
 .segmented.vertical { flex-direction: column; height: auto; border-radius: 12px; }
 .segmented.vertical > button { padding: 8px 10px; text-align: left; border-radius: 10px; }
+
+/* Printer page, compact rows (views/detail.js, share.js) */
+.panel.compact-row { padding-top: 10px; padding-bottom: 10px; }
+.purifier-line { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
