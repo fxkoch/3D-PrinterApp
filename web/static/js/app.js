@@ -4,6 +4,7 @@
 //   #/drucker/<id>/live                live, full screen views/live.js   (over the detail)
 //   #/drucker/<id>/bearbeiten          edit sheet        views/edit.js   (over the detail)
 //   #/drucker/<id>/teilen              share sheet       views/share.js  (over the detail)
+//   #/drucker/<id>/wartung             filament, chamber, calibration    views/machine.js
 //   #/neu                              add sheet         views/edit.js   (over the list)
 //   #/protokoll, #/drucker/<id>/protokoll                views/log.js
 //   #/entdecken                        discover tab      views/discover.js
@@ -17,6 +18,7 @@
 import { h, icon, morph } from './dom.js';
 import * as ui from './ui.js';
 import { get } from './api.js';
+import { careView } from './views/machine.js';
 import { store, onChange, connect, reconnectIfNeeded, loadPrinters, loadLog, printerById, unseenErrors, reloadResource } from './store.js';
 import { printersView, logButton } from './views/printers.js';
 import { detailBody } from './views/detail.js';
@@ -66,13 +68,14 @@ function parse(hash = location.hash) {
     else if (parts[2] === 'bearbeiten') r.overlay = { name: 'edit', id };
     else if (parts[2] === 'teilen') r.overlay = { name: 'share', id };
     else if (parts[2] === 'protokoll') r.base = { name: 'log', id };
+    else if (parts[2] === 'wartung') r.base = { name: 'care', id };
   }
   return r;
 }
 
 const baseKey = (b) => `${b.name}:${b.id ?? ''}`;
 const overlayKey = (o) => (o ? `${o.name}:${o.source ?? ''}:${o.id ?? ''}` : null);
-const depth = (b) => ({ list: 0, settings: 0, discover: 0, library: 0, detail: 1, settingsPage: 1, log: 2 }[b.name] ?? 0);
+const depth = (b) => ({ list: 0, settings: 0, discover: 0, library: 0, detail: 1, settingsPage: 1, log: 2, care: 2 }[b.name] ?? 0);
 
 // ---------- history: back goes back when the parent is the previous entry ----------
 
@@ -142,6 +145,10 @@ function baseView(r) {
   if (b.name === 'log') {
     const parent = b.id ? `#/drucker/${b.id}` : '#/';
     return logView({ printerId: b.id, back: ui.navBack(b.id ? (printerById(b.id)?.name ?? 'Drucker') : 'Drucker', () => goBack(parent)) });
+  }
+  if (b.name === 'care') {
+    const p = printerById(b.id);
+    if (p) return careView(p, ui.navBack(p.name, () => goBack(`#/drucker/${b.id}`)));
   }
   if (b.name === 'detail') {
     const p = printerById(b.id);

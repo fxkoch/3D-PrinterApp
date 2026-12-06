@@ -5,8 +5,8 @@
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as act from '../actions.js';
-import { changed, resource, store } from '../store.js';
-import { post } from '../api.js';
+import { changed, resource, resourceError, store } from '../store.js';
+import { post, del } from '../api.js';
 
 const MIN_NOZZLE = 170;
 const heatFor = (type) => {
@@ -164,6 +164,7 @@ const CLOUD_PRINTERS = ['snapmakerU1', 'kobraS1'];
 const calData = () => resource('calibration', '/api/calibration', { maxAge: 10000 });
 const calReload = () => resource('calibration', '/api/calibration', { maxAge: 0 });
 const picks = new Map();   // test id -> chosen step index
+let starting = false;      // a test is being prepared (no second tap)
 
 function headFilaments(s) {
   const n = Math.max(1, Math.min(4, s.tools?.length || 1));
@@ -187,7 +188,10 @@ export function filamentCalibrationPanel(printer, st) {
   const s = st.status;
   if (!s || !CLOUD_PRINTERS.includes(printer.model)) return null;
   const d = calData();
-  if (!d) return ui.panel('Filament kalibrieren', 'steps', ui.spinner(null, 'start'));
+  if (!d) {
+    const err = resourceError('calibration');
+    return ui.panel('Filament kalibrieren', 'steps', err ? h('p', { class: 't-footnote c-red' }, `Nicht ladbar: ${err.message}`) : ui.spinner(null, 'start'));
+  }
   const content = [h('p', { class: 't-footnote secondary' },
     'Testdrucke wie in der App: Temperatur, Fluss, Pressure Advance, Rückzug und max. Fluss. Danach wählst du die beste Stufe – der Wert gilt ab dann bei jedem Slicen mit diesem Material.')];
   for (const t of d.pending.filter((x) => x.printerModel === printer.model)) {
@@ -207,6 +211,10 @@ export function filamentCalibrationPanel(printer, st) {
             ui.toast(`Gespeichert: ${t.material} ${fmtValue(r.saved.kind, r.saved.value)}`);
           } catch (err) { ui.showError('Speichern fehlgeschlagen', err.message); }
           calReload(); changed();
+        } }),
+        ui.plain('Verwerfen', { cls: 't-caption', onClick: async () => {
+          try { await del(`/api/calibration/tests/${t.id}`); } catch (err) { ui.showError('Verwerfen fehlgeschlagen', err.message); }
+          calReload(); changed();
         } })));
   }
   const saved = d.results[printer.model] ?? {};
@@ -217,7 +225,7 @@ export function filamentCalibrationPanel(printer, st) {
       content.push(h('p', { class: 't-footnote' }, `${m}: `, Object.entries(saved[m]).map(([k, v]) => fmtValue(k, v.value)).join(' · ')));
     }
   }
-  content.push(ui.button('Testdruck vorbereiten …', { iconName: 'steps', prominent: true, wide: true, onClick: () => startTest(printer, s, d) }));
+  content.push(ui.button(starting ? 'Wird vorbereitet …' : 'Testdruck vorbereiten …', { iconName: 'steps', prominent: true, wide: true, disabled: starting, onClick: () => startTest(printer, s, d) }));
   return ui.panel('Filament kalibrieren', 'steps', content);
 }
 
@@ -237,12 +245,14 @@ async function startTest(printer, s, d) {
     ],
     buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Slicen', value: true, primary: true }],
   });
-  if (!ok) return;
+  if (!ok || starting) return;
+  starting = true; changed();
   try {
     await post('/api/calibration/start', { printerModel: printer.model, printerId: printer.id, head: head.head,
       material: head.material, color: /^#[0-9A-Fa-f]{6}$/.test(head.color || '') ? head.color : '#FFFFFF', kind });
     ui.toast('Wird in der Cloud geslict – danach in der Bibliothek drucken und hier die beste Stufe eintragen.', 5000);
   } catch (err) { ui.showError('Test nicht gestartet', err.message); }
+  starting = false;
   calReload(); changed();
 }
 
@@ -257,4 +267,19 @@ function choice(options, value, onPick) {
     };
   });
   return el;
+}
+
+// ---------- page "Filament & Kalibrierung" (#/drucker/<id>/wartung) ----------
+
+export const hasCare = (printer, st) => !!(st?.capabilities?.filament || st?.capabilities?.autoCalibrate || CLOUD_PRINTERS.includes(printer.model));
+
+export function careView(printer, back) {
+  const st = store.states[printer.id];
+  const nav = ui.navBar({ title: 'Filament & Kalibrierung', left: back });
+  if (!st?.status) {
+    return { nav, body: st?.error ? h('p', { class: 'callout-line c-red pad' }, icon('xmark-octagon'), h('span', null, st.error)) : ui.spinner('Verbinde …', 'pad') };
+  }
+  const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
+  return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
+    safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
 }

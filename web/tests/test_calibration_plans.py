@@ -118,6 +118,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["saved"]["value"], 0.98)
         self.assertEqual(data["pending"], [])
         self.assertEqual(st.overrides("snapmakerU1", "PETG"), {"filament_flow_ratio": "0.98"})
+        st.add_pending({"id": "cabcdefabcdef", "kind": "flow", "material": "PLA", "printerModel": "snapmakerU1", "head": 0,
+                        "steps": p["steps"], "note": "", "name": "y", "jobId": "j", "at": 0})
+        r = await client.delete("/api/calibration/tests/cabcdefabcdef", headers=h)
+        self.assertEqual((r.status, st.pending), (200, []))
         r = await client.delete("/api/calibration/snapmakerU1/PETG/flow", headers=h)
         self.assertEqual((r.status, st.get("snapmakerU1", "PETG")), (200, {}))
 

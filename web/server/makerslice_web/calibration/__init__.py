@@ -89,11 +89,18 @@ async def remove(request: web.Request) -> web.Response:
     return web.json_response(_public(st))
 
 
+async def discard(request: web.Request) -> web.Response:
+    st: CalibrationStore = request.app[STORE]
+    await asyncio.to_thread(st.take_pending, request.match_info["tid"])
+    return web.json_response(_public(st))
+
+
 def setup(app: web.Application) -> None:
     r = app.router
     r.add_get("/api/calibration", get_all)
     r.add_post("/api/calibration/start", start)
     r.add_post("/api/calibration/result", result)
+    r.add_delete("/api/calibration/tests/{tid:c[0-9a-f]{12}}", discard)
     r.add_delete("/api/calibration/{printer:[A-Za-z0-9]{1,40}}/{material:[A-Za-z0-9-]{1,20}}/{kind:[A-Za-z]{1,30}}", remove)
 
 
