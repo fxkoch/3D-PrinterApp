@@ -5,7 +5,7 @@
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as act from '../actions.js';
-import { changed, resource } from '../store.js';
+import { changed, resource, store } from '../store.js';
 import { post } from '../api.js';
 
 const MIN_NOZZLE = 170;
@@ -84,7 +84,7 @@ export function filamentPanel(printer, st) {
       const top = ['v2', 'ace2k'].includes((u.kind || '').toLowerCase()) ? 65 : 55;
       content.push(h('div', { class: 'row-toggle' }, h('span', null, `${u.model} ${u.index + 1}`, u.drying ? h('span', { class: 't-caption secondary' }, ` · ${Math.round(u.dryingTarget ?? 0)} °C, noch ${Math.round(u.dryingRemainingMinutes ?? 0)} min`) : null),
         u.drying
-          ? ui.button('Aus', { size: 'sub', tone: 'gray', disabled: busy, onClick: () => act.command(printer, { command: 'aceDry', unit: u.index, on: false }, 'Trocknen aus') })
+          ? ui.button('Aus', { size: 'sub', tone: 'gray', disabled: busy || printing, onClick: () => act.command(printer, { command: 'aceDry', unit: u.index, on: false }, 'Trocknen aus') })
           : ui.button('4 h trocknen', { size: 'sub', tone: 'gray', disabled: busy || printing, onClick: async () => {
             const t = Math.min(45, top);
             if (await ask(`${u.model} ${u.index + 1} trocknen?`, `${t} °C für 4 Stunden (PLA/PETG). Die Box wird warm.`, 'Trocknen')) act.command(printer, { command: 'aceDry', unit: u.index, on: true, temperature: t, minutes: 240 }, 'Trocknen');
@@ -96,7 +96,7 @@ export function filamentPanel(printer, st) {
 
 export function calibrationPanel(printer, st) {
   const s = st.status;
-  if (!s || !st.capabilities?.autoCalibrate) return null;
+  if (!s || !st.capabilities?.autoCalibrate || store.session.user?.role === 'member') return null;   // owner only (server enforces)
   const steps = st.capabilities.calibrationSteps ?? [];
   const busy = act.isBusy(printer.id);
   const blocked = busy || s.isActive || s.state === 'printing' || s.state === 'paused';

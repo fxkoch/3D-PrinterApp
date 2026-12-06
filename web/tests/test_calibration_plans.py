@@ -71,7 +71,7 @@ class StoreTests(unittest.TestCase):
             again = CalibrationStore(Path(d))
             again.load()
             self.assertEqual(again.overrides("snapmakerU1", "PETG"),
-                             {"nozzle_temperature": "250", "nozzle_temperature_initial_layer": "250",
+                             {"nozzle_temperature": "250",
                               "filament_flow_ratio": "0.96", "pressure_advance": "0.035", "enable_pressure_advance": "1"})
             self.assertEqual(again.overrides("kobraS1", "PETG"), {})
             again.remove("snapmakerU1", "PETG", "flow")

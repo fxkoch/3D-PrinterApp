@@ -24,6 +24,9 @@ import re
 import time
 from pathlib import Path
 
+_SAVE_LOCK = __import__('threading').Lock()   # saves run from worker threads and the loop
+
+
 from aiohttp import web
 
 from .errors import ApiError, invalid
@@ -32,6 +35,7 @@ log = logging.getLogger("makerslice.users")
 
 LOGIN_RE = re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}$|^[A-Za-z0-9._-]{1,64}$")
 OWNER_ONLY = [
+    ("DELETE", re.compile(r"/api/log")),
     ("POST", re.compile(r"/api/printers(/test)?")),
     ("PUT", re.compile(r"/api/printers/[^/]+")),
     ("DELETE", re.compile(r"/api/printers/[^/]+")),
@@ -76,13 +80,14 @@ class Users:
 
     def save(self) -> None:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_name(".users.json.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "owner": self.owner, "members": self.members}, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+        tmp = self.path.with_name(".users.json.tmp" + '.' + __import__('secrets').token_hex(4))
+        with _SAVE_LOCK:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "owner": self.owner, "members": self.members}, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
 
     def member(self, login: str) -> dict | None:
         return next((m for m in self.members if m["login"].lower() == login.lower()), None)
@@ -139,6 +144,14 @@ def _guest_role(request: web.Request, login: str) -> str | None:
     if g is None or not access.store.usable(g) or g["rights"] != "full":
         return None
     return "member"
+
+
+async def _command_name(request: web.Request) -> str | None:
+    try:
+        body = json.loads(await request.read() or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return body.get("command") if isinstance(body, dict) else None
 
 
 def _owner_only(method: str, path: str) -> bool:
@@ -217,6 +230,9 @@ async def users_middleware(request: web.Request, handler):
     if role == "owner":
         return await handler(request)
     if _owner_only(request.method, request.path):
+        raise ApiError(403, "owner_only", OWNER_ONLY_TEXT)
+    if request.method == "POST" and request.path.endswith("/command") and await _command_name(request) == "calibrate":
+        # Rewrites the printer's calibration (SAVE_CONFIG, nozzle offsets without plate): maintenance, owner only.
         raise ApiError(403, "owner_only", OWNER_ONLY_TEXT)
     if not guest and users.new_device(login, request.headers.get("User-Agent", "")):
         await _notify(request.app, "info", f"Nutzer {user.get('name') or login}: neues Gerät",

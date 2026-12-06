@@ -118,14 +118,16 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
     if "offsets" in steps and ("mesh" in steps or "pa" in steps):
         # The U1 measures nozzle offsets WITHOUT the build plate (it probes into the hole at x13 y233);
         # the bed mesh and pressure advance need the plate. Two separate runs.
-        raise invalid("Düsenversatz wird ohne Druckplatte gemessen, Bett und Pressure Advance mit Platte – bitte "
-                      "getrennt starten.", "steps")
+        raise invalid("Düsenversatz misst der U1 ohne Druckplatte und am besten mit leeren Köpfen; Bett braucht die "
+                      "Platte, Pressure Advance geladene Köpfe – bitte getrennt starten.", "steps")
     bed = body.get("bedTemperature", 55)
     if bed not in BED_TEMPS or isinstance(bed, bool):
         raise invalid("Erlaubt: 55, 70 oder 100 °C.", "bedTemperature")
-    heads = [i for i, h in enumerate(s.ace.headSlots if s.ace else []) if h is not None and h.present][:4]
+    # Soft TPU/PEBA has no machine PA measurement on the U1 – skip those heads.
+    heads = [i for i, h in enumerate(s.ace.headSlots if s.ace else []) if h is not None and h.present
+             and not (h.material or "").upper().startswith(("TPU", "PEBA"))][:4]
     if "pa" in steps and not heads:
-        raise _not_now("Für Pressure Advance muss mindestens ein Kopf Filament geladen haben.")
+        raise _not_now("Für Pressure Advance muss mindestens ein Kopf Filament (nicht TPU) geladen haben.")
     tools = max(1, len(s.tools))
     return "Kalibrieren", "Automatische Kalibrierung: " + ", ".join(CAL_STEPS[k] for k in steps), \
         lambda d: _calibrate(rt, d, steps, bed, heads, tools)
@@ -134,9 +136,18 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
 async def _calibrate(rt, d, steps: list[str], bed: int, heads: list[int], tools: int) -> None:
     script: list[tuple[str, str, float]] = [("Referenzfahrt", "G28", 300)]
     if "offsets" in steps:
+        # As the display does it: plate must be off, every nozzle heated, purged/brushed clean and cooled, then
+        # probed (XYZ_OFFSET_CALIBRATE_ALL saves the result), finally heaters off and Z up.
+        script.append(("Prüfen, ob die Druckplatte abgenommen ist", "DETECT_BED_PLATE PRESENCE=0", 120))
+        script.append(("Düsen vorheizen", "_EXTRUDER_OFFSET_ACTION_PREHEAT", 600))
+        for t in range(tools):
+            script.append((f"Düse {t + 1} reinigen", f"_EXTRUDER_OFFSET_ACTION_HEAT_T{t} HEAT_TEMP=200\n"
+                           f"_EXTRUDER_OFFSET_ACTION_AUTO_CLEAN_T{t}\n_EXTRUDER_OFFSET_ACTION_WAIT_COOL_T{t} TEMP=140", 900))
         script.append((CAL_STEPS["offsets"], "XYZ_OFFSET_CALIBRATE_ALL", ACE_TIMEOUT))
+        script.append(("Abschluss", "_EXTRUDER_OFFSET_ACTION_EXIT", 120))
     if "mesh" in steps:
-        script.append((f"{CAL_STEPS['mesh']} (Bett {bed} °C)", f"AUTO_BED_MESH_CALIBRATE TEMP={bed} PAUSE_TIME=60000",
+        script.append(("Prüfen, ob die Druckplatte liegt", "DETECT_BED_PLATE", 120))
+        script.append((f"{CAL_STEPS['mesh']} (Bett {bed} °C)", f"AUTO_BED_MESH_CALIBRATE TEMP={bed}",
                        ACE_TIMEOUT))
         script.append(("Bettprofil sichern", "BED_MESH_PROFILE SAVE=default", 30))
     if "pa" in steps:

@@ -20,6 +20,9 @@ import secrets
 import time
 from pathlib import Path
 
+_SAVE_LOCK = __import__('threading').Lock()   # saves run from worker threads and the loop
+
+
 MAX_DAYS = 90
 RIGHTS = ("view", "control", "full")
 MIN_PASSWORD = 10
@@ -69,13 +72,14 @@ class GuestStore:
 
     def save(self) -> None:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_name(".guests.json.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 2, "guests": self.guests}, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+        tmp = self.path.with_name(".guests.json.tmp" + '.' + __import__('secrets').token_hex(4))
+        with _SAVE_LOCK:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"version": 2, "guests": self.guests}, f, ensure_ascii=False, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
 
     # --- queries -------------------------------------------------------------------------------------------------------
     def get(self, gid: str) -> dict | None:

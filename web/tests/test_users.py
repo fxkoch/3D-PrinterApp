@@ -131,3 +131,11 @@ class GuestMemberTests(UsersCase):
         self.assertEqual(status, 403, "only rights 'full' open the website")
         status, data = await self.call(OWNER, "GET", "/api/users")
         self.assertFalse(any(x.startswith("zugang:") for x in data["denied"]), "guest logins are not listed as denied")
+
+
+class OwnerOnlyExtraTests(UsersCase):
+    async def test_member_cannot_clear_log_or_calibrate(self):
+        status, data = await self.call(LENA, "DELETE", "/api/log")
+        self.assertEqual((status, data["error"]["code"]), (403, "owner_only"))
+        status, data = await self.call(LENA, "POST", "/api/printers/p1/command", {"command": "calibrate", "steps": ["mesh"]})
+        self.assertEqual((status, data["error"]["code"]), (403, "owner_only"))

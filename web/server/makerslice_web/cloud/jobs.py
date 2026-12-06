@@ -277,6 +277,9 @@ class SliceManager:
             extra = []
             for k, f in enumerate(s["filaments"]):
                 o = self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {}
+                if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
+                    # PA measured by the printer / multiACE per spool must not be replaced by the profile default.
+                    o["enable_pressure_advance"] = "0"
                 if calib and k == s["head"]:
                     o.update(calib["filament"])
                 extra.append(o)
@@ -386,7 +389,11 @@ class SliceManager:
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             await asyncio.sleep(self.poll_interval)
-            run = await gh.find_run(job.id)
+            try:
+                run = await gh.find_run(job.id)
+            except ApiError as e:   # one failed lookup (network, rate limit) must not kill the job
+                log.warning("Cloud-Lauf nicht abfragbar: %s", e.message)
+                continue
             if run is None:
                 continue
             if isinstance(run.get("html_url"), str):

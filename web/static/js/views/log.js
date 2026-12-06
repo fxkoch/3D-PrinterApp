@@ -55,7 +55,7 @@ export function logView({ printerId, back }) {
       left: back,
       right: ui.navGroup(
         ui.navIcon('share', 'Protokoll teilen', () => share(printerId)),
-        ui.navIcon('trash', 'Protokoll leeren', clearAll)),
+        store.session.user?.role !== 'member' && ui.navIcon('trash', 'Protokoll leeren', clearAll)),
     }),
     body: h('div', null,
       h('h2', { class: 'large-title t-large-title' }, 'Protokoll'),

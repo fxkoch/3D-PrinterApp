@@ -8,6 +8,9 @@ import os
 import time
 from pathlib import Path
 
+_SAVE_LOCK = __import__('threading').Lock()   # saves run from worker threads and the loop
+
+
 from .plans import KINDS, material_key
 
 ORCA_KEYS = {"temperature": "nozzle_temperature", "flow": "filament_flow_ratio",
@@ -30,11 +33,12 @@ class CalibrationStore:
 
     def save(self) -> None:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = self.path.with_name(".calibration.json.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "results": self.results, "pending": self.pending}, f, indent=1)
-        os.replace(tmp, self.path)
+        tmp = self.path.with_name(".calibration.json.tmp" + '.' + __import__('secrets').token_hex(4))
+        with _SAVE_LOCK:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "results": self.results, "pending": self.pending}, f, indent=1)
+            os.replace(tmp, self.path)
 
     def put(self, printer: str, material: str, kind: str, value: float) -> None:
         if kind not in KINDS or not isinstance(value, (int, float)) or isinstance(value, bool):
@@ -72,8 +76,6 @@ class CalibrationStore:
         for kind, value in self.get(printer, material).items():
             key = ORCA_KEYS[kind]
             out[key] = str(int(value)) if kind == "temperature" else f"{value:g}"
-            if kind == "temperature":
-                out["nozzle_temperature_initial_layer"] = str(int(value))
             if kind == "pressureAdvance":
                 out["enable_pressure_advance"] = "1"
         return out

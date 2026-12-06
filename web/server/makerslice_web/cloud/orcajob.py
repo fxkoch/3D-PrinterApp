@@ -104,7 +104,9 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         process.pop("brim_width", None)
     job = {
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
-        "process": {**process, **(process_extra or {})}, "machine": {},
+        "process": {**process, **(process_extra or {})},
+        # U1: Auto Lift trips the XY travel limit (error 0003-0522-000x-0013) – community and Snapmaker advice.
+        "machine": {"z_hop_types": "Normal Lift"} if s["printerModel"] == "snapmakerU1" else {},
         "filaments": [{"preset": "", "type": f["type"],
                        "overrides": {**((filament_extra or [])[i] if i < len(filament_extra or []) else {}),
                                      "filament_type": f["type"], "filament_colour": f["color"].upper()}}

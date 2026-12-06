@@ -146,6 +146,7 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         steps = [_step(i, round(flow_ratio * (1 + d) * 1000) / 1000, f"{d * 100:+.0f} %", i * tier, (i + 1) * tier)
                  for i, d in enumerate(deltas)]
         process.update({"top_shell_layers": "6", "bottom_shell_layers": "4", "sparse_infill_density": "15%", "wall_loops": "2"})
+        filament["filament_flow_ratio"] = f"{flow_ratio:g}"   # the base the steps (and the stored value) refer to
         layer = [(0.0 if i == 0 else st["zFrom"] + 0.01, [f"M221 S{round(100 * (1 + deltas[i]))}"]) for i, st in enumerate(steps)]
         footer = ["M221 S100"]
         mesh, name = staircase(len(steps), tier), "Fluss-Treppe"
