@@ -55,6 +55,7 @@ export function openSlice(itemId, { onClose }) {
   let F = null;
   let fetched = null;
   let submitting = false;
+  let slicedSig = null;   // settings of the job shown in the bar – changed settings offer a new slice
   // Attach to a job for this model that is still running (sheet opened again).
   let jobId = Object.values(store.features.sliceJobs).filter((j) => j.itemId === itemId && ACTIVE.includes(j.state))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]?.id ?? null;
@@ -128,9 +129,13 @@ export function openSlice(itemId, { onClose }) {
     return `${fmt.decimal(q?.layerHeight ?? 0.2, 2)} mm Schichten · ${F.wallLoops} ${F.wallLoops === 1 ? 'Wand' : 'Wände'} · ${F.infillDensity} % ${pat}`;
   }
 
+  const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.filaments]);
+  const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
+
   async function submit(item) {
     if (submitting) return;
-    submitting = true; render();
+    submitting = true; slicedSig = sig(); render();
     const needs = new Set(needed(item));
     const body = {
       itemId, printerModel: F.printerModel, printerId: F.printerId, plate: is3mf(item) ? F.plate : 1,
@@ -211,7 +216,7 @@ export function openSlice(itemId, { onClose }) {
       }
     } else {
       parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
-        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: String(i + 1) })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
+        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: `${i + 1}${F.filaments[i] ? ` ${F.filaments[i].type}` : ''}` })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
     }
     return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);
   }
@@ -301,6 +306,12 @@ export function openSlice(itemId, { onClose }) {
           ui.plain('Abbrechen', { onClick: () => cancelJob(job) })),
         url && h('a', { class: 'plain t-caption', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Lauf auf GitHub ansehen'));
     }
+    const changed = job && !ACTIVE.includes(job.state) && slicedSig && slicedSig !== sig();
+    if (changed) {
+      return h('div', { class: 'bar-content' },
+        h('p', { class: 'note-line' }, icon('info'), h('span', null, `Einstellungen geändert (${matText(item)}) – der fertige G-Code passt nicht mehr.`)),
+        ui.button('Neu slicen', { iconName: 'slice', prominent: true, size: 'large', wide: true, disabled: submitting || !!item.busy, onClick: () => submit(item) }));
+    }
     if (job && job.state === 'failed') {
       return h('div', { class: 'bar-content' },
         h('p', { class: 'callout-line c-red' }, icon('xmark-octagon'), h('span', { class: 'prewrap' }, job.error?.message || job.text)),
@@ -320,7 +331,7 @@ export function openSlice(itemId, { onClose }) {
           ui.metric('clock', 'Druckzeit', res.seconds != null ? fmt.duration(res.seconds) : null),
           ui.metric('scale', 'Filament', fmt.grams(res.grams)),
           ui.metric('layers', 'Schichten', res.layers != null ? String(res.layers) : null)),
-        h('p', { class: 't-caption2 secondary' }, `Gesliced mit OrcaSlicer (Cloud) · in der Bibliothek als „${res.fileName}“`),
+        h('p', { class: 't-caption2 secondary' }, `Gesliced mit OrcaSlicer (Cloud) · ${slicedSig ? `${matText(item)} · ` : ''}in der Bibliothek als „${res.fileName}“`),
         res.warnings?.length > 0 && h('div', null, ui.plain(`${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} von OrcaSlicer`, {
           cls: 't-footnote', iconName: 'info',
           onClick: () => ui.alertDialog({ title: 'Hinweise von OrcaSlicer', build: () => h('ul', { class: 'warn-list t-footnote' }, res.warnings.map((w) => h('li', null, w))) }),
@@ -336,6 +347,7 @@ export function openSlice(itemId, { onClose }) {
     const tooMany = is3mf(item) && (item.projectFilaments?.length ?? 0) > 4;
     return h('div', { class: 'bar-content' },
       other && h('p', { class: 'note-line' }, icon('info'), h('span', null, 'Es wird schon ein Modell in der Cloud geslict. Bitte warten, bis es fertig ist.')),
+      h('p', { class: 't-caption secondary' }, `Druckt mit ${matText(item)}`),
       ui.button('In der Cloud slicen', {
         iconName: 'slice', prominent: true, size: 'large', wide: true,
         disabled: submitting || !cfg?.configured || tooMany || other || !!item.busy, onClick: () => submit(item),

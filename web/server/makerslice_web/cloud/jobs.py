@@ -322,7 +322,9 @@ class SliceManager:
                     if not moved:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
-            name, file_name = orcajob.result_name(it["name"], s["quality"])
+            mats = sorted({f["type"] for f in s["filaments"]}) if it["format"] not in ("stl", "obj") else \
+                [s["filaments"][s["head"]]["type"]]
+            name, file_name = orcajob.result_name(it["name"], s["quality"], "+".join(mats))
             grams = None
             if isinstance(info.get("filament_g"), str):
                 vals = []

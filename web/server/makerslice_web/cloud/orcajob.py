@@ -129,8 +129,8 @@ def settings_text(s: dict) -> str:
     return f"{h} mm · {walls} · {s['infillDensity']} % {pattern} · {support} · {'mit Brim' if s['brim'] else 'ohne Brim'}"
 
 
-def result_name(model_name: str, quality: str) -> tuple[str, str]:
-    """(library name, file name): „‹Modellname›_‹0.20›mm“."""
-    tag = f"{layer_height(quality):.2f}mm"
+def result_name(model_name: str, quality: str, material: str | None = None) -> tuple[str, str]:
+    """(library name, file name): „‹Modellname›_‹Material›_‹0.20›mm“ (material: what the model prints with)."""
+    tag = (f"{re.sub(r'[^A-Za-z0-9+-]', '', material)}_" if material else "") + f"{layer_height(quality):.2f}mm"
     base = re.sub(r"[^A-Za-z0-9 ._()+\-äöüÄÖÜß]", "_", model_name).strip(" .")[:80] or "Modell"
     return f"{model_name[:110]}_{tag}", f"{base}_{tag}.gcode"
