@@ -59,10 +59,11 @@ def _box(x0, y0, z0, x1, y1, z1) -> list[tuple]:
     return out
 
 
-def pillar_tower(segments: int, segment: float) -> list[tuple]:
-    """Two pillars with a bridge on top of every segment: shows stringing (gap) and bridging (span)."""
+def pillar_tower(segments: int, segment: float, base: bool = False) -> list[tuple]:
+    """Two pillars with a bridge on top of every segment: shows stringing (gap) and bridging (span).
+    base: a 0.6 mm plate under both pillars – ASA/ABS shrink and tear the small pillars off the brim otherwise."""
     gap, pillar, depth = 20.0, 8.0, 10.0
-    tris = []
+    tris = _box(-3, -3, 0, 2 * pillar + gap + 3, depth + 3, 0.6) if base else []
     for i in range(segments):
         z0, z1 = i * segment, (i + 1) * segment
         tris += _box(0, 0, z0, pillar, depth, z1)
@@ -123,7 +124,7 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
     key = material_key(material)
     nozzle, t_min, t_max = MATERIAL_TEMPS[key]
     process = {"enable_support": "0", "enable_prime_tower": "0", "ironing_type": "no ironing", "spiral_mode": "0",
-               "brim_type": "outer_only", "brim_width": "8" if is_warp_prone(key) else "4",
+               "brim_type": "outer_only", "brim_width": "8" if is_warp_prone(key) else "4", "brim_object_gap": "0",
                "layer_height": "0.2", "initial_layer_print_height": "0.2"}
     filament: dict = {}
     layer: list[tuple[float, list[str]]] = []
@@ -138,7 +139,7 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         filament.update({"nozzle_temperature": str(temps[0]), "nozzle_temperature_initial_layer": str(temps[0])})
         layer = [(st["zFrom"] - LAYER, [f"M104 S{int(st['value'])}"]) for st in steps[1:]]
         footer = ["M104 S0"]
-        mesh, name = pillar_tower(len(steps), seg), "Temperaturturm"
+        mesh, name = pillar_tower(len(steps), seg, base=is_warp_prone(key)), "Temperaturturm"
         note = f"7 Stufen von {temps[0]} °C (unten) bis {temps[6]} °C (oben), alle 8 mm."
     elif kind == "flow":
         deltas = [-0.08, -0.06, -0.04, -0.02, 0, 0.02, 0.04, 0.06, 0.08]
@@ -169,7 +170,7 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         steps = [_step(i, v, f"{v:.1f} mm", i * seg, (i + 1) * seg) for i, v in enumerate(values)]
         # A known retraction length the post-processor can find, no z-hop and no wipe (they hide the stringing).
         filament.update({"filament_retraction_length": f"{RETRACT_MARK}", "filament_z_hop": "0", "filament_wipe": "0"})
-        mesh, name = pillar_tower(len(steps), seg), "Rückzug-Turm"
+        mesh, name = pillar_tower(len(steps), seg, base=is_warp_prone(key)), "Rückzug-Turm"
         note = f"{len(steps)} Stufen von {values[0]:.1f} mm (unten) bis {values[-1]:.1f} mm (oben), alle 8 mm."
     else:  # maxFlow
         targets = [6.0 + 2 * i for i in range(11)]
