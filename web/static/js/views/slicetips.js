@@ -35,19 +35,31 @@ export function tipsFor(r, F) {
     out.push({ id: 'too-large', title: 'Modell ist größer als das Druckbett', info: true,
       detail: `${sx} × ${sy} × ${sz} mm, das Bett hat ${bed.join(' × ')} mm. Drehen oder verkleinern – sonst schlägt das Slicen fehl.` });
   }
-  const sloped = r.overhang - r.ceiling;   // flat ceilings are usually bridges – OrcaSlicer prints those without support
-  if (sloped > Math.max(80, r.surface * 0.02)) {
-    out.push({ id: 'support', title: 'Stützen einschalten',
-      detail: `Etwa ${sloped} mm² Fläche hängen schräg steiler als 55° über. Ohne Stützen sacken sie durch. „Nur vom Druckbett“ lässt sich am leichtesten entfernen.`,
+  // Supports only where quality needs them: sloped overhangs steeper than 60° over a real area. Up to 60° and short
+  // bridges the U1 prints cleanly; flat ceilings are usually bridges.
+  const critical = r.critical ?? 0;
+  if (critical > Math.max(150, r.surface * 0.03)) {
+    out.push({ id: 'support', title: 'Stützen nötig',
+      detail: `Etwa ${critical} mm² hängen steiler als 60° über – ohne Stützen werden sie unsauber oder sacken durch. Stützen nur dort (Baumstützen, ab 60°); „Nur vom Druckbett“ lässt sich am leichtesten entfernen.`,
       applied: (f) => f.support !== 'off', apply: (f) => { f.support = 'buildPlateOnly'; } });
   } else if (r.ceiling > Math.max(600, r.surface * 0.06)) {
     out.push({ id: 'support-ceiling', title: 'Große flache Decken – Stützen prüfen', manual: true,
       detail: `${r.ceiling} mm² flache Unterseiten. Spannen sie über eine Lücke (Brücke, bis ca. 20 mm), geht es ohne Stützen; hängen sie frei in der Luft, Stützen einschalten.`,
       applied: (f) => f.support !== 'off', apply: (f) => { f.support = 'buildPlateOnly'; } });
-  } else if (r.overhang < 20) {
-    out.push({ id: 'support-off', title: 'Stützen sind unnötig',
-      detail: 'Das Modell hat kaum steile Überhänge. Ohne Stützen spart es Material und Nacharbeit.',
+  } else {
+    out.push({ id: 'support-off', title: 'Ohne Stützen',
+      detail: critical > 0 ? `Nur ${critical} mm² hängen steiler als 60° über – das druckt der U1 ohne Stützen sauber. Spart Material, Zeit und Nacharbeit.`
+        : 'Keine kritischen Überhänge (alles bis 60° oder kurze Brücken). Ohne Stützen spart es Material, Zeit und Nacharbeit.',
       applied: (f) => f.support === 'off', apply: (f) => { f.support = 'off'; } });
+  }
+  // Support contact layer of another material (app: "support-foot"): PLA under PETG and PETG under PLA do not bond.
+  const part = F.filaments?.[F.head]?.type ?? '';
+  const pair = (a, b) => (a.startsWith('PETG') && b.startsWith('PLA')) || (a.startsWith('PLA') && b.startsWith('PETG'));
+  const partner = [0, 1, 2, 3].find((i) => i !== F.head && F.filaments?.[i] && pair(part, F.filaments[i].type));
+  if (F.support !== 'off' && partner !== undefined) {
+    out.push({ id: 'support-foot', title: `Kontaktschicht aus ${F.filaments[partner].type} (Kopf ${partner + 1})`, manual: true,
+      detail: `${F.filaments[partner].type} haftet nicht an ${part}: Die Stützen lösen sich ohne Rückstände und die Unterseite wird glatt. Nur die Kontaktschicht wechselt das Material, der Rest bleibt ${part}.`,
+      applied: (f) => f.supportHead === partner, apply: (f) => { f.supportHead = partner; } });
   }
   if (r.ceiling > 50 && r.ceiling <= Math.max(600, r.surface * 0.06)) {
     out.push({ id: 'bridges', title: 'Brücken erkannt', info: true,
@@ -83,7 +95,7 @@ export function tipsFor(r, F) {
   return out;
 }
 
-const FIELDS = ['support', 'brim', 'wallLoops', 'infillPattern', 'infillDensity'];
+const FIELDS = ['support', 'supportHead', 'brim', 'wallLoops', 'infillPattern', 'infillDensity'];
 const snapshot = (F) => Object.fromEntries(FIELDS.map((k) => [k, F[k]]));
 
 // Applies every tip that fits once; returns {id: previous form values} for "Zurücknehmen".

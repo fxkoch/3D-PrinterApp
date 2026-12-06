@@ -205,7 +205,7 @@ function analyze(mesh) {
     const o = mesh.obj[t], i = t * 9;
     minZ[o] = Math.min(minZ[o], p[i + 2], p[i + 5], p[i + 8]);
   }
-  let surface = 0, footprint = 0, overhang = 0, ceiling = 0;
+  let surface = 0, footprint = 0, overhang = 0, ceiling = 0, critical = 0;
   for (let t = 0; t < mesh.n; t++) {
     const i = t * 9;
     const ux = p[i + 3] - p[i], uy = p[i + 4] - p[i + 1], uz = p[i + 5] - p[i + 2];
@@ -220,6 +220,7 @@ function analyze(mesh) {
     else if (cz < -0.82 && low > 0.3) {          // steeper than ~55° from vertical, not on the bed
       overhang += area * -cz;
       if (cz < -0.98) ceiling += area;
+      else if (cz < -0.87) critical += area * -cz; // sloped and steeper than 60°: needs support for clean quality
     }
   }
   const box = bboxOf(mesh);
@@ -242,7 +243,7 @@ function analyze(mesh) {
   }
   return {
     triangles: mesh.n, truncated: mesh.truncated, size: size.map((x) => Math.round(x * 10) / 10),
-    surface: Math.round(surface), footprint: Math.round(footprint), overhang: Math.round(overhang), ceiling: Math.round(ceiling),
+    surface: Math.round(surface), footprint: Math.round(footprint), overhang: Math.round(overhang), ceiling: Math.round(ceiling), critical: Math.round(critical),
     parts: groups ? groups.length : null, columns,
   };
 }

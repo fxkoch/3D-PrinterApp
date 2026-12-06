@@ -195,6 +195,10 @@ class SliceManager:
         if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
             raise invalid("Ungültiger Druckkopf.", "head")
         s["head"] = head
+        sh = body.get("supportHead")
+        if sh is not None and (not isinstance(sh, int) or isinstance(sh, bool) or not 0 <= sh <= 3):
+            raise invalid("Ungültiger Kopf für die Stützen.", "supportHead")
+        s["supportHead"] = sh if sh is not None and s.get("support", "off") != "off" and sh != head else None
         plate = body.get("plate", 1) if not is_mesh else 1
         if plate is None:
             plate = 1
@@ -209,7 +213,7 @@ class SliceManager:
         if not isinstance(fils, list) or len(fils) > 4:
             raise invalid("Bitte die Filamente wählen.", "filaments")
         if is_mesh:
-            used = head + 1
+            used = max(head, s["supportHead"] if s["supportHead"] is not None else 0) + 1
         else:
             used = max(1, len(it.get("projectFilaments") or []))
             if used > 4:

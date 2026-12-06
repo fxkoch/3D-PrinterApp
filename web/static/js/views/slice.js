@@ -81,7 +81,7 @@ export function openSlice(itemId, { onClose }) {
     F = {
       printerModel: model, printerId: printer?.id ?? null,
       quality: d.quality, wallLoops: d.wallLoops, infillDensity: d.infillDensity, infillPattern: d.infillPattern,
-      support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0,
+      support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0, supportHead: null,
       filaments: [null, null, null, null],
     };
     applyLoaded(item, true);
@@ -99,10 +99,10 @@ export function openSlice(itemId, { onClose }) {
 
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
   function needed(item) {
-    const n = is3mf(item) ? projectCount(item) : F.head + 1;
+    const n = is3mf(item) ? projectCount(item) : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0) + 1;
     return [0, 1, 2, 3].filter((i) => i < n);
   }
-  function used(item) { return is3mf(item) ? needed(item) : [F.head]; }
+  function used(item) { return is3mf(item) ? needed(item) : [F.head, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])]; }
 
   // Take what the printer reports; heads that must be set but are empty get PLA.
   function applyLoaded(item, chooseHead = false) {
@@ -156,7 +156,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.filaments]);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments]);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -169,6 +169,7 @@ export function openSlice(itemId, { onClose }) {
       quality: F.quality, wallLoops: F.wallLoops, infillDensity: F.infillDensity, infillPattern: F.infillPattern,
       support: F.support, brim: F.brim, plateType: F.plateType, arrange: is3mf(item) ? F.arrange : null,
       head: is3mf(item) ? 0 : F.head,
+      supportHead: !is3mf(item) && F.support !== 'off' ? F.supportHead ?? null : null,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
     };
     try {
@@ -248,6 +249,17 @@ export function openSlice(itemId, { onClose }) {
     return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);
   }
 
+  // Contact layer of the supports from another head (e.g. PLA under PETG): only with supports and another loaded head.
+  function supportMaterial(item) {
+    if (F.support === 'off' || is3mf(item)) return null;
+    const others = [0, 1, 2, 3].filter((i) => i !== F.head && F.filaments[i]);
+    if (!others.length) return null;
+    const opts = [{ id: 'same', name: `Gleiches Material (${F.filaments[F.head]?.type ?? '–'})` },
+      ...others.map((i) => ({ id: String(i), name: `Kontaktschicht aus Kopf ${i + 1}: ${F.filaments[i].type}` }))];
+    return picker('supportHead', 'Stütz-Material', F.supportHead == null ? 'same' : String(F.supportHead), opts,
+      (v) => { F.supportHead = v === 'same' ? null : Number(v); render(); });
+  }
+
   function picker(name, title, value, options, onPick) {
     const cur = options.find((o) => o.id === value);
     return h('label', { class: 'prow picker' },
@@ -292,6 +304,7 @@ export function openSlice(itemId, { onClose }) {
         })),
       ui.divider(),
       picker('support', 'Stützen', F.support, c.supports, (v) => { F.support = v; render(); }),
+      supportMaterial(item),
       ui.divider(),
       h('label', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Brim (Haftrand)'),
         ui.toggle({ checked: F.brim, label: 'Brim (Haftrand)', onChange: (v) => { F.brim = v; render(); } })),

@@ -151,3 +151,14 @@ class MaterialTipTests(unittest.TestCase):
         self.assertTrue(any("trocken" in x for x in hints))
         p2, per2, a2, _ = orcajob.material_tips({"brim": True}, [{"type": "PLA", "color": "#FFFFFF"}], [0])
         self.assertEqual((p2, per2, a2), ({}, [{}], []))
+
+
+class SupportMaterialTests(unittest.TestCase):
+    def test_support_contact_layer_of_another_head(self):
+        from makerslice_web.cloud import orcajob
+        base = {**orcajob.DEFAULTS, "printerModel": "snapmakerU1", "support": "buildPlateOnly"}
+        o = orcajob.process_overrides({**base, "supportHead": 2})
+        self.assertEqual((o["support_interface_filament"], o["support_filament"], o["support_top_z_distance"]), ("3", "0", "0"))
+        self.assertEqual(o["support_type"], "tree(auto)")
+        self.assertNotIn("support_interface_filament", orcajob.process_overrides({**base, "supportHead": None}))
+        self.assertNotIn("support_type", orcajob.process_overrides({**base, "support": "off", "supportHead": 2}))

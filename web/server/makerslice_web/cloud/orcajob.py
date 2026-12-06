@@ -81,6 +81,18 @@ def process_overrides(s: dict) -> dict:
     }
     if s["support"] != "off":
         o["support_type"] = "normal(auto)"
+    if s["support"] != "off":
+        # Only where it matters: supports start below overhangs flatter than 30° from horizontal (steeper than 60° from
+        # vertical) – the U1 prints everything else cleanly; tree supports touch the part at few points.
+        o.update({"support_threshold_angle": "30", "support_type": "tree(auto)"})
+    sh = s.get("supportHead")
+    if s["support"] != "off" and sh is not None:
+        # Contact layer of another material (PLA under PETG, PETG under PLA …): the two do not bond, so no gap is needed
+        # and the surface stays smooth. Body of the supports in the part's material – fewer tool changes and less waste.
+        o.update({"support_filament": "0", "support_interface_filament": str(sh + 1),
+                  "support_top_z_distance": "0", "support_bottom_z_distance": "0",
+                  "support_interface_top_layers": "3", "support_interface_bottom_layers": "0",
+                  "support_interface_spacing": "0", "enable_prime_tower": "1"})
     return o
 
 
