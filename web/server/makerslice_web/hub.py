@@ -75,6 +75,7 @@ class Runtime:
             "busy": self.busy,
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
+            "quiet": self.hub.quiet.get(self.conn.id, False),
         }
 
     def emit(self) -> None:
@@ -131,6 +132,7 @@ class Runtime:
                 self._failed(f"{UNREACHABLE_PREFIX}{e}")
             else:
                 self._received(new)
+                await self.hub.enforce_quiet(self)
             await self._collect_events()
             self.emit()
             self.hub.notify(self, "status" if self.online else "failed")
@@ -201,6 +203,14 @@ class PrinterHub:
         self.store = store
         self.eventlog = eventlog
         self._long_tasks: set[asyncio.Task] = set()
+        # Leise-Modus per printer (living room): half speed for every print until switched off. quiet.json in the
+        # state dir; the poll loop re-applies it after every print start (start G-code resets the speed factor).
+        self.quiet_path = store.path.parent / "quiet.json"
+        try:
+            self.quiet: dict[str, bool] = {k: True for k, v in json.loads(self.quiet_path.read_text()).items() if v}
+        except (OSError, ValueError, AttributeError):
+            self.quiet = {}
+        self._quiet_applied: dict[str, float] = {}
         self.allow_loopback = allow_loopback
         self.broadcast = broadcast
         self.watchers = watchers
@@ -337,6 +347,39 @@ class PrinterHub:
         await rt.poll()
         return rt
 
+    # --- Leise-Modus ------------------------------------------------------------------------------------------------
+    QUIET_PERCENT = 50
+
+    def set_quiet(self, pid: str, on: bool) -> None:
+        if on:
+            self.quiet[pid] = True
+        else:
+            self.quiet.pop(pid, None)
+        with contextlib.suppress(OSError):
+            tmp = self.quiet_path.with_name(".quiet.json.tmp")
+            tmp.write_text(json.dumps(self.quiet))
+            tmp.replace(self.quiet_path)
+
+    async def enforce_quiet(self, rt: Runtime) -> None:
+        """While the mode is on and a print runs: keep it at half speed (Bambu: speed mode "Leise")."""
+        s = rt.status
+        if not self.quiet.get(rt.conn.id) or s is None or s.state != "printing" or rt.command_lock.locked():
+            return
+        if time.monotonic() - self._quiet_applied.get(rt.conn.id, 0) < 20:
+            return
+        speed = rt.driver.capabilities(s)["speed"]
+        try:
+            if speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - self.QUIET_PERCENT) > 2):
+                self._quiet_applied[rt.conn.id] = time.monotonic()
+                await rt.driver.set_speed_percent(self.QUIET_PERCENT)
+                self.eventlog.add("info", f"Leise-Modus: Tempo {self.QUIET_PERCENT} %", rt.conn.name, rt.conn.id)
+            elif speed == "modes" and s.speedMode != 1:
+                self._quiet_applied[rt.conn.id] = time.monotonic()
+                await rt.driver.set_speed_mode(1)
+                self.eventlog.add("info", "Leise-Modus: Tempo-Stufe Leise", rt.conn.name, rt.conn.id)
+        except PrinterError as e:
+            log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+
     # --- commands (API.md 5) ---------------------------------------------------------------------------------------
     async def command(self, pid: str, body: dict) -> Runtime:
         rt = self.runtime(pid)
@@ -393,7 +436,7 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", *machine_ops.COMMANDS}
+                 "speedPercent", "startFile", "quiet", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile") and body.get("confirm") is not True:
@@ -404,6 +447,25 @@ class PrinterHub:
         caps = rt.driver.capabilities(s)
         if cmd in machine_ops.COMMANDS:
             return machine_ops.plan(rt, body)
+        if cmd == "quiet":
+            on = body.get("on")
+            if not isinstance(on, bool):
+                raise invalid("Ungültiger Wert.", "on")
+            if caps["speed"] == "none":
+                raise ApiError(409, "unsupported", "Dieser Drucker lässt sich nicht langsamer stellen.")
+
+            async def quiet(d: Driver) -> None:
+                self.set_quiet(rt.conn.id, on)
+                self._quiet_applied.pop(rt.conn.id, None)
+                if s.state == "printing" or s.state == "paused":
+                    if caps["speed"] == "percent":
+                        await d.set_speed_percent(self.QUIET_PERCENT if on else 100)
+                    else:
+                        await d.set_speed_mode(1 if on else 2)
+            return ("Leise-Modus", f"Leise-Modus {'an – halbes Tempo für jeden Druck' if on else 'aus – normales Tempo'}",
+                    quiet)
+        if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id):
+            self.set_quiet(rt.conn.id, False)   # a speed chosen by hand ends the Leise-Modus
 
         def not_now(message: str) -> ApiError:
             return ApiError(409, "not_allowed_now", message)

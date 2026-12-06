@@ -271,6 +271,15 @@ function devicePanel(printer, st) {
     if (sl) cells.push(ui.metric('speedometer', 'Tempo', sl));
     if (cells.length) content.push(h('div', { class: 'grid3' }, cells));
   }
+  if (caps.speed && caps.speed !== 'none') {
+    // Leise-Modus (living room): half speed for every print until switched off – the hub re-applies it at each start.
+    if (content.length) content.push(ui.divider());
+    content.push(h('label', { class: 'row-toggle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)'),
+      ui.toggle({ checked: !!st.quiet, disabled: act.isBusy(printer.id), label: 'Leise-Modus', onChange: (on) => act.command(printer, { command: 'quiet', on }, 'Leise-Modus') })),
+    h('p', { class: 't-caption secondary' }, st.quiet
+      ? 'An: jeder Druck läuft mit halbem Tempo – deutlich leiser, dauert etwa doppelt so lange. Gilt, bis du ihn ausschaltest.'
+      : 'Halbes Tempo für jeden Druck, bis du ihn ausschaltest – Motoren und Lüfter laufen deutlich ruhiger.'));
+  }
   const speed = speedContent(printer, st);
   if (speed) {
     if (content.length) content.push(ui.divider());

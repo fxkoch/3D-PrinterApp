@@ -119,3 +119,30 @@ class ChamberTests(unittest.TestCase):
             machine_ops.plan(runtime(state="printing"), {"command": "chamber", "on": True})
         with self.assertRaises(ApiError):
             machine_ops.plan(runtime(model="kobraS1"), {"command": "chamber", "on": True})
+
+
+class QuietModeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quiet_mode_is_kept_during_prints(self):
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        with tempfile.TemporaryDirectory() as d:
+            hub = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                             allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            sent = []
+
+            async def setp(p):
+                sent.append(p)
+            rt = NS(conn=NS(id="p1", name="U1"), command_lock=asyncio.Lock(),
+                    driver=NS(capabilities=lambda s: {"speed": "percent"}, set_speed_percent=setp),
+                    status=NS(state="printing", speedPercent=100.0, speedMode=None))
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [], "off by default")
+            hub.set_quiet("p1", True)
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [50])
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [50], "not again within 20 s")
+            again = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                               allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            self.assertTrue(again.quiet.get("p1"), "kept across restarts")
