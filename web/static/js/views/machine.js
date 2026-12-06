@@ -91,6 +91,15 @@ export function filamentPanel(printer, st) {
           } })));
     }
   }
+  if (printer.model === 'snapmakerU1' && s.purifier) {
+    content.push(ui.divider(), h('div', { class: 'subtitle' }, icon('wind'), h('span', null, 'Kammer (Haube)')),
+      h('p', { class: 't-caption secondary' }, `Haube: ${s.purifier.mode || '–'}. Für ASA/ABS 15–20 Minuten vor dem Druck vorheizen: Bett 100 °C, die Haube wälzt die Wärme um. Das hält große Teile und Spültürme am Bett.`),
+      h('div', { class: 'btn-wrap' },
+        ui.button('Kammer vorheizen', { iconName: 'flame', size: 'sub', disabled: busy || printing, onClick: async () => {
+          if (await ask('Kammer vorheizen?', 'Das Bett heizt auf 100 °C, die Haube bleibt geschlossen und wälzt die Luft um. Danach den ASA-Druck starten.', 'Vorheizen')) act.command(printer, { command: 'chamber', on: true }, 'Kammer vorheizen');
+        } }),
+        ui.button('Aus', { size: 'sub', tone: 'gray', disabled: busy || printing, onClick: () => act.command(printer, { command: 'chamber', on: false }, 'Kammer aus') })));
+  }
   return content.length ? ui.panel('Filament bedienen', 'hexgrid', content) : null;
 }
 

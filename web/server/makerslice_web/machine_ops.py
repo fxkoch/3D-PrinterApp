@@ -20,7 +20,7 @@ EXTRUDE_STEPS = (10, 50, -10, -50)
 ACE_TIMEOUT = 1800.0
 CALIBRATE_TIMEOUT = 4 * 3600.0
 LONG = {"loadHead": ACE_TIMEOUT, "unloadHead": ACE_TIMEOUT, "aceDry": 60.0, "calibrate": CALIBRATE_TIMEOUT}
-COMMANDS = ("extrude", "loadHead", "unloadHead", "aceDry", "calibrate")
+COMMANDS = ("extrude", "loadHead", "unloadHead", "aceDry", "calibrate", "chamber")
 CAL_STEPS = {
     "offsets": "Düsenversatz der Köpfe messen (ohne Druckplatte)",
     "mesh": "Druckbett vermessen",
@@ -66,6 +66,20 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
     if s.ace is not None and s.ace.swapInProgress:
         raise _not_now("multiACE wechselt gerade Filament. Bitte warten, bis der Wechsel fertig ist.")
     driver = rt.driver
+
+    if cmd == "chamber":
+        # Snapmaker U1 top cover: preheat the chamber for ASA/ABS (bed 100 °C + cover in preheat mode, inner fan
+        # circulates the bed's heat) or switch the cover back to idle and the bed off.
+        if rt.conn.model != "snapmakerU1":
+            raise _unsupported("Kammer vorheizen gibt es für den Snapmaker U1 mit Haube.")
+        on = body.get("on")
+        if not isinstance(on, bool):
+            raise invalid("Ungültiger Wert.", "on")
+        if on:
+            return "Kammer vorheizen", "Kammer vorheizen (Bett 100 °C, Haube Vorheizen 50 °C)", \
+                lambda d: d.run_gcode("M140 S100\nSET_PURIFIER_MODE MODE=2 DESIRE_TEMP=50 FAN_SPEED=0.6", timeout=30)
+        return "Kammer aus", "Kammer vorheizen beendet", \
+            lambda d: d.run_gcode("SET_PURIFIER_MODE MODE=0\nM140 S0", timeout=30)
 
     if cmd == "extrude":
         mm = body.get("millimetres")

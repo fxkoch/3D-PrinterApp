@@ -102,6 +102,12 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
     if process["brim_type"] == "no_brim" and any(is_warp_prone(f.get("type", "")) for f in filaments):
         process["brim_type"] = "auto_brim"
         process.pop("brim_width", None)
+    if s["printerModel"] == "snapmakerU1":
+        # Prime tower that does not tip over (community + Snapmaker advice): rib walls with fillets and a wider brim,
+        # wider still for ASA/ABS/PC/PA. Only used when the job has more than one filament.
+        warp = any(is_warp_prone(f.get("type", "")) for f in filaments)
+        process.update({"wipe_tower_wall_type": "rib", "wipe_tower_extra_rib_length": "10", "wipe_tower_rib_width": "10",
+                        "wipe_tower_fillet_wall": "1", "prime_tower_brim_width": "8" if warp else "5"})
     job = {
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
         "process": {**process, **(process_extra or {})},

@@ -108,3 +108,14 @@ class MachineOpsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChamberTests(unittest.TestCase):
+    def test_chamber_preheat_and_off(self):
+        self.assertEqual(run(runtime(), {"command": "chamber", "on": True}),
+                         ["M140 S100\nSET_PURIFIER_MODE MODE=2 DESIRE_TEMP=50 FAN_SPEED=0.6"])
+        self.assertEqual(run(runtime(), {"command": "chamber", "on": False}), ["SET_PURIFIER_MODE MODE=0\nM140 S0"])
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(state="printing"), {"command": "chamber", "on": True})
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(model="kobraS1"), {"command": "chamber", "on": True})
