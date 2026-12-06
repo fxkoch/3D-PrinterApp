@@ -37,8 +37,13 @@ SPOOL_MISSING = "Der Meldungsordner von netzpi fehlt – Meldungen nur im Protok
 PICTURE_WAIT = 12.0
 
 
+END_PICTURE_EVERY, END_PICTURE_MAX_AGE = 30.0, 20 * 60.0
+
+
 class Alerts:
     def __init__(self, state_dir: Path, work_dir: Path, spool: Spool, hub, eventlog) -> None:
+        self.end_pictures: dict[str, tuple[float, bytes]] = {}   # printer id -> (time, JPEG) near the end
+        self.grabbing: set[str] = set()
         self.path = state_dir / "alerts.json"
         self.work_dir = work_dir
         self.spool = spool
@@ -97,6 +102,7 @@ class Alerts:
             return
         w = self._watch(rt)
         if event == "status" and rt.status is not None:
+            self._grab_end_picture(rt)
             alerts = w.status(rt.status, now, rt.last_command)
         elif event == "failed":
             alerts = w.failed(rt.offline_since, now)
@@ -104,6 +110,32 @@ class Alerts:
             return
         for a in alerts:
             self.raise_alert(a, w, now)
+
+    def _grab_end_picture(self, rt) -> None:
+        """Near the end of a print (last layer / 98 %) keep a fresh camera picture every 30 s: when "Druck fertig"
+        arrives the U1 has already lowered the bed and the camera only sees an empty chamber."""
+        s, pid = rt.status, rt.conn.id
+        near_end = s.state == "printing" and (
+            (s.totalLayers and s.currentLayer and s.currentLayer >= s.totalLayers - 1) or (s.progress or 0) >= 0.98)
+        if not near_end or pid in self.grabbing:
+            return
+        last = self.end_pictures.get(pid)
+        if last is not None and time.time() - last[0] < END_PICTURE_EVERY:
+            return
+        self.grabbing.add(pid)
+
+        async def grab() -> None:
+            try:
+                jpeg = await self.hub.capture_picture(pid, timeout=10)
+                if jpeg is not None and jpeg[:2] == b"\xff\xd8":
+                    self.end_pictures[pid] = (time.time(), jpeg)
+            except Exception:  # noqa: BLE001 – the message then takes a live picture
+                pass
+            finally:
+                self.grabbing.discard(pid)
+        task = asyncio.create_task(grab())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     def log_entry(self, entry: dict) -> None:
         """Console/driver errors mentioning the ACE during a print (multiACE)."""
@@ -128,11 +160,15 @@ class Alerts:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
-    async def _picture(self, pid: str) -> bytes | None:
-        try:
-            jpeg = await self.hub.capture_picture(pid, timeout=PICTURE_WAIT)
-        except Exception:  # noqa: BLE001 – a message goes out without picture
-            return None
+    async def _picture(self, pid: str, art: str = "") -> bytes | None:
+        end = self.end_pictures.pop(pid, None) if art == "finished" else None
+        if end is not None and time.time() - end[0] < END_PICTURE_MAX_AGE:
+            jpeg = end[1]      # taken during the last layer, before the bed went down
+        else:
+            try:
+                jpeg = await self.hub.capture_picture(pid, timeout=PICTURE_WAIT)
+            except Exception:  # noqa: BLE001 – a message goes out without picture
+                return None
         if jpeg is None or jpeg[:2] != b"\xff\xd8":
             return None
         if len(jpeg) <= MAX_PICTURE:
@@ -163,7 +199,7 @@ class Alerts:
             self.eventlog.add(level, f"Meldung (nur Protokoll): {short}", a.printer or "MakerSlice",
                               a.printer_id or None, alert=a.art)
             return
-        picture = await self._picture(a.printer_id) if a.printer_id else None
+        picture = await self._picture(a.printer_id, a.art) if a.printer_id else None
         try:
             name = await asyncio.to_thread(self.spool.deliver, stufe=a.stufe, art=a.art, drucker=a.printer or None,
                                            titel=a.titel, text=a.text, picture=picture)
