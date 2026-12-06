@@ -144,11 +144,26 @@ class MoonrakerDriver(Driver):
         out.sort(key=lambda f: f["modified"], reverse=True)
         return out
 
+    async def _before_print(self) -> None:
+        """Snapmaker U1: measure the bed before every print. The firmware skips BED_MESH_CALIBRATE in the start G-code
+        while its preference auto_bed_leveling is off and then prints on an old mesh – after the build plate was taken
+        off for the nozzle-offset calibration the first layer did not stick on one side (2026-12-06). The preference
+        can only be set while idle, so right before the start."""
+        if self.conn.model != "snapmakerU1":
+            return
+        try:
+            await self.run_gcode("SET_PRINT_PREFERENCES BED_LEVEL=1", timeout=15)
+        except PrinterError as e:
+            self.log("warning", f"Bettvermessung vor dem Druck nicht eingeschaltet: {e}")
+
     async def start_file(self, path: str) -> None:
+        await self._before_print()
         await self._post("/printer/print/start?filename=" + quote(path, safe="/"))
 
     async def upload(self, path: Path, name: str, start_print: bool, progress: Progress,
                      starting: Callable[[], None]) -> None:
+        if start_print:
+            await self._before_print()
         mp = MultipartFile([("root", "gcodes"), ("print", "true" if start_print else "false")], "file", name, path)
 
         def report(sent: int, total: int) -> None:
