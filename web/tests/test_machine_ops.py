@@ -143,6 +143,20 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent, [50])
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [50], "not again within 20 s")
+            hood = []
+
+            async def gcode(script, timeout=10):
+                hood.append(script)
+            rt.driver.run_gcode = gcode
+            rt.status.purifier = NS(modeId=1, exhaustBase=0.6, innerBase=0.0, desiredTemp=45.0, criticalTemp=51.0)
+            hub._quiet_applied.clear()
+            rt.status.speedPercent = 50.0
+            await hub.enforce_quiet(rt)
+            self.assertEqual(hood, ["SET_PURIFIER_MODE MODE=1 DESIRE_TEMP=45 ALARM_TEMP=51 FAN_SPEED=0.3 DYNAMIC_FAN_CONTROL=1"])
+            rt.status.purifier.exhaustBase = 0.3   # the cover may speed up itself – never pushed down again
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(len(hood), 1)
             again = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
                                allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
             self.assertTrue(again.quiet.get("p1"), "kept across restarts")

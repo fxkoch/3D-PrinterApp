@@ -151,6 +151,12 @@ class Purifier:
     exhaustPercent: float  # noqa: N815
     innerPercent: float  # noqa: N815
     filterHours: float  # noqa: N815
+    # Raw values for the Leise-Modus (not in the JSON): mode number, base fan speeds 0..1, chamber targets.
+    modeId: int = 0  # noqa: N815
+    exhaustBase: float = 0.0  # noqa: N815
+    innerBase: float = 0.0  # noqa: N815
+    desiredTemp: float = 0.0  # noqa: N815
+    criticalTemp: float = 0.0  # noqa: N815
 
     def to_json(self) -> dict:
         return {"mode": self.mode, "exhaustPercent": round(self.exhaustPercent, 1),
@@ -313,8 +319,12 @@ class PrinterStatus:
             def speed(key: str) -> float:
                 return (num((obj(p, key) or {}).get("speed")) or 0.0) * 100
             mode = num(p.get("mode"))
+            def base(key: str) -> float:
+                return num((obj(p, key) or {}).get("speed_threshold")) or 0.0
             self.purifier = Purifier(PURIFIER_MODES.get(int(mode or 0), "?"), speed("exhaust_fan"), speed("inner_fan"),
-                                     (num(p.get("inner_fan_work_time")) or 0.0) / 3600)
+                                     (num(p.get("inner_fan_work_time")) or 0.0) / 3600, int(mode or 0),
+                                     base("exhaust_fan"), base("inner_fan"), num(p.get("desired_chamber_temp")) or 0.0,
+                                     num(p.get("critical_chamber_temp")) or 0.0)
         if (led := obj(status, "led cavity_led")) is not None:
             data = arr(led, "color_data")
             if data and isinstance(data[0], list):

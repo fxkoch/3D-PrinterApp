@@ -277,8 +277,8 @@ function devicePanel(printer, st) {
     content.push(h('label', { class: 'row-toggle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)'),
       ui.toggle({ checked: !!st.quiet, disabled: act.isBusy(printer.id), label: 'Leise-Modus', onChange: (on) => act.command(printer, { command: 'quiet', on }, 'Leise-Modus') })),
     h('p', { class: 't-caption secondary' }, st.quiet
-      ? 'An: jeder Druck läuft mit halbem Tempo – deutlich leiser, dauert etwa doppelt so lange. Gilt, bis du ihn ausschaltest.'
-      : 'Halbes Tempo für jeden Druck, bis du ihn ausschaltest – Motoren und Lüfter laufen deutlich ruhiger.'));
+      ? 'An: jeder Druck läuft mit halbem Tempo und die Haube mit 30 % Lüfter – deutlich leiser, dauert etwa doppelt so lange. Wird es in der Kammer zu warm, dreht die Haube selbst wieder hoch. Gilt, bis du ihn ausschaltest.'
+      : 'Halbes Tempo und leiser Haubenlüfter für jeden Druck, bis du ihn ausschaltest.'));
   }
   const speed = speedContent(printer, st);
   if (speed) {

@@ -377,8 +377,31 @@ class PrinterHub:
                 self._quiet_applied[rt.conn.id] = time.monotonic()
                 await rt.driver.set_speed_mode(1)
                 self.eventlog.add("info", "Leise-Modus: Tempo-Stufe Leise", rt.conn.name, rt.conn.id)
+            await self._quiet_hood(rt)
         except PrinterError as e:
             log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+
+    QUIET_HOOD = 0.3
+
+    async def _quiet_hood(self, rt: Runtime) -> None:
+        """Snapmaker U1 top cover: lower the base speed of its fan to 30 % – the start G-code sets 60 %. In the cooling
+        mode (PLA/PETG) the cover keeps its own temperature control: it still speeds up above the target and alarms
+        at the critical temperature, so the chamber cannot overheat. Only the base speed is checked, never the speed
+        the cover raised itself."""
+        p = getattr(rt.status, "purifier", None)
+        if p is None or not hasattr(rt.driver, "run_gcode"):
+            return
+        q = self.QUIET_HOOD
+        if p.modeId == 1 and p.exhaustBase > q + 0.05:
+            gcode = (f"SET_PURIFIER_MODE MODE=1 DESIRE_TEMP={p.desiredTemp or 45:g} ALARM_TEMP={p.criticalTemp or 51:g} "
+                     f"FAN_SPEED={q} DYNAMIC_FAN_CONTROL=1")
+        elif p.modeId in (2, 3) and p.innerBase > q + 0.05:
+            gcode = f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp:g} FAN_SPEED={q}"
+        else:
+            return
+        self._quiet_applied[rt.conn.id] = time.monotonic()
+        await rt.driver.run_gcode(gcode, timeout=30)
+        self.eventlog.add("info", f"Leise-Modus: Haubenlüfter {int(q * 100)} %", rt.conn.name, rt.conn.id)
 
     # --- commands (API.md 5) ---------------------------------------------------------------------------------------
     async def command(self, pid: str, body: dict) -> Runtime:
@@ -462,6 +485,12 @@ class PrinterHub:
                         await d.set_speed_percent(self.QUIET_PERCENT if on else 100)
                     else:
                         await d.set_speed_mode(1 if on else 2)
+                    p = s.purifier
+                    if not on and p is not None and p.modeId in (1, 2, 3) and hasattr(d, "run_gcode"):
+                        # back to the start G-code's 60 % (cooling mode keeps its temperature control)
+                        extra = (f" ALARM_TEMP={p.criticalTemp or 51:g} DYNAMIC_FAN_CONTROL=1" if p.modeId == 1 else "")
+                        await d.run_gcode(f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp or 45:g} "
+                                          f"FAN_SPEED=0.6{extra}", timeout=30)
             return ("Leise-Modus", f"Leise-Modus {'an – halbes Tempo für jeden Druck' if on else 'aus – normales Tempo'}",
                     quiet)
         if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id):
