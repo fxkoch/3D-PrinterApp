@@ -179,6 +179,7 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
                         "wipe_tower_fillet_wall": "1", "prime_tower_brim_width": "8" if warp else "5"})
     job = {
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
+        "keepPositions": bool(s.get("placement")),
         "process": {**process, **(process_extra or {})},
         # U1: Auto Lift trips the XY travel limit (error 0003-0522-000x-0013) – community and Snapmaker advice.
         "machine": {"z_hop_types": "Normal Lift"} if s["printerModel"] == "snapmakerU1" else {},
@@ -197,6 +198,9 @@ def settings_text(s: dict) -> str:
     support = {"off": "Stützen aus", "buildPlateOnly": "Stützen vom Druckbett", "everywhere": "Stützen überall"}[s["support"]]
     n = len(s.get("options") or {})
     extra = f" · {n} Experten-Einstellung{'en' if n != 1 else ''}" if n else ""
+    k = len(s.get("placement") or [])
+    if k:
+        extra = f" · {k} {'Objekt' if k == 1 else 'Objekte'} selbst angeordnet" + extra
     return f"{h} mm · {walls} · {s['infillDensity']} % {pattern} · {support} · {'mit Brim' if s['brim'] else 'ohne Brim'}{extra}"
 
 

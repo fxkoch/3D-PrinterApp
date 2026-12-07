@@ -4,7 +4,7 @@
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 
-const BED = { snapmakerU1: [270, 270, 270], kobraS1: [250, 250, 250] };
+export const BED = { snapmakerU1: [270, 270, 270], kobraS1: [250, 250, 250] };
 const LINE = 0.42;
 
 export function canAnalyze(item) {

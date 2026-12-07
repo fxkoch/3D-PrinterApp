@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import logging
 import re
 import shutil
@@ -238,7 +239,46 @@ class SliceManager:
             s["options"] = orcajob.expert_options(body.get("options"), printer)
         except ValueError as e:
             raise invalid(e.args[1], f"options.{e.args[0]}") from None
+        s["placement"] = self._placement(body.get("placement"), printer, is_mesh)
+        if s["placement"]:
+            s["arrange"] = False
         return s
+
+    MAX_PLACED = 24
+
+    def _placement(self, raw, printer: str, is_mesh: bool) -> list[dict] | None:
+        """Objects placed on the slice page (API.md 16.3 `placement`): library models (STL/OBJ) with a 3×3 matrix
+        (rotation, tilt, scale) and the centre on the bed. None = the slicer arranges the one model itself."""
+        if raw is None:
+            return None
+        objs = raw.get("objects") if isinstance(raw, dict) else None
+        if not is_mesh or not isinstance(objs, list) or not 1 <= len(objs) <= self.MAX_PLACED:
+            raise invalid("Ungültige Anordnung.", "placement")
+        bx, by = orcajob.BED[printer]
+        out, total = [], 0
+        for o in objs:
+            if not isinstance(o, dict) or not isinstance(o.get("itemId"), str):
+                raise invalid("Ungültige Anordnung.", "placement")
+            try:
+                item = self.library.get(o["itemId"])
+            except ApiError:
+                raise invalid("Ein Modell der Anordnung ist nicht mehr in der Bibliothek.", "placement") from None
+            if item["kind"] != "model" or item["format"] not in ("stl", "obj"):
+                raise invalid(f"„{item['name']}“ lässt sich nicht auf die Platte legen (nur STL/OBJ).", "placement")
+            m, x, y = o.get("matrix"), o.get("x"), o.get("y")
+            nums = (m if isinstance(m, list) else []) + [x, y]
+            if not isinstance(m, list) or len(m) != 9 or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                                                             or not math.isfinite(v) for v in nums) \
+                    or any(abs(v) > 10 for v in m):
+                raise invalid("Ungültige Anordnung.", "placement")
+            det = (m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]))
+            if not 1e-3 <= abs(det) <= 1000 or not 0 <= x <= bx or not 0 <= y <= by:
+                raise invalid("Ungültige Anordnung (Größe oder Position).", "placement")
+            total += item["size"]
+            out.append({"itemId": item["id"], "matrix": [float(v) for v in m], "x": float(x), "y": float(y)})
+        if total > orcajob.MAX_MODEL_BYTES:
+            raise ApiError(413, "too_large", "Zusammen sind die Modelle auf der Platte zu groß für das Cloud-Slicing (höchstens 75 MB).")
+        return out
 
     calibration = None   # calibration.store.CalibrationStore, set by the calibration feature
 
@@ -396,6 +436,18 @@ class SliceManager:
 
     async def _model_file(self, it: dict, s: dict, work: Path) -> tuple[Path, str]:
         src = self.library.path_of(it)
+        if s.get("placement"):
+            # Objects placed on the page: one 3MF with every object where the user put it (no arranging).
+            out = work / "model.3mf"
+            params = work / "mesh.json"
+            objs = []
+            for o in s["placement"]:
+                item = self.library.get(o["itemId"])
+                objs.append({"input": str(self.library.path_of(item)), "format": item["format"], "head": s["head"],
+                             "center": [o["x"], o["y"]], "name": item["name"], "matrix": o["matrix"]})
+            params.write_text(json.dumps({"output": str(out), "objects": objs}, ensure_ascii=False))
+            await childproc.run("mesh3mf", "cloud.mesh3mf", [str(params)], timeout=900)
+            return out, "model.3mf"
         if it["format"] == "3mf":
             return src, "model.3mf"
         if s["head"] == 0 and it["size"] <= RAW_MESH_MAX:

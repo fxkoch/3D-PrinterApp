@@ -306,8 +306,140 @@ async function thumbnail(mesh, size = 256) {
   return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
 }
 
+// ---------- placement (views/placement.js): one worker keeps the meshes of the plate ----------
+
+const meshes = new Map();   // itemId → Mesh
+
+// R·v with a row-major 3×3 matrix
+function rot(M, x, y, z) { return [M[0] * x + M[1] * y + M[2] * z, M[3] * x + M[4] * y + M[5] * z, M[6] * x + M[7] * y + M[8] * z]; }
+
+// Rotation that turns unit vector a onto b (Rodrigues), row-major.
+function aligning(ax, ay, az, bx, by, bz) {
+  const vx = ay * bz - az * by, vy = az * bx - ax * bz, vz = ax * by - ay * bx;
+  const c = ax * bx + ay * by + az * bz;
+  if (c < -0.999999) {   // opposite: half turn about an axis perpendicular to a
+    const px = Math.abs(ax) < 0.9 ? 1 : 0, py = px ? 0 : 1;
+    let ux = ay * 0 - az * py, uy = az * px - ax * 0, uz = ax * py - ay * px;
+    const l = Math.hypot(ux, uy, uz); ux /= l; uy /= l; uz /= l;
+    return [2 * ux * ux - 1, 2 * ux * uy, 2 * ux * uz, 2 * uy * ux, 2 * uy * uy - 1, 2 * uy * uz, 2 * uz * ux, 2 * uz * uy, 2 * uz * uz - 1];
+  }
+  const k = 1 / (1 + c);
+  return [1 - k * (vy * vy + vz * vz), -vz + k * vx * vy, vy + k * vx * vz,
+    vz + k * vx * vy, 1 - k * (vx * vx + vz * vz), -vx + k * vy * vz,
+    -vy + k * vx * vz, vx + k * vy * vz, 1 - k * (vx * vx + vy * vy)];
+}
+
+// The app's Mesh.lyingFaces: flat faces the part can lie on, best first (much contact, little overhang).
+function lyingFaces(mesh, limit = 5, supportAngle = 30) {
+  const p = mesh.pos, n = mesh.n;
+  const nrm = new Float32Array(n * 3), area = new Float32Array(n);
+  const groups = new Map();
+  for (let t = 0; t < n; t++) {
+    const i = t * 9;
+    const ux = p[i + 3] - p[i], uy = p[i + 4] - p[i + 1], uz = p[i + 5] - p[i + 2];
+    const wx = p[i + 6] - p[i], wy = p[i + 7] - p[i + 1], wz = p[i + 8] - p[i + 2];
+    const cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
+    const l = Math.hypot(cx, cy, cz);
+    const a = l / 2;
+    if (a < 1e-9) continue;
+    nrm[t * 3] = cx / l; nrm[t * 3 + 1] = cy / l; nrm[t * 3 + 2] = cz / l; area[t] = a;
+    const key = `${Math.round(cx / l * 50)},${Math.round(cy / l * 50)},${Math.round(cz / l * 50)}`;
+    const g = groups.get(key);
+    if (!g) groups.set(key, { area: a, best: a, n: [cx / l, cy / l, cz / l] });
+    else { g.area += a; if (a > g.best) { g.best = a; g.n = [cx / l, cy / l, cz / l]; } }
+  }
+  const threshold = Math.cos(Math.max(5, Math.min(85, supportAngle)) * Math.PI / 180);
+  const out = [];
+  for (const g of [...groups.values()].sort((a, b) => b.area - a.area).slice(0, 24)) {
+    const [nx, ny, nz] = g.n;
+    let top = -Infinity, bottom = Infinity;
+    for (let i = 0; i < n * 9; i += 3) { const d = p[i] * nx + p[i + 1] * ny + p[i + 2] * nz; if (d > top) top = d; if (d < bottom) bottom = d; }
+    const R = aligning(nx, ny, nz, 0, 0, -1);
+    let contact = 0, overhang = 0;
+    for (let t = 0; t < n; t++) {
+      if (!area[t]) continue;
+      const i = t * 9;
+      const da = p[i] * nx + p[i + 1] * ny + p[i + 2] * nz, db = p[i + 3] * nx + p[i + 4] * ny + p[i + 5] * nz, dc = p[i + 6] * nx + p[i + 7] * ny + p[i + 8] * nz;
+      const fx = nrm[t * 3], fy = nrm[t * 3 + 1], fz = nrm[t * 3 + 2];
+      if (fx * nx + fy * ny + fz * nz > 0.999 && top - Math.min(da, db, dc) < 0.05) { contact += area[t]; continue; }
+      const down = -(R[6] * fx + R[7] * fy + R[8] * fz);
+      if (down > threshold && top - Math.max(da, db, dc) > 0.3) overhang += area[t] * down;
+    }
+    if (contact > 1) out.push({ R, contact: Math.round(contact), height: Math.round((top - bottom) * 10) / 10, overhang: Math.round(overhang) });
+  }
+  out.sort((a, b) => (Math.min(b.contact, 2000) - 2 * b.overhang) - (Math.min(a.contact, 2000) - 2 * a.overhang));
+  return out.slice(0, limit);
+}
+
+// Footprint after the matrix M: convex hull of the vertices seen from above, relative to the centre of the box, and
+// the box size. Akl–Toussaint filter, then monotone chain.
+function footprint(mesh, M) {
+  const p = mesh.pos, n3 = mesh.n * 3;
+  const xs = new Float32Array(n3), ys = new Float32Array(n3);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+  for (let k = 0; k < n3; k++) {
+    const i = k * 3;
+    const x = M[0] * p[i] + M[1] * p[i + 1] + M[2] * p[i + 2], y = M[3] * p[i] + M[4] * p[i + 1] + M[5] * p[i + 2], z = M[6] * p[i] + M[7] * p[i + 1] + M[8] * p[i + 2];
+    xs[k] = x; ys[k] = y;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+  }
+  // extreme points in 8 directions
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const ext = dirs.map(([a, b]) => { let best = -Infinity, k0 = 0; for (let k = 0; k < n3; k++) { const d = a * xs[k] + b * ys[k]; if (d > best) { best = d; k0 = k; } } return [xs[k0], ys[k0]]; });
+  const poly = hull(ext);
+  const inside = (x, y) => {   // strictly inside the convex octagon
+    for (let i = 0; i < poly.length; i++) {
+      const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length];
+      if ((bx - ax) * (y - ay) - (by - ay) * (x - ax) <= 1e-9) return false;
+    }
+    return true;
+  };
+  const cand = [];
+  const seen = new Set();
+  for (let k = 0; k < n3; k++) {
+    if (poly.length >= 3 && inside(xs[k], ys[k])) continue;
+    const key = `${Math.round(xs[k] * 20)},${Math.round(ys[k] * 20)}`;
+    if (seen.has(key)) continue;
+    seen.add(key); cand.push([xs[k], ys[k]]);
+  }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return { hull: hull(cand).map(([x, y]) => [Math.round((x - cx) * 100) / 100, Math.round((y - cy) * 100) / 100]),
+    size: [x1 - x0, y1 - y0, z1 - z0].map((v) => Math.round(v * 10) / 10) };
+}
+
+function hull(pts) {
+  if (pts.length < 3) return pts.slice();
+  const P = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const q of P) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
+  for (let i = P.length - 1; i >= 0; i--) { const q = P[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+async function placeMessage(d) {
+  if (d.mode === 'place') {
+    const res = await fetch(d.url, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error(`Datei nicht lesbar (HTTP ${res.status}).`);
+    const blob = await res.blob();
+    const mesh = new Mesh();
+    if (d.format === 'stl') await parseStl(blob, mesh); else await parseObj(blob, mesh);
+    if (!mesh.n) throw new Error('Das Modell enthält keine Dreiecke.');
+    meshes.set(d.id, mesh);
+    self.postMessage({ ok: true, mode: 'place', id: d.id, faces: lyingFaces(mesh, 5, d.supportAngle ?? 30), truncated: mesh.truncated });
+    return;
+  }
+  const mesh = meshes.get(d.id);
+  if (!mesh) throw new Error('Modell nicht geladen.');
+  self.postMessage({ ok: true, mode: 'hull', id: d.id, req: d.req, ...footprint(mesh, d.matrix) });
+}
+
 self.onmessage = async (e) => {
   const { url, format, mode } = e.data;
+  if (mode === 'place' || mode === 'hull') {
+    try { await placeMessage(e.data); } catch (err) { self.postMessage({ ok: false, mode, id: e.data.id, req: e.data.req, error: String(err?.message || err) }); }
+    return;
+  }
   try {
     const res = await fetch(url, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`Datei nicht lesbar (HTTP ${res.status}).`);

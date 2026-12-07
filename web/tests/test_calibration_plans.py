@@ -187,3 +187,32 @@ class SupportMaterialTests(unittest.TestCase):
         self.assertEqual(o["support_type"], "tree(auto)")
         self.assertNotIn("support_interface_filament", orcajob.process_overrides({**base, "supportHead": None}))
         self.assertNotIn("support_type", orcajob.process_overrides({**base, "support": "off", "supportHead": 2}))
+
+
+class PlacementTests(unittest.TestCase):
+    def test_several_placed_objects_in_one_3mf(self):
+        import re
+        import struct
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        from makerslice_web.cloud import mesh3mf
+        d = Path(tempfile.mkdtemp())
+        v = [(0, 0, 0), (10, 0, 0), (10, 20, 0), (0, 20, 0), (0, 0, 30), (10, 0, 30), (10, 20, 30), (0, 20, 30)]
+        f = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+        with open(d / "box.stl", "wb") as o:
+            o.write(b" " * 80 + struct.pack("<I", len(f)))
+            for a, b, c in f:
+                o.write(struct.pack("<12fH", 0, 0, 0, *v[a], *v[b], *v[c], 0))
+        r = mesh3mf.convert({"output": str(d / "o.3mf"), "objects": [
+            {"input": str(d / "box.stl"), "format": "stl", "head": 1, "center": [50, 60], "name": "A", "matrix": [1, 0, 0, 0, 1, 0, 0, 0, 1]},
+            {"input": str(d / "box.stl"), "format": "stl", "head": 1, "center": [150, 60], "name": "B", "matrix": [0, -2, 0, 2, 0, 0, 0, 0, 2]}]})
+        self.assertEqual(r["objects"], 2)
+        model = zipfile.ZipFile(d / "o.3mf").read("3D/3dmodel.model").decode()
+        b = model.split('<object id="3"')[1].split("</object>")[0]
+        xs = [float(x) for x in re.findall(r' x="([-0-9.]+)"', b)]
+        zs = [float(x) for x in re.findall(r' z="([-0-9.]+)"', b)]
+        self.assertEqual((min(xs), max(xs), min(zs), max(zs)), (130.0, 170.0, 0.0, 60.0), "turned 90°, twice the size, on the bed")
+        cfg = zipfile.ZipFile(d / "o.3mf").read("Metadata/model_settings.config").decode()
+        self.assertEqual(cfg.count("<model_instance>"), 2)
+        self.assertIn('key="extruder" value="2"', cfg)

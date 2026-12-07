@@ -286,6 +286,10 @@ def main() -> int:
            str(model)]
     if job.get("arrange"):
         cmd[1:1] = ["--arrange", "1"]
+    elif job.get("keepPositions"):
+        # Objects placed by the user (slice page): the CLI arranges STL files and 3MF files from other programs on its
+        # own ("auto") – switched off, every object stays exactly where it was put.
+        cmd[1:1] = ["--arrange", "0"]
     env = dict(os.environ)
 
     def run(command: list[str]) -> subprocess.CompletedProcess:

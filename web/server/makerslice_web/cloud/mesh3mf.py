@@ -4,6 +4,8 @@ the extruder, one plate. Runs as a child process (childproc.py) with its own mem
 
 Usage (only paths on the command line): mesh3mf <params.json>
 params: {"input": path, "format": "stl"|"obj", "output": path, "head": 0…3, "center": [x, y], "name": text}
+or, for objects placed on the slice page: {"output": path, "objects": [{"input", "format", "head", "center",
+"name", "matrix": [9 floats, row-major – rotation, tilt and scale]}]}
 Streams: one pass for the bounds, one pass that writes vertices and triangles to temp files, then the ZIP."""
 from __future__ import annotations
 
@@ -110,11 +112,7 @@ def obj_faces(path: Path):
 
 MODEL_HEAD = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
               'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n <metadata name="Application">MakerSlice</metadata>\n'
-              ' <resources>\n  <object id="1" type="model">\n   <mesh>\n    <vertices>\n')
-MODEL_MID = "    </vertices>\n    <triangles>\n"
-MODEL_TAIL = ('    </triangles>\n   </mesh>\n  </object>\n  <object id="2" type="model">\n   <components>\n'
-              '    <component objectid="1"/>\n   </components>\n  </object>\n </resources>\n <build>\n'
-              '  <item objectid="2" printable="1"/>\n </build>\n</model>\n')
+              ' <resources>\n')
 CONTENT_TYPES = ('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
                  ' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
                  ' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
@@ -122,93 +120,145 @@ CONTENT_TYPES = ('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://s
 RELS = ('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
         ' <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
         '</Relationships>\n')
+IDENTITY = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
 
-def model_settings(name: str, extruder: int) -> str:
-    n = _esc(name)
-    return ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <object id="2">\n'
-            f'    <metadata key="name" value="{n}"/>\n    <metadata key="extruder" value="{extruder}"/>\n'
-            '    <part id="1" subtype="normal_part">\n'
-            f'      <metadata key="name" value="{n}"/>\n      <metadata key="extruder" value="{extruder}"/>\n'
-            '    </part>\n  </object>\n  <plate>\n    <metadata key="plater_id" value="1"/>\n'
-            '    <model_instance>\n      <metadata key="object_id" value="2"/>\n'
-            '      <metadata key="instance_id" value="0"/>\n    </model_instance>\n  </plate>\n</config>\n')
+def model_settings(objects: list[dict]) -> str:
+    """Metadata/model_settings.config: name and extruder per object (wrapper ids 2, 4, …), all on plate 1."""
+    out = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n']
+    for i, o in enumerate(objects):
+        n, ext, oid = _esc(o["name"]), int(o["head"]) + 1, 2 * i + 2
+        out.append(f'  <object id="{oid}">\n    <metadata key="name" value="{n}"/>\n    <metadata key="extruder" value="{ext}"/>\n'
+                   f'    <part id="{2 * i + 1}" subtype="normal_part">\n      <metadata key="name" value="{n}"/>\n'
+                   f'      <metadata key="extruder" value="{ext}"/>\n    </part>\n  </object>\n')
+    out.append('  <plate>\n    <metadata key="plater_id" value="1"/>\n')
+    for i in range(len(objects)):
+        out.append(f'    <model_instance>\n      <metadata key="object_id" value="{2 * i + 2}"/>\n'
+                   '      <metadata key="instance_id" value="0"/>\n    </model_instance>\n')
+    out.append('  </plate>\n</config>\n')
+    return "".join(out)
 
 
-def convert(params: dict) -> dict:
-    src, out = Path(params["input"]), Path(params["output"])
-    fmt_in = params["format"]
-    head = int(params["head"])
-    cx, cy = float(params["center"][0]), float(params["center"][1])
-    work = out.with_name(out.name + ".work")
-    work.mkdir(exist_ok=True)
-    vfile, tfile = work / "v.xml", work / "t.xml"
+def _points(o: dict):
+    """All vertices of an object's file (STL: per triangle corner; OBJ: the vertex list)."""
+    if o["format"] == "stl":
+        for tri in stl_triangles(Path(o["input"])):
+            for _, xyz in tri:
+                yield xyz
+    else:
+        yield from obj_vertices(Path(o["input"]))
+
+
+def _write_object(o: dict, vfile: Path, tfile: Path) -> tuple[int, int]:
+    """Writes the transformed vertices and the triangles of one object: M (rotation, tilt and scale, row-major 3×3)
+    applied, then moved so the box is centred on `center` with the bottom on z = 0."""
+    m = [float(v) for v in o.get("matrix") or IDENTITY]
+    det = (m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]))
+    flip = det < 0          # mirrored: keep the triangles facing outwards
+
+    def tf(x, y, z):
+        return (m[0] * x + m[1] * y + m[2] * z, m[3] * x + m[4] * y + m[5] * z, m[6] * x + m[7] * y + m[8] * z)
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
-    # Pass 1: bounds
-    if fmt_in == "stl":
-        n = 0
-        for tri in stl_triangles(src):
-            for _, (x, y, z) in tri:
-                lo[0], lo[1], lo[2] = min(lo[0], x), min(lo[1], y), min(lo[2], z)
-                hi[0], hi[1], hi[2] = max(hi[0], x), max(hi[1], y), max(hi[2], z)
-            n += 1
-            if n % 50000 == 0:
-                rss_guard(RSS_LIMIT_MB)
-    else:
-        for x, y, z in obj_vertices(src):
-            lo[0], lo[1], lo[2] = min(lo[0], x), min(lo[1], y), min(lo[2], z)
-            hi[0], hi[1], hi[2] = max(hi[0], x), max(hi[1], y), max(hi[2], z)
+    n = 0
+    for x, y, z in _points(o):
+        a = tf(x, y, z)
+        for k in range(3):
+            if a[k] < lo[k]:
+                lo[k] = a[k]
+            if a[k] > hi[k]:
+                hi[k] = a[k]
+        n += 1
+        if n % 150000 == 0:
+            rss_guard(RSS_LIMIT_MB)
     if lo[0] == float("inf"):
-        raise ValueError("Das Modell enthält keine Dreiecke.")
+        raise ValueError(f"„{o['name']}“ enthält keine Dreiecke.")
+    cx, cy = float(o["center"][0]), float(o["center"][1])
     dx, dy, dz = cx - (lo[0] + hi[0]) / 2, cy - (lo[1] + hi[1]) / 2, -lo[2]
     vertices = triangles = 0
-    # Pass 2: vertices and triangles into temp files
-    with open(vfile, "w", encoding="ascii") as vf, open(tfile, "w", encoding="ascii") as tf:
-        if fmt_in == "stl":
+    with open(vfile, "w", encoding="ascii") as vf, open(tfile, "w", encoding="ascii") as tfh:
+        def vertex(x, y, z):
+            a = tf(x, y, z)
+            vf.write(f'     <vertex x="{fmt(a[0] + dx)}" y="{fmt(a[1] + dy)}" z="{fmt(a[2] + dz)}"/>\n')
+
+        def triangle(i, j, k):
+            if flip:
+                j, k = k, j
+            tfh.write(f'     <triangle v1="{i}" v2="{j}" v3="{k}"/>\n')
+        if o["format"] == "stl":
             index: dict[bytes, int] = {}
-            for tri in stl_triangles(src):
+            for tri in stl_triangles(Path(o["input"])):
                 ids = []
                 for key, (x, y, z) in tri:
                     i = index.get(key)
                     if i is None:
                         i = index[key] = vertices
                         vertices += 1
-                        vf.write(f'     <vertex x="{fmt(x + dx)}" y="{fmt(y + dy)}" z="{fmt(z + dz)}"/>\n')
+                        vertex(x, y, z)
                     ids.append(i)
                 if len(set(ids)) == 3:
-                    tf.write(f'     <triangle v1="{ids[0]}" v2="{ids[1]}" v3="{ids[2]}"/>\n')
+                    triangle(*ids)
                     triangles += 1
                     if triangles % 50000 == 0:
                         rss_guard(RSS_LIMIT_MB)
             del index
         else:
-            for x, y, z in obj_vertices(src):
-                vf.write(f'     <vertex x="{fmt(x + dx)}" y="{fmt(y + dy)}" z="{fmt(z + dz)}"/>\n')
+            for x, y, z in obj_vertices(Path(o["input"])):
+                vertex(x, y, z)
                 vertices += 1
-            for a, b, c in obj_faces(src):
-                tf.write(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>\n')
+            for a, b, c in obj_faces(Path(o["input"])):
+                triangle(a, b, c)
                 triangles += 1
                 if triangles % 50000 == 0:
                     rss_guard(RSS_LIMIT_MB)
     if not triangles:
-        raise ValueError("Das Modell enthält keine Dreiecke.")
+        raise ValueError(f"„{o['name']}“ enthält keine Dreiecke.")
+    return vertices, triangles
+
+
+def convert(params: dict) -> dict:
+    """One object (input/format/head/center/name, as before) or several placed ones (objects: [{input, format, head,
+    center, name, matrix}]). Each object is its own mesh with the transform baked in; all on plate 1."""
+    out = Path(params["output"])
+    objects = params.get("objects") or [{k: params[k] for k in ("input", "format", "head", "center")}
+                                        | {"name": str(params.get("name") or "Modell")}]
+    for o in objects:
+        o["name"] = str(o.get("name") or "Modell")
+    work = out.with_name(out.name + ".work")
+    work.mkdir(exist_ok=True)
+    vertices = triangles = 0
+    files = []
+    for i, o in enumerate(objects):
+        vfile, tfile = work / f"v{i}.xml", work / f"t{i}.xml"
+        v, t = _write_object(o, vfile, tfile)
+        vertices += v
+        triangles += t
+        files.append((vfile, tfile))
     tmp = out.with_name(out.name + ".tmp")
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         z.writestr("[Content_Types].xml", CONTENT_TYPES)
         z.writestr("_rels/.rels", RELS)
         with z.open("3D/3dmodel.model", "w", force_zip64=True) as m:
             m.write(MODEL_HEAD.encode())
-            with open(vfile, "rb") as f:
-                shutil.copyfileobj(f, m, BLOCK)
-            m.write(MODEL_MID.encode())
-            with open(tfile, "rb") as f:
-                shutil.copyfileobj(f, m, BLOCK)
-            m.write(MODEL_TAIL.encode())
-        z.writestr("Metadata/model_settings.config", model_settings(str(params.get("name") or "Modell"), head + 1))
+            for i, (vfile, tfile) in enumerate(files):
+                m.write(f'  <object id="{2 * i + 1}" type="model">\n   <mesh>\n    <vertices>\n'.encode())
+                with open(vfile, "rb") as f:
+                    shutil.copyfileobj(f, m, BLOCK)
+                m.write(b"    </vertices>\n    <triangles>\n")
+                with open(tfile, "rb") as f:
+                    shutil.copyfileobj(f, m, BLOCK)
+                m.write(b"    </triangles>\n   </mesh>\n  </object>\n")
+            for i in range(len(files)):
+                m.write(f'  <object id="{2 * i + 2}" type="model">\n   <components>\n'
+                        f'    <component objectid="{2 * i + 1}"/>\n   </components>\n  </object>\n'.encode())
+            m.write(b" </resources>\n <build>\n")
+            for i in range(len(files)):
+                m.write(f'  <item objectid="{2 * i + 2}" printable="1"/>\n'.encode())
+            m.write(b" </build>\n</model>\n")
+        z.writestr("Metadata/model_settings.config", model_settings(objects))
     os.replace(tmp, out)
     shutil.rmtree(work, ignore_errors=True)
-    return {"vertices": vertices, "triangles": triangles}
+    return {"objects": len(objects), "vertices": vertices, "triangles": triangles}
 
 
 def main(argv: list[str]) -> int:

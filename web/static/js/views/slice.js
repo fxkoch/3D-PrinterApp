@@ -9,7 +9,8 @@ import { get, post, del } from '../api.js';
 import { store, changed, library, libraryItem, putFeature, resource } from '../store.js';
 import { sendLocal, libSendCard, isLibSending } from '../send.js';
 import { formatLine, coverOf } from './library.js';
-import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel } from './slicetips.js';
+import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel, BED } from './slicetips.js';
+import { createPlacement, openPlacement, bedMap } from './placement.js';
 import { openExpert, loadOptions, saveOptions, SLICER } from './expert.js';
 
 const ACTIVE = ['preparing', 'uploading', 'queued', 'slicing', 'downloading'];
@@ -59,7 +60,9 @@ export function openSlice(itemId, { onClose }) {
   let submitting = false;
   let slicedSig = null;
   let A = null;           // shape analysis on the phone: {state, result, error, undo, declined}
-  let stopAnalysis = () => {};   // settings of the job shown in the bar – changed settings offer a new slice
+  let stopAnalysis = () => {};
+  let PL = null;          // objects on the plate (views/placement.js), created when first opened
+  let plSheet = null;   // settings of the job shown in the bar – changed settings offer a new slice
   // Attach to a job for this model that is still running (sheet opened again).
   let jobId = Object.values(store.features.sliceJobs).filter((j) => j.itemId === itemId && ACTIVE.includes(j.state))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]?.id ?? null;
@@ -164,7 +167,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options]);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, PL?.signature() ?? '']);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -180,6 +183,7 @@ export function openSlice(itemId, { onClose }) {
       supportHead: !is3mf(item) && F.support !== 'off' ? F.supportHead ?? null : null,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
       options: Object.keys(F.options).length ? { ...F.options } : undefined,
+      placement: !is3mf(item) ? PL?.body() ?? undefined : undefined,
     };
     try {
       const r = await post('/api/slice', body);
@@ -335,6 +339,39 @@ export function openSlice(itemId, { onClose }) {
       h('p', { class: 't-caption2 tertiary num' }, settingsText()));
   }
 
+  // Objects on the plate (the app's ObjectPlacementView): STL/OBJ only – a 3MF project brings its own layout.
+  const bedOf = () => BED[F.printerModel] ?? [250, 250, 250];
+  const placeColor = () => F.filaments[F.head]?.color ?? '#8E8E93';
+  function placementOf(item) {
+    PL ??= createPlacement({ item, bed: bedOf, onChange: () => { render(); plSheet?.render(); } });
+    return PL;
+  }
+  function openPlate(item) {
+    const pl = placementOf(item);
+    plSheet = openPlacement(pl, {
+      bed: bedOf, color: placeColor,
+      models: () => (library()?.items ?? []).filter((x) => x.kind === 'model' && ['stl', 'obj'].includes(x.format)),
+      onDone: () => { plSheet = null; render(); },
+    });
+  }
+  function platePanel(item) {
+    if (is3mf(item)) return null;
+    const custom = PL?.P.custom;
+    const n = PL?.P.objects.length ?? 1;
+    const bad = custom ? PL.problems() : new Set();
+    return ui.panel('Auf der Platte', 'grid',
+      custom && h('div', { class: 'pm-mini' }, bedMap(PL, { bed: bedOf(), color: placeColor() })),
+      h('button', { type: 'button', class: 'prow x-open', onclick: () => openPlate(item) },
+        h('span', { class: 't-body grow' }, custom ? 'Anordnung bearbeiten' : 'Verschieben, drehen, hinlegen …'),
+        h('span', { class: 't-body secondary' }, custom ? `${n} ${n === 1 ? 'Objekt' : 'Objekte'}` : ''),
+        icon('chev-r', 'tertiary')),
+      h('p', { class: ['t-caption', bad.size ? 'c-red' : 'secondary'] }, !custom
+        ? 'Der Slicer legt das Modell automatisch in die Mitte. Hier kannst du es selbst platzieren, auf eine Fläche legen, skalieren, vervielfachen oder weitere Modelle dazulegen.'
+        : bad.size ? 'Objekte überlappen oder ragen über den Rand – so kann nicht geslict werden.' : 'Wird genau so geslict, wie hier angeordnet.'),
+      custom && h('div', null, ui.plain('Zurücksetzen – der Slicer ordnet selbst an', { cls: 't-footnote', onClick: () => PL.reset() && null })));
+  }
+  const plateBlocked = (item) => !is3mf(item) && PL?.P.custom && (!PL.ready() || PL.problems().size > 0);
+
   // Expert mode (the app's "Experte" → "Alle Slicer-Einstellungen").
   function expertPanel(item) {
     const n = Object.keys(F.options).length;
@@ -377,7 +414,7 @@ export function openSlice(itemId, { onClose }) {
     if (changed) {
       return h('div', { class: 'bar-content' },
         h('p', { class: 'note-line' }, icon('info'), h('span', null, `Einstellungen geändert (${matText(item)}) – der fertige G-Code passt nicht mehr.`)),
-        ui.button('Neu slicen', { iconName: 'slice', prominent: true, size: 'large', wide: true, disabled: submitting || !!item.busy, onClick: () => submit(item) }));
+        ui.button('Neu slicen', { iconName: 'slice', prominent: true, size: 'large', wide: true, disabled: submitting || !!item.busy || plateBlocked(item), onClick: () => submit(item) }));
     }
     if (job && job.state === 'failed') {
       return h('div', { class: 'bar-content' },
@@ -421,7 +458,7 @@ export function openSlice(itemId, { onClose }) {
       h('p', { class: 't-caption secondary' }, `Druckt mit ${matText(item)}`),
       ui.button('In der Cloud slicen', {
         iconName: 'slice', prominent: true, size: 'large', wide: true,
-        disabled: submitting || !cfg?.configured || tooMany || other || !!item.busy, onClick: () => submit(item),
+        disabled: submitting || !cfg?.configured || tooMany || other || !!item.busy || plateBlocked(item), onClick: () => submit(item),
       }));
   }
 
@@ -444,9 +481,9 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), printPanel(item), expertPanel(item), hints(cfg)));
+      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();
-  return { update: render, close() { closed = true; stopAnalysis(); sheet.close(); } };
+  return { update: render, close() { closed = true; stopAnalysis(); plSheet?.close(); PL?.close(); sheet.close(); } };
 }

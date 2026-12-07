@@ -1059,6 +1059,10 @@ Branch des Repositorys).
 - `filaments[k]` = Kopf bzw. ACE-Fach k (0-basiert), `null` = nicht genutzt. Gebraucht werden: STL/OBJ die Einträge
   `0…head`; 3MF-Projekt die ersten `len(projectFilaments)` (mehr als 4 → `422 too_many_filaments`). Fehlende gebrauchte
   Einträge → `400 invalid` (`field: "filaments"`). `type` aus `features.cloud.materials`, `color` `#RRGGBB`.
+- `placement` (optional, nur STL/OBJ): `{"objects": [{"itemId", "matrix": [9 Zahlen, zeilenweise – Drehung, Kippen,
+  Größe], "x", "y"}]}` – bis 24 Objekte aus der Bibliothek (STL/OBJ), Mitte jedes Objekts auf dem Bett in mm. Der Pi baut
+  daraus ein 3MF (`mesh3mf`, jedes Objekt mit eingerechneter Matrix, Unterseite auf z = 0) und slict ohne Anordnen
+  (`keepPositions` → `--arrange 0`). Ungültig → `400 invalid` (`field: "placement"`), zusammen über 75 MB → `413 too_large`.
 - `options` (optional): Experten-Werte `{Orca-Schlüssel: Text}` aus `static/data/slicer-options.json` (erzeugt aus dem
   Katalog der App, `tools/settings/build_web_catalog.py`). Schlüssel muss es für `printerModel` geben, Wert passend zur
   Art (`bool` 0/1, `choice`, Zahl im Bereich, Prozent); die Schlüssel der eigenen Bedienelemente (`nativeKeys` in
