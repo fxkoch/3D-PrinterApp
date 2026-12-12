@@ -113,24 +113,38 @@ export function spoolPanel(printer, st) {
   const n = Math.max(1, Math.min(4, s.filaments?.length || s.tools?.length || 4));
   const owner = store.session.user?.role !== 'member';
   const busy = act.isBusy(printer.id);
+  // New roll: pick its size (1 kg is the usual one) – it starts full. "Andere Menge" for a roll already in use.
+  const SIZES = [[250, '250 g'], [500, '500 g'], [1000, '1 kg'], [1100, '1,1 kg']];
   const set = async (head) => {
     const cur = st.spools[head];
+    const pick = await ui.alertDialog({
+      title: `Rolle an Kopf ${head + 1}`,
+      message: 'Neue, volle Rolle eingelegt? Größe antippen (Nettogewicht, ohne Spule). Angebrochen: „Andere Menge“.',
+      buttons: [
+        ...SIZES.map(([g, label]) => ({ label, value: g, primary: g === 1000 })),
+        { label: 'Andere Menge …', value: 'custom' },
+        ...(cur ? [{ label: 'Nicht mehr mitzählen', value: 'off', destructive: true }] : []),
+        { label: 'Abbrechen', value: null, cancel: true },
+      ],
+    });
+    if (pick == null) return;
+    if (pick === 'off') { act.command(printer, { command: 'spool', head, grams: null }, 'Rolle'); return; }
+    if (pick !== 'custom') { act.command(printer, { command: 'spool', head, grams: pick, size: pick }, 'Rolle'); return; }
     const v = await ui.promptDialog({
       title: `Rolle an Kopf ${head + 1}`,
-      message: 'Wie viel Filament ist auf der Rolle? Neue Rolle: meist 1000 g (netto, ohne Spule). „-“ = nicht mehr mitzählen.',
-      value: cur ? String(Math.round(cur.grams)) : '1000', placeholder: 'Gramm', maxLength: 5, okLabel: 'Übernehmen',
+      message: 'Wie viel ist noch auf der Rolle (Gramm, ohne Spule)? Tipp: Rolle wiegen und das Leergewicht der Spule abziehen (meist 150–250 g).',
+      value: cur ? String(Math.round(cur.grams)) : '', placeholder: 'Gramm', maxLength: 5, okLabel: 'Übernehmen',
     });
     if (v == null) return;
-    const t = String(v).trim().replace(',', '.');
-    const grams = t === '' || t === '-' ? null : Number(t);
-    if (grams != null && !(grams >= 0 && grams <= 5000)) { ui.showError('Ungültige Menge', 'Bitte 0 bis 5000 g.'); return; }
-    act.command(printer, { command: 'spool', head, grams }, 'Rolle');
+    const grams = Number(String(v).trim().replace(',', '.'));
+    if (!(grams >= 0 && grams <= 5000)) { ui.showError('Ungültige Menge', 'Bitte 0 bis 5000 g.'); return; }
+    act.command(printer, { command: 'spool', head, grams, size: cur?.size ?? null }, 'Rolle');
   };
   const rows = Array.from({ length: n }, (_, k) => {
     const f = s.filaments?.[k];
     const sp = st.spools[k];
     const mat = f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
-    const pct = sp ? Math.max(0, Math.min(1, sp.grams / 1000)) : 0;
+    const pct = sp ? Math.max(0, Math.min(1, sp.grams / (sp.size || 1000))) : 0;
     const low = sp && sp.grams < LOW;
     return h('div', { class: 'spool-row' },
       ui.swatch(null, { color: f?.present ? f.color : null, small: true }),
@@ -138,7 +152,7 @@ export function spoolPanel(printer, st) {
         h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
         sp ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
         h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
-          sp ? `≈ ${Math.round(sp.grams)} g übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
+          sp ? `≈ ${Math.round(sp.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
             : 'Füllstand unbekannt')),
       owner && ui.plain(sp ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }));
   });

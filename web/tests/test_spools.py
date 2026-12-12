@@ -28,6 +28,10 @@ class SpoolTests(unittest.TestCase):
             self.assertEqual(st.warnings("p", [5.0, 0, 0, 0]), [], "enough")
             st.set("p", 3, None)
             self.assertIsNone(st.get("p")[3])
+            st.set("p", 1, 230)
+            self.assertEqual(st.get("p")[1]["size"], 250.0, "next usual roll size")
+            st.set("p", 1, 1050, 1100)
+            self.assertEqual(st.get("p")[1]["size"], 1100.0)
 
     def test_needs_from_orca_header(self):
         with tempfile.TemporaryDirectory() as d:

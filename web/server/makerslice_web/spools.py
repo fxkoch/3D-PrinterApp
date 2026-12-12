@@ -15,6 +15,7 @@ log = logging.getLogger("makerslice.spools")
 
 HEADS = 4
 MAX_GRAMS = 5000          # largest spool that makes sense (5 kg)
+SIZES = (250, 500, 1000, 1100)   # usual net weights of a roll; 1 kg is the common one
 LOW_GRAMS = 50            # below this a head is shown as "fast leer"
 SAFETY = 1.1              # a print needs 10 % more than the slicer says before it counts as "reicht"
 
@@ -64,12 +65,15 @@ class SpoolStore:
         heads = self.data.get(pid, {})
         return [heads.get(str(h)) for h in range(HEADS)]
 
-    def set(self, pid: str, head: int, grams: float | None) -> None:
+    def set(self, pid: str, head: int, grams: float | None, size: float | None = None) -> None:
+        """grams = what is on the roll now; size = what a full roll of this kind holds (250 / 500 / 1000 / 1100 g),
+        for the fill bar – defaults to the next usual size at or above grams."""
         heads = self.data.setdefault(pid, {})
         if grams is None:
             heads.pop(str(head), None)
         else:
-            heads[str(head)] = {"grams": round(float(grams), 1), "setAt": time.time(), "used": 0.0}
+            full = size or next((z for z in SIZES if z >= grams), max(grams, 1.0))
+            heads[str(head)] = {"grams": round(float(grams), 1), "size": float(full), "setAt": time.time(), "used": 0.0}
         self._save()
 
     def take(self, pid: str, key: str, grams: list[float], fraction: float) -> list[tuple[int, float, float]]:

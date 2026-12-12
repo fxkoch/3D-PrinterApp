@@ -537,14 +537,16 @@ class PrinterHub:
             raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
         if cmd == "spool":
             # What is on the spool of a head (new roll, or an estimate); null = not counted. Works offline too.
-            head, grams = body.get("head"), body.get("grams")
+            head, grams, size = body.get("head"), body.get("grams"), body.get("size")
             if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
                 raise invalid("Ungültiger Kopf.", "head")
             if grams is not None and (not isinstance(grams, (int, float)) or isinstance(grams, bool) or not 0 <= grams <= MAX_GRAMS):
                 raise invalid(f"Bitte 0 bis {MAX_GRAMS} g.", "grams")
+            if size is not None and (not isinstance(size, (int, float)) or isinstance(size, bool) or not 0 < size <= MAX_GRAMS):
+                raise invalid("Ungültige Rollengröße.", "size")
 
             async def put(d: Driver) -> None:
-                self.spools.set(rt.conn.id, head, grams)
+                self.spools.set(rt.conn.id, head, grams, size)
             return "Rolle", (f"Rolle Kopf {head + 1}: {grams:.0f} g" if grams is not None
                              else f"Rolle Kopf {head + 1}: Füllstand nicht mehr mitzählen"), put
         if not rt.online or rt.status is None:
