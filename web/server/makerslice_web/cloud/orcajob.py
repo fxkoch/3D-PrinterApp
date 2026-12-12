@@ -283,6 +283,15 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
         hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")
     if any(is_warp_prone(t) for t in types):
         hints.append("ASA/ABS: Haube zu, Kammer 15–20 min vorheizen, Platte waschen, dünn Klebestift.")
+    # PLA and PETG on one plate: the bed follows the hotter PETG (75–80 °C) and the PLA of the first layer goes soft and
+    # spreads – glow lettering printed face down gets blurred. 70 °C holds PETG (smooth PEI with glue) and keeps PLA crisp.
+    pla = [i for i in used if i < len(filaments) and filaments[i]["type"].upper().startswith("PLA")]
+    petg = [i for i in used if i < len(filaments) and filaments[i]["type"].upper().startswith("PETG")]
+    if pla and petg:
+        for i in pla + petg:
+            per[i].update({k: "70" for k in ("hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp",
+                                              "textured_plate_temp_initial_layer")})
+        applied.append("PLA + PETG: Bett 70 °C – PETG haftet noch, PLA bleibt in der ersten Schicht formstabil (scharfe Kanten)")
     # The plate in use (Snapmaker U1: textured, smooth, graphic effect).
     plate = s.get("plateType")
     if plate == "Graphic Effect Plate":
