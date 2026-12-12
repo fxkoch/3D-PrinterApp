@@ -242,6 +242,13 @@ export function openSlice(itemId, { onClose }) {
     render();
   }
 
+  // Plates of the chosen printer (U1: textured / smooth / graphic effect); a plate the printer does not have → its first.
+  function platesOf() {
+    const list = cloud()?.platesByPrinter?.[F.printerModel] ?? cloud()?.plateTypes ?? [];
+    if (list.length && !list.some((p) => p.id === F.plateType)) F.plateType = list[0].id;
+    return list;
+  }
+
   function settingsText() {
     const c = cloud();
     const q = c.qualities.find((x) => x.id === F.quality);
@@ -412,7 +419,7 @@ export function openSlice(itemId, { onClose }) {
       h('label', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Brim (Haftrand)'),
         ui.toggle({ checked: F.brim, label: 'Brim (Haftrand)', onChange: (v) => { F.brim = v; render(); } })),
       ui.divider(),
-      picker('plateType', 'Druckplatte', F.plateType, c.plateTypes, (v) => { F.plateType = v; render(); }),
+      picker('plateType', 'Druckplatte', F.plateType, platesOf(), (v) => { F.plateType = v; render(); }),
       is3mf(item) && [
         ui.divider(),
         h('label', { class: 'prow picker' },

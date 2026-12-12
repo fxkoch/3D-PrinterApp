@@ -185,7 +185,7 @@ class SliceManager:
         s["wallLoops"] = int_in("wallLoops", orcajob.WALL_LOOPS["min"], orcajob.WALL_LOOPS["max"])
         s["infillDensity"] = int_in("infillDensity", orcajob.INFILL["min"], orcajob.INFILL["max"], orcajob.INFILL["step"])
         for key, options in (("infillPattern", orcajob.INFILL_PATTERNS), ("support", orcajob.SUPPORTS),
-                             ("plateType", orcajob.PLATE_TYPES)):
+                             ("plateType", orcajob.PLATES_BY_PRINTER.get(printer, orcajob.PLATE_TYPES))):
             v = body.get(key, d[key])
             if v not in [o["id"] for o in options]:
                 raise invalid("Ungültiger Wert.", key)

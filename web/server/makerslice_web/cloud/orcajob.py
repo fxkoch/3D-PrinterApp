@@ -21,6 +21,15 @@ INFILL_PATTERNS = [{"id": "lines", "name": "Linien"}, {"id": "grid", "name": "Gi
 SUPPORTS = [{"id": "off", "name": "Aus"}, {"id": "buildPlateOnly", "name": "Nur vom Druckbett"}, {"id": "everywhere", "name": "Überall"}]
 PLATE_TYPES = [{"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte"}, {"id": "High Temp Plate", "name": "Glatte PEI-Platte"},
                {"id": "Cool Plate", "name": "Cool Plate (glatt, kalt)"}, {"id": "Engineering Plate", "name": "Engineering Plate"}]
+# Snapmaker U1: the three official steel plates (wiki.snapmaker.com/en/snapmaker_u1/plates). Graphic Effect prints a carbon
+# pattern on the underside and takes at most 80 °C; smooth PEI up to 105 °C and wants glue stick for anything but PLA.
+U1_PLATES = [{"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte (Standard)"},
+             {"id": "High Temp Plate", "name": "Glatte PEI-Platte"},
+             {"id": "Graphic Effect Plate", "name": "Graphic-Effect-Platte (Carbon-Muster)"}]
+PLATES_BY_PRINTER = {"snapmakerU1": U1_PLATES, "kobraS1": PLATE_TYPES}
+# the slicer's bed type behind a plate (temperatures per plate type in the filament profiles)
+BED_TYPE = {"Graphic Effect Plate": "Textured PEI Plate"}
+PLATE_MAX_BED = {"Graphic Effect Plate": 80, "High Temp Plate": 105}
 MATERIALS = ["PLA", "PLA-Glow", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"]
 # Materials with an own vendor preset (Orca type, preset per printer): Glow PLA prints at 220 °C on a 65 °C bed and is
 # abrasive (strontium aluminate) – the user's Snapmaker Orca slices used exactly this preset.
@@ -37,7 +46,7 @@ COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 def session_block() -> dict:
     return {"printers": list(PRINTERS), "maxModelBytes": MAX_MODEL_BYTES, "qualities": QUALITIES,
-            "infillPatterns": INFILL_PATTERNS, "supports": SUPPORTS, "plateTypes": PLATE_TYPES, "materials": MATERIALS,
+            "infillPatterns": INFILL_PATTERNS, "supports": SUPPORTS, "plateTypes": PLATE_TYPES, "platesByPrinter": PLATES_BY_PRINTER, "materials": MATERIALS,
             "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS, "nativeKeys": list(NATIVE_KEYS)}
 
 
@@ -135,7 +144,7 @@ def process_overrides(s: dict) -> dict:
         "support_on_build_plate_only": "1" if s["support"] == "buildPlateOnly" else "0",
         "brim_type": "outer_only" if s["brim"] else "no_brim",
         "brim_width": "5" if s["brim"] else "0",
-        "curr_bed_type": s["plateType"],
+        "curr_bed_type": BED_TYPE.get(s["plateType"], s["plateType"]),
     }
     if s["support"] != "off":
         o["support_type"] = "normal(auto)"
@@ -274,6 +283,19 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
         hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")
     if any(is_warp_prone(t) for t in types):
         hints.append("ASA/ABS: Haube zu, Kammer 15–20 min vorheizen, Platte waschen, dünn Klebestift.")
+    # The plate in use (Snapmaker U1: textured, smooth, graphic effect).
+    plate = s.get("plateType")
+    if plate == "Graphic Effect Plate":
+        for i in used:
+            if i < len(filaments) and is_warp_prone(filaments[i]["type"].upper()):
+                per[i].update({"textured_plate_temp": "80", "textured_plate_temp_initial_layer": "80"})
+        applied.append("Graphic-Effect-Platte: Bett höchstens 80 °C")
+        if any(is_warp_prone(t) for t in types):
+            hints.append("Die Graphic-Effect-Platte verträgt nur 80 °C – für ASA/ABS zu kühl: lieber die strukturierte Platte nehmen.")
+    elif plate == "High Temp Plate" and s.get("printerModel") == "snapmakerU1":
+        if any(not t.startswith("PLA") for t in types):
+            hints.append("Glatte PEI-Platte: außer bei PLA dünn Klebestift auftragen – PETG klebt sonst so fest, dass es die "
+                         "PEI-Schicht beschädigen kann. Nicht mit dem Schaber arbeiten, Platte zum Lösen biegen.")
     if any("CF" in t for t in types):
         hints.append("Carbonfaser-Filament nur mit gehärteter Düse drucken – Messingdüsen verschleißen schnell.")
     if any(t.startswith("TPU") for t in types):
