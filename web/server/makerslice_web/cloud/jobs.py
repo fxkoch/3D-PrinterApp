@@ -559,8 +559,9 @@ def remap_extruders(src: Path, out: Path, fmap: list[int]) -> None:
                 zout.writestr(info, re.sub(rb'(key="extruder" value=")(\d+)(")', sub, zin.read(info.filename)))
                 continue
             # meshes can be >100 MB unpacked (36-part plates): copy in 1 MB chunks, the service is limited to 150 MB
-            with zin.open(info) as fin, zout.open(zipfile.ZipInfo(info.filename, info.date_time), "w",
-                                                   force_zip64=info.file_size > 0x7FFF0000) as fout:
+            zi = zipfile.ZipInfo(info.filename, info.date_time)
+            zi.compress_type = zipfile.ZIP_DEFLATED   # ZipInfo defaults to STORED – 115 MB raw is too big for GitHub
+            with zin.open(info) as fin, zout.open(zi, "w", force_zip64=info.file_size > 0x7FFF0000) as fout:
                 shutil.copyfileobj(fin, fout, 1024 * 1024)
 
 

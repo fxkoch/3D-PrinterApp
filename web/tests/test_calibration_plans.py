@@ -266,3 +266,19 @@ class ExcludeObjectTests(unittest.TestCase):
         self.assertEqual(j["excludedObjects"], ["Teil_id_1_copy_0"])
         self.assertEqual(j["currentObject"], "Teil_id_0_copy_0")
         self.assertEqual(j["objects"][0]["center"], [50.0, 60.0])
+
+
+class RemapExtruderTests(unittest.TestCase):
+    def test_remap_streams_and_keeps_compression(self):
+        import tempfile
+        import zipfile
+        from makerslice_web.cloud import jobs
+        d = Path(tempfile.mkdtemp())
+        src, out = d / "a.3mf", d / "b.3mf"
+        with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("3D/3dmodel.model", "<vertex x=\"0\" y=\"0\" z=\"0\"/>\n" * 20000)
+            z.writestr("Metadata/model_settings.config", '<metadata key="extruder" value="2"/>')
+        jobs.remap_extruders(src, out, [0, 3])
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.getinfo("3D/3dmodel.model").compress_type, zipfile.ZIP_DEFLATED)
+            self.assertIn(b'value="4"', z.read("Metadata/model_settings.config"))
