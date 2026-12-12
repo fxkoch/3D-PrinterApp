@@ -44,6 +44,7 @@ END_PICTURE_EVERY, END_PICTURE_MAX_AGE = 30.0, 20 * 60.0
 class Alerts:
     def __init__(self, state_dir: Path, work_dir: Path, spool: Spool, hub, eventlog) -> None:
         self.end_pictures: dict[str, tuple[float, bytes]] = {}   # printer id -> (time, JPEG) near the end
+        self.origin: str | None = None                              # public origin for the link in each message
         self.grabbing: set[str] = set()
         self.path = state_dir / "alerts.json"
         self.work_dir = work_dir
@@ -201,9 +202,14 @@ class Alerts:
                               a.printer_id or None, alert=a.art)
             return
         picture = await self._picture(a.printer_id, a.art) if a.printer_id else None
+        # direct link to the printer page (opens over Tailscale on the phone)
+        text = a.text
+        if a.printer_id and self.origin:
+            link = f"\n→ {self.origin}/#/drucker/{a.printer_id}"
+            text = text[:1500 - len(link)] + link
         try:
             name = await asyncio.to_thread(self.spool.deliver, stufe=a.stufe, art=a.art, drucker=a.printer or None,
-                                           titel=a.titel, text=a.text, picture=picture)
+                                           titel=a.titel, text=text, picture=picture)
         except (OSError, InvalidMessage) as e:
             log.warning("Meldung an netzpi fehlgeschlagen (%s): %s", e, a.titel)
             self.eventlog.add(level, f"Meldung (nur Protokoll): {short}", a.printer or "MakerSlice",
@@ -268,6 +274,7 @@ async def service(app: web.Application):
     from ..hub import HUB
     cfg = app[CONFIG]
     al = Alerts(cfg.state_dir, cfg.cache_dir / "alerts", Spool(cfg.spool_dir), app[HUB], app[EVENTLOG])
+    al.origin = cfg.public_origin.rstrip("/")
     if not al.spool.available:
         log.warning("netzpi-Meldungsordner %s fehlt – Meldungen nur im Protokoll", cfg.spool_dir)
     app[ALERTS] = al
