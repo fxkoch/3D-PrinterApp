@@ -100,14 +100,19 @@ class MoonrakerDriver(Driver):
         return s
 
     # --- commands ----------------------------------------------------------------------------------------------------
+    # Moonraker answers when the printer's macro is done: the U1's RESUME reheats, reloads from the ACE and purges
+    # (16 s on 2026-12-12, after 15 s MakerSlice called it failed while it worked – and every retry queued another
+    # RESUME). PAUSE / CANCEL park the head and retract. Two minutes each.
+    MACRO_TIMEOUT = 120
+
     async def pause(self) -> None:
-        await self._post("/printer/print/pause")
+        await self._post("/printer/print/pause", timeout=self.MACRO_TIMEOUT)
 
     async def resume(self) -> None:
-        await self._post("/printer/print/resume")
+        await self._post("/printer/print/resume", timeout=self.MACRO_TIMEOUT)
 
     async def cancel(self) -> None:
-        await self._post("/printer/print/cancel")
+        await self._post("/printer/print/cancel", timeout=self.MACRO_TIMEOUT)
 
     async def run_gcode(self, script: str, timeout: float = 10) -> None:
         await self._post("/printer/gcode/script?script=" + quote(script, safe=""), timeout=timeout)
