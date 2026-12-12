@@ -387,9 +387,10 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
 
 # Top surfaces: how fast each material still lies flat and closed (Snapmaker / Prusa / Bambu profiles, U1 default 200).
 TOP_SPEED = {"PLA": 150, "PETG": 100, "ASA": 120, "ABS": 120, "TPU": 40, "PA": 80, "PC": 80}
-# Ironing per material: flow, speed, line spacing. PETG smears when ironed fast or wet – less flow, slower.
-IRONING = {"PLA": ("10%", "30", "0.12"), "PETG": ("8%", "20", "0.12"), "ASA": ("10%", "25", "0.12"),
-           "ABS": ("10%", "25", "0.12"), "PA": ("8%", "20", "0.12"), "PC": ("8%", "20", "0.12")}
+# Ironing per material: flow, speed, line spacing (guides: 8–12 % flow, 0.1 mm spacing, 15–30 mm/s for PLA/PETG on a
+# 0.4 mm nozzle – printago.io, stacksheriff.com). PETG smears and picks up residue when ironed fast: slow, topmost only.
+IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("10%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
+           "ABS": ("10%", "25", "0.1"), "PA": ("8%", "20", "0.1"), "PC": ("8%", "20", "0.1")}
 
 
 def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process: dict, per: list[dict],

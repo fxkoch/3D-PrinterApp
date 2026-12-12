@@ -176,7 +176,7 @@ class MaterialTipTests(unittest.TestCase):
         p, _, _, _ = orcajob.material_tips({"purpose": "fine"}, [pla], [0])
         self.assertEqual((p["outer_wall_speed"], p["outer_wall_acceleration"], p["top_surface_speed"]), ("100", "2500", "105"))
         p, per, _, _ = orcajob.material_tips({"purpose": "robust"}, [petg], [0])
-        self.assertEqual((per[0]["fan_max_speed"], p["top_surface_speed"], p["ironing_flow"]), ("30", "100", "8%"),
+        self.assertEqual((per[0]["fan_max_speed"], p["top_surface_speed"], p["ironing_speed"]), ("30", "100", "20"),
                          "PETG: bonding fan, slower tops, gentler ironing")
         p, _, _, _ = orcajob.material_tips({"purpose": "fast"}, [pla], [0])
         self.assertNotIn("seam_slope_type", p, "fast: no extra surface work")
