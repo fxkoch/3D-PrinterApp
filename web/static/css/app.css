@@ -615,3 +615,10 @@ a.row { color: var(--label); }
 /* Printer page, compact rows (views/detail.js, share.js) */
 .panel.compact-row { padding-top: 10px; padding-bottom: 10px; }
 .purifier-line { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+
+/* Fill level of the spools (Filament & Kalibrierung) */
+.spool-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+.spool-row .grow { flex: 1 1 auto; min-width: 0; }
+.spool-bar { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin: 4px 0 2px; }
+.spool-bar > i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+.spool-bar > i.low { background: var(--orange); }

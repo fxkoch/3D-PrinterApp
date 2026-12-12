@@ -221,6 +221,17 @@ async def check_item(request: web.Request) -> web.Response:
             model, model_id = chosen.get("printerModel") or model, chosen.get("modelId")
     result = request.app[UPLOADS].check({"printerId": pid, "name": it["fileName"], "type": typ, "mode": mode,
                                          "size": it["size"], "plate": plate, "printerModel": model, "modelId": model_id})
+    # Enough filament on the counted spools? (spools.py) – only for plain G-code, the grams per head are in its header.
+    if typ == "gcode":
+        from ..hub import HUB
+        from ..spools import needs_from_header
+        hub = request.app[HUB]
+        needs = await asyncio.to_thread(needs_from_header, Path(lib.path_of(it)))
+        rt = hub.runtimes.get(pid)
+        types = [f"{f.type or ''}-{f.subType or ''}".upper() if f.present else None
+                 for f in (rt.status.filaments if rt and rt.status else [])]
+        result["filamentNeeds"] = needs
+        result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
     return web.json_response(result)
 
 

@@ -244,6 +244,15 @@ class MoonrakerDriver(Driver):
                         "layers": num(meta.get("layer_count")) if meta else None})
         return out
 
+    async def file_grams(self, name: str) -> list[float] | None:
+        """Filament per extruder in grams of a printer file (Moonraker metadata "filament_weight")."""
+        from urllib.parse import quote
+        data = await self._get(f"/server/files/metadata?filename={quote(name)}")
+        w = (data.get("result") or {}).get("filament_weight")
+        if isinstance(w, list) and all(isinstance(x, (int, float)) for x in w):
+            return [float(x) for x in w]
+        return None
+
     # --- console -----------------------------------------------------------------------------------------------------
     async def recent_events(self) -> list[Event]:
         data = await self._get("/server/gcode_store?count=100")

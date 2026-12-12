@@ -103,6 +103,60 @@ export function filamentPanel(printer, st) {
   return content.length ? ui.panel('Filament bedienen', 'hexgrid', content) : null;
 }
 
+// ---------- fill level of the spools (server: spools.py) ----------
+// The U1 / ACE do not report what is left on a spool: MakerSlice counts. "Neue Rolle" sets what a roll holds, every
+// print that ends takes off its grams per head.
+const LOW = 50;
+export function spoolPanel(printer, st) {
+  const s = st.status;
+  if (!s || !st.spools || printer.model !== 'snapmakerU1') return null;
+  const n = Math.max(1, Math.min(4, s.filaments?.length || s.tools?.length || 4));
+  const owner = store.session.user?.role !== 'member';
+  const busy = act.isBusy(printer.id);
+  const set = async (head) => {
+    const cur = st.spools[head];
+    const v = await ui.promptDialog({
+      title: `Rolle an Kopf ${head + 1}`,
+      message: 'Wie viel Filament ist auf der Rolle? Neue Rolle: meist 1000 g (netto, ohne Spule). „-“ = nicht mehr mitzählen.',
+      value: cur ? String(Math.round(cur.grams)) : '1000', placeholder: 'Gramm', maxLength: 5, okLabel: 'Übernehmen',
+    });
+    if (v == null) return;
+    const t = String(v).trim().replace(',', '.');
+    const grams = t === '' || t === '-' ? null : Number(t);
+    if (grams != null && !(grams >= 0 && grams <= 5000)) { ui.showError('Ungültige Menge', 'Bitte 0 bis 5000 g.'); return; }
+    act.command(printer, { command: 'spool', head, grams }, 'Rolle');
+  };
+  const rows = Array.from({ length: n }, (_, k) => {
+    const f = s.filaments?.[k];
+    const sp = st.spools[k];
+    const mat = f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
+    const pct = sp ? Math.max(0, Math.min(1, sp.grams / 1000)) : 0;
+    const low = sp && sp.grams < LOW;
+    return h('div', { class: 'spool-row' },
+      ui.swatch(null, { color: f?.present ? f.color : null, small: true }),
+      h('div', { class: 'grow' },
+        h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
+        sp ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
+        h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
+          sp ? `≈ ${Math.round(sp.grams)} g übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
+            : 'Füllstand unbekannt')),
+      owner && ui.plain(sp ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }));
+  });
+  const notes = [];
+  if (s.replenish === true) {
+    notes.push(h('p', { class: 't-caption secondary' }, icon('reload'),
+      ' Automatisches Nachladen ist an: läuft eine Rolle leer, druckt der U1 mit einem anderen Kopf mit gleichem Filament weiter. So lässt sich endlos drucken – leere Rolle im ACE tauschen, während der andere Kopf druckt.'));
+    if (s.replenishIgnoresColor === true) {
+      notes.push(h('p', { class: 't-caption c-orange' }, icon('warn'),
+        ' „Farbe ignorieren“ ist am Drucker an: er nimmt auch einen Kopf mit gleichem Material, aber anderer Farbe. Bei Mehrfarb-Drucken am Drucker unter Druckeinstellungen ausschalten.'));
+    }
+  } else if (s.replenish === false) {
+    notes.push(h('p', { class: 't-caption secondary' }, icon('info'), ' Automatisches Nachladen ist am Drucker aus – bei leerer Rolle pausiert der Druck.'));
+  }
+  return ui.panel('Füllstand der Rollen', 'gauge', [...rows, ...notes,
+    h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);
+}
+
 export function calibrationPanel(printer, st) {
   const s = st.status;
   if (!s || !st.capabilities?.autoCalibrate || store.session.user?.role === 'member') return null;   // owner only (server enforces)
@@ -281,5 +335,5 @@ export function careView(printer, back) {
   }
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
   return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
-    safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
+    safe(spoolPanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
 }

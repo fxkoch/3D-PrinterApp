@@ -193,6 +193,10 @@ class PrinterStatus:
     lightOn: bool | None = None  # noqa: N815
     filamentBox: FilamentBox | None = None  # noqa: N815
     ace: MultiACE | None = None
+    # Snapmaker U1: an empty spool switches to another head with the same filament (auto_replenish_filament);
+    # replenishIgnoresColor = any head with the same material, whatever its colour.
+    replenish: bool | None = None
+    replenishIgnoresColor: bool | None = None  # noqa: N815
     purifier: Purifier | None = None
     firmware: str | None = None
     cameraStreamUrl: str | None = None  # noqa: N815
@@ -242,6 +246,7 @@ class PrinterStatus:
             "objects": self.objects, "excludedObjects": self.excludedObjects, "currentObject": self.currentObject,
             "filamentBox": self.filamentBox.to_json() if self.filamentBox else None,
             "ace": self.ace.to_json() if self.ace else None,
+            "replenish": self.replenish, "replenishIgnoresColor": self.replenishIgnoresColor,
             "purifier": self.purifier.to_json() if self.purifier else None,
             "firmware": self.firmware, "needsAuthorization": self.needsAuthorization,
             "phase": phase(self), "recovery": recovery(self),
@@ -336,6 +341,10 @@ class PrinterStatus:
                     fl.append(LoadedFilament(present, at(vendors, i), at(types, i), at(subs, i),
                                              ("#" + rgba[:6].upper()) if rgba else None))
                 self.filaments = fl
+            if isinstance(cfg.get("auto_replenish_filament"), bool):
+                self.replenish = cfg["auto_replenish_filament"]
+            if isinstance(cfg.get("replenish_ignore_color"), bool):
+                self.replenishIgnoresColor = cfg["replenish_ignore_color"]
         if (ace := obj(status, "ace")) is not None:
             self._apply_multi_ace(ace)
         if (p := obj(status, "purifier")) is not None and p.get("power_detected") is True:

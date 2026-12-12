@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from makerslice_web.spools import SpoolStore, needs_from_header
+
+
+class SpoolTests(unittest.TestCase):
+    def test_count_down_once_per_print_and_warn(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = SpoolStore(Path(d) / "spools.json")
+            self.assertEqual(st.get("p"), [None] * 4)
+            st.set("p", 0, 1000)
+            st.set("p", 3, 10)
+            taken = st.take("p", "a.gcode|300|complete", [77.15, 0.0, 0.0, 4.5], 1.0)
+            self.assertEqual(taken, [(0, 77.2, 922.8), (3, 4.5, 5.5)])
+            self.assertEqual(st.take("p", "a.gcode|300|complete", [77.15, 0, 0, 4.5], 1.0), [], "same print only once")
+            st.take("p", "b.gcode|10|cancelled", [100.0, 0, 0, 0], 0.25)
+            self.assertEqual(st.get("p")[0]["grams"], 897.8, "cancelled: up to its progress")
+            again = SpoolStore(Path(d) / "spools.json")
+            self.assertEqual(again.get("p")[0]["grams"], 897.8, "kept on disk")
+            w = st.warnings("p", [50.0, 0.0, 0.0, 6.0], ["PETG-BASIC", None, "PETG-BASIC", "PLA-GLOW"])
+            self.assertEqual(len(w), 1)
+            self.assertTrue(w[0].startswith("Kopf 4: braucht ≈ 6 g, auf der Rolle sind noch ≈ 6 g"), w[0])
+            st.set("p", 3, 2)
+            w = st.warnings("p", [900.0, 0, 0, 4.5], ["PETG-BASIC", None, "PETG-BASIC", "PLA-GLOW"])
+            self.assertIn("Kopf 3 hat dasselbe Material", w[0])
+            self.assertEqual(st.warnings("p", [5.0, 0, 0, 0]), [], "enough")
+            st.set("p", 3, None)
+            self.assertIsNone(st.get("p")[3])
+
+    def test_needs_from_orca_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            g = Path(d) / "x.gcode"
+            g.write_text("; HEADER\n; filament used [mm] = 1,2\n; filament used [g] = 76.82, 0.00, 0.00, 4.81\nG1 X1\n" + "G1 X2\n" * 30000)
+            self.assertEqual(needs_from_header(g), [76.82, 0.0, 0.0, 4.81])
+            g.write_text("G1 X1\n" * 30000 + "; total filament used [g] = 12.5\n")
+            self.assertEqual(needs_from_header(g), [12.5])
+            g.write_text("G1\n")
+            self.assertIsNone(needs_from_header(g))
+
+
+if __name__ == "__main__":
+    unittest.main()

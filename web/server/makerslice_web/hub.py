@@ -17,6 +17,7 @@ from .drivers.base import Driver
 from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
 from .eventlog import EventLog
 from .models import PrinterConnection, check_host, parse_input, require_id
+from .spools import MAX_GRAMS, SpoolStore
 from .status import PrinterStatus
 from .store import PrinterStore
 
@@ -78,6 +79,7 @@ class Runtime:
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], **self.hub.start_prefs.get(self.conn.id, {})},
+            "spools": self.hub.spools.get(self.conn.id),     # per head {grams, setAt, used} | None
         }
 
     def emit(self) -> None:
@@ -169,6 +171,10 @@ class Runtime:
             }.get(new.state)
             if msg:
                 self.hub.log(msg[0], msg[1], self.conn, dedupe=True)
+            if old.is_active and new.state in ("complete", "cancelled", "error") and old.fileName:
+                # a print ended: take what it used off the spools (complete: all of it, else up to its progress)
+                self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
+                                                    f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}"))
 
     async def _collect_events(self) -> None:
         """Moonraker console (every 30 s) and the MQTT drivers' own notes."""
@@ -227,6 +233,7 @@ class PrinterHub:
                 for k, v in raw.items() if isinstance(v, dict)}
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
+        self.spools = SpoolStore(store.path.parent / "spools.json")
         self.allow_loopback = allow_loopback
         self.broadcast = broadcast
         self.watchers = watchers
@@ -362,6 +369,29 @@ class PrinterHub:
         rt = self.runtime(pid)
         await rt.poll()
         return rt
+
+    # --- Rollen-Füllstand (API.md 5.5) ------------------------------------------------------------------------------
+    def spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self._long_tasks.add(task)
+        task.add_done_callback(self._long_tasks.discard)
+
+    async def take_spools(self, rt: Runtime, file_name: str, fraction: float, key: str) -> None:
+        """A print ended: its grams per head (printer metadata) come off the counted spools."""
+        if not any(self.spools.get(rt.conn.id)) or not hasattr(rt.driver, "file_grams"):
+            return
+        try:
+            grams = await asyncio.wait_for(rt.driver.file_grams(file_name), POLL_TIMEOUT)
+        except (PrinterError, asyncio.TimeoutError) as e:
+            log.warning("Verbrauch von %s nicht abrufbar: %s", file_name, e)
+            return
+        if not grams:
+            return
+        taken = self.spools.take(rt.conn.id, key, grams, fraction)
+        if taken:
+            self.log("info", "Filament verbraucht: " + ", ".join(f"Kopf {h + 1} {u:.0f} g (noch ≈ {left:.0f} g)"
+                                                              for h, u, left in taken), rt.conn)
+            rt.emit()
 
     # --- Startoptionen ----------------------------------------------------------------------------------------------
     START_PREFS = {"flow": False, "shaper": False, "timelapse": False}
@@ -500,11 +530,23 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", *machine_ops.COMMANDS}
+                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile", "excludeObject") and body.get("confirm") is not True:
             raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+        if cmd == "spool":
+            # What is on the spool of a head (new roll, or an estimate); null = not counted. Works offline too.
+            head, grams = body.get("head"), body.get("grams")
+            if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
+                raise invalid("Ungültiger Kopf.", "head")
+            if grams is not None and (not isinstance(grams, (int, float)) or isinstance(grams, bool) or not 0 <= grams <= MAX_GRAMS):
+                raise invalid(f"Bitte 0 bis {MAX_GRAMS} g.", "grams")
+
+            async def put(d: Driver) -> None:
+                self.spools.set(rt.conn.id, head, grams)
+            return "Rolle", (f"Rolle Kopf {head + 1}: {grams:.0f} g" if grams is not None
+                             else f"Rolle Kopf {head + 1}: Füllstand nicht mehr mitzählen"), put
         if not rt.online or rt.status is None:
             raise ApiError(502, "unreachable", rt.error or f"{UNREACHABLE_PREFIX}noch keine Verbindung")
         s = rt.status

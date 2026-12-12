@@ -379,6 +379,15 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
     const caps = st?.capabilities ?? {};
     const canPrint = check?.canPrint !== false && !!st?.online && !st?.status?.isActive;
     let mode = wanted;
+    // Counted spools (Filament & Kalibrierung → Füllstand): warn before a print that would run a spool dry.
+    if (wanted !== 'upload' && check?.spoolWarnings?.length) {
+      const go = await ui.alertDialog({
+        title: 'Reicht das Filament?',
+        build: () => h('div', { class: 'stack-s' }, check.spoolWarnings.map((w) => h('p', { class: 't-footnote' }, w))),
+        buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Trotzdem weiter', value: true, primary: true }],
+      });
+      if (!go) return clearLib(item.id);
+    }
     if (wanted !== 'upload') {
       const buttons = [];
       if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });

@@ -329,6 +329,17 @@ Moonraker: `M104 T<n> S<t>`, `M140 S<t>`, `M220 S<p>` (Stufe → 50/100/125 %), 
 
 Fehlt `confirm: true` bei `cancel`, `heatersOff` oder `startFile` → `400 confirm_required`.
 
+### Rollen-Füllstand (`spool`, Snapmaker U1)
+
+`{"command": "spool", "head": 0…3, "grams": 0…5000 | null}` setzt, was auf der Rolle eines Kopfes ist (neue Rolle,
+Schätzwert); `null` = nicht mehr mitzählen. Geht auch offline. `PrinterState.spools` = je Kopf
+`{"grams", "setAt", "used"}` oder `null`. Endet ein Druck (complete / cancelled / error), zieht MakerSlice den Verbrauch
+je Kopf aus den Metadaten der Datei ab (Moonraker `filament_weight`), abgebrochene Drucke anteilig nach Fortschritt;
+derselbe Druck nur einmal. Protokoll: „Filament verbraucht: Kopf 1 77 g (noch ≈ 923 g)“.
+`POST /api/library/{id}/check` liefert zusätzlich `filamentNeeds` (g je Kopf aus dem G-Code-Kopf) und
+`spoolWarnings` (Texte, wenn eine gezählte Rolle mit 10 % Reserve nicht reicht). `PrinterStatus.replenish` /
+`replenishIgnoresColor`: automatisches Nachladen des U1 (an / ignoriert die Farbe).
+
 ## 6. Dateien auf dem Drucker
 
 `GET /api/printers/{id}/files` → 200
