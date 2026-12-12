@@ -93,10 +93,29 @@ class UploadManager:
     # --- bookkeeping -------------------------------------------------------------------------------------------------
     def start(self) -> None:
         self._janitor = asyncio.create_task(self._clean_loop())
+        self._marker = asyncio.create_task(self._marker_loop())
+
+    async def _marker_loop(self) -> None:
+        """upload-running in the state dir while a file goes to a printer – the deploy script waits for it (a restart
+        would break the transfer)."""
+        marker = self.hub.store.path.parent / "upload-running"
+        while True:
+            try:
+                if self._running():
+                    if not marker.exists():
+                        marker.write_text("1")
+                else:
+                    marker.unlink(missing_ok=True)
+            except OSError:
+                pass
+            await asyncio.sleep(2)
 
     async def close(self) -> None:
         if self._janitor:
             self._janitor.cancel()
+        if getattr(self, "_marker", None):
+            self._marker.cancel()
+            (self.hub.store.path.parent / "upload-running").unlink(missing_ok=True)
         for job in list(self.jobs.values()):
             if job.task and not job.task.done():
                 job.task.cancel()

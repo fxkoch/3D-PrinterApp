@@ -59,3 +59,23 @@ class CostTests(unittest.TestCase):
             self.assertEqual(st.get("p")[0], {"price": 30.0, "grams": None}, "price without counted fill level")
             self.assertEqual(st.warnings("p", [5000.0, 0, 0, 0]), [], "no fill level → no warning")
             self.assertIsNone(st.cost("p", [0, 0, 0, 0], mats))
+
+
+class MaintenanceTests(unittest.TestCase):
+    def test_wear_and_reminders(self):
+        from makerslice_web.maintenance import Maintenance
+        with tempfile.TemporaryDirectory() as d:
+            m = Maintenance(Path(d) / "m.json")
+            self.assertEqual(m.items("p"), [])
+            for _ in range(8):
+                m.add_print("p", [100.0, 0, 0, 40.0], ["PETG-Basic", None, None, "PLA-Glow"])
+            items = {x["id"]: x for x in m.items("p", hardened=[])}
+            self.assertTrue(items["nozzle3"]["due"], "320 g glow through a normal nozzle")
+            self.assertFalse(items["nozzle0"]["due"])
+            self.assertTrue(items["clean"]["due"], "8 prints since cleaning")
+            self.assertFalse({x["id"]: x for x in m.items("p", hardened=[3])}["nozzle3"]["due"], "hardened lasts")
+            m.done("p", "clean")
+            m.done("p", "nozzle", 3)
+            items = {x["id"]: x for x in Maintenance(Path(d) / "m.json").items("p")}
+            self.assertFalse(items["clean"]["due"])
+            self.assertNotIn("nozzle3", items, "counter reset")

@@ -186,6 +186,22 @@ export function spoolPanel(printer, st) {
     h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);
 }
 
+// ---------- wear and maintenance (server: maintenance.py) ----------
+export function maintenancePanel(printer, st) {
+  const items = st.maintenance ?? [];
+  if (!items.length) return null;
+  const owner = store.session.user?.role !== 'member';
+  const busy = act.isBusy(printer.id);
+  return ui.panel('Wartung', 'gear', [
+    ...items.map((x) => h('div', { class: 'fc-row' }, icon(x.due ? 'warn-fill' : 'check-circle-fill', x.due ? 'c-orange' : 'c-green'),
+      h('div', { class: 'grow' }, h('div', { class: 't-subheadline w600' }, x.title), h('div', { class: ['t-footnote', x.due ? 'c-orange' : 'secondary'] }, x.detail)),
+      owner && ui.plain('Erledigt', { cls: 't-footnote', disabled: busy, onClick: async () => {
+        const ok = await ask(`${x.title}: erledigt?`, x.what === 'nozzle' ? 'Der Zähler für diese Düse beginnt von vorn (nach Prüfen oder Tauschen).' : 'Der Zähler beginnt von vorn.', 'Erledigt');
+        if (ok) act.command(printer, { command: 'maintenance', what: x.what, head: x.head ?? null }, 'Wartung');
+      } }))),
+    h('p', { class: 't-caption2 tertiary' }, 'Gezählt nach jedem Druck: Filament je Düse (Glow/CF nutzen normale Düsen schnell ab), Drucke seit dem Reinigen, Tage seit dem Schmieren.')]);
+}
+
 export function calibrationPanel(printer, st) {
   const s = st.status;
   if (!s || !st.capabilities?.autoCalibrate || store.session.user?.role === 'member') return null;   // owner only (server enforces)
@@ -364,5 +380,5 @@ export function careView(printer, back) {
   }
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
   return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
-    safe(spoolPanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
+    safe(spoolPanel), safe(maintenancePanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
 }
