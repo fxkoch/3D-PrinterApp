@@ -25,7 +25,8 @@ log = logging.getLogger("makerslice.library")
 ID_RE = re.compile(r"^l[0-9a-f]{16}$")
 EXTENSIONS = (".stl", ".3mf", ".obj", ".gcode", ".gco", ".g")
 FORMAT = {".stl": "stl", ".obj": "obj", ".3mf": "3mf", ".gcode": "gcode", ".gco": "gcode", ".g": "gcode"}
-SOURCES = {"upload": "Hochgeladen", "printables": "Printables", "makerWorld": "MakerWorld", "cloud": "OrcaSlicer (Cloud)"}
+SOURCES = {"upload": "Hochgeladen", "printables": "Printables", "makerWorld": "MakerWorld", "cloud": "OrcaSlicer (Cloud)",
+           "split": "Geteilt"}
 COVER_LIMIT = 300 * 1024
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 SOURCE = "Bibliothek"

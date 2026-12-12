@@ -98,3 +98,4 @@
 .pm-face { display: flex; align-items: center; gap: 8px; text-align: left; border: 0; background: var(--fill-3); border-radius: 10px; padding: 8px 10px; color: inherit; font: inherit; cursor: pointer; }
 .btn.small { height: 34px; padding: 0 12px; font-size: 15px; }
 .btn.red { --tone: var(--red); }
+.pm-safe { fill: none; stroke: var(--label-3); stroke-width: .8; stroke-dasharray: 4 3; }

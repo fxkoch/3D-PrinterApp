@@ -216,3 +216,34 @@ class PlacementTests(unittest.TestCase):
         cfg = zipfile.ZipFile(d / "o.3mf").read("Metadata/model_settings.config").decode()
         self.assertEqual(cfg.count("<model_instance>"), 2)
         self.assertIn('key="extruder" value="2"', cfg)
+
+
+class SplitTests(unittest.TestCase):
+    def test_oversized_box_becomes_closed_pieces_with_dowels(self):
+        import collections
+        import re
+        import struct
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        from makerslice_web.cloud import meshcut
+        d = Path(tempfile.mkdtemp())
+        sx, sy, sz = 400, 100, 50
+        v = [(0, 0, 0), (sx, 0, 0), (sx, sy, 0), (0, sy, 0), (0, 0, sz), (sx, 0, sz), (sx, sy, sz), (0, sy, sz)]
+        f = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+        with open(d / "b.stl", "wb") as o:
+            o.write(b" " * 80 + struct.pack("<I", len(f)))
+            for a, b, c in f:
+                o.write(struct.pack("<12fH", 0, 0, 0, *v[a], *v[b], *v[c], 0))
+        r = meshcut.run({"input": str(d / "b.stl"), "format": "stl", "bed": [270, 270, 270], "outDir": str(d), "name": "B", "head": 0})
+        self.assertEqual((r["pieces"], len(r["plates"])), (2, 1), "400 mm → two pieces, both on one plate")
+        self.assertGreaterEqual(r["pins"], 1)
+        z = zipfile.ZipFile(r["plates"][0]["file"])
+        model, cfg = z.read("3D/3dmodel.model").decode(), z.read("Metadata/model_settings.config").decode()
+        self.assertIn('subtype="negative_part"', cfg, "dowel holes are negative parts")
+        for om in re.finditer(r'<object id="(\d+)" type="model">\s*<mesh>(.*?)</mesh>', model, re.S):
+            e = collections.Counter()
+            for a, b, c in re.findall(r'v1="(\d+)" v2="(\d+)" v3="(\d+)"', om.group(2)):
+                for x in ((a, b), (b, c), (c, a)):
+                    e[tuple(sorted(x))] += 1
+            self.assertTrue(all(k == 2 for k in e.values()), f"object {om.group(1)} must be closed")

@@ -42,7 +42,7 @@ function inside(pt, P) {
 }
 
 /** Placement state of one slice sheet. `bed()` → [x, y], `item` the model of the sheet, `onChange()` after changes. */
-export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, onChange }) {
+export function createPlacement({ item, bed, margin = () => 0, supportAngle = 30, head = () => 0, onChange }) {
   let worker = null;
   let seq = 0;
   let nextKey = 1;
@@ -79,11 +79,11 @@ export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, 
   }
   function keepOnBed(o) {
     if (!o.hull?.length) return;
-    const [bx, by] = bed();
+    const [bx, by] = bed(), m = margin();
     const xs = o.hull.map((p) => p[0]), ys = o.hull.map((p) => p[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
-    if (maxX - minX <= bx) o.x = Math.min(Math.max(o.x, -minX), bx - maxX);
-    if (maxY - minY <= by) o.y = Math.min(Math.max(o.y, -minY), by - maxY);
+    if (maxX - minX <= bx - 2 * m) o.x = Math.min(Math.max(o.x, m - minX), bx - m - maxX);
+    if (maxY - minY <= by - 2 * m) o.y = Math.min(Math.max(o.y, m - minY), by - m - maxY);
   }
 
   function add(it, at = null) {
@@ -119,6 +119,7 @@ export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, 
     },
     resetScale(o) { const s = scaleOf(o.M); o.M = clean(o.M.map((v) => v / s)); changed(o, true); },
     scaleOf,
+    margin,
     duplicate(o) {
       const c = { ...o, key: nextKey++, M: [...o.M], x: o.x + (o.size?.[0] ?? 20) + GAP, req: 0 };
       P.objects.push(c); P.selected = c.key;
@@ -135,11 +136,11 @@ export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, 
     reset() { P.objects = []; P.custom = false; add(item); onChange(); },
     problems() {
       const bad = new Set();
-      const [bx, by] = bed();
+      const [bx, by] = bed(), m = margin();
       const polys = P.objects.map(abs);
       P.objects.forEach((o, i) => {
         const poly = polys[i];
-        if (poly.some(([x, y]) => x < -0.01 || y < -0.01 || x > bx + 0.01 || y > by + 0.01)) bad.add(o.key);
+        if (poly.some(([x, y]) => x < m - 0.01 || y < m - 0.01 || x > bx - m + 0.01 || y > by - m + 0.01)) bad.add(o.key);
         if (o.size && o.size[2] > (bed()[2] ?? 999)) bad.add(o.key);
         for (let j = i + 1; j < P.objects.length; j++) {
           if (poly.length >= 3 && polys[j].length >= 3 && !separated(poly, polys[j], 1)) { bad.add(o.key); bad.add(P.objects[j].key); }
@@ -203,7 +204,7 @@ export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, 
 // ---------- map ----------
 
 /** SVG bed map. interactive: tap to select, drag to move (pointer events). */
-export function bedMap(pl, { bed, color, interactive = false, onSelect, onDrop, cls }) {
+export function bedMap(pl, { bed, color, margin = 0, interactive = false, onSelect, onDrop, cls }) {
   const [bx, by] = bed;
   const bad = pl.problems();
   const grid = [];
@@ -227,6 +228,7 @@ export function bedMap(pl, { bed, color, interactive = false, onSelect, onDrop, 
     'data-key': interactive ? `map-${++mapCount}` : 'mini' },
   svg('rect', { x: 0, y: 0, width: bx, height: by, rx: 4, class: 'pm-bed' }),
   svg('g', { class: 'pm-grid' }, ...grid),
+  margin > 0 && svg('rect', { x: margin, y: margin, width: bx - 2 * margin, height: by - 2 * margin, rx: 2, class: 'pm-safe' }),
   ...shapes);
   if (interactive) attachDrag(map, pl, { by, onSelect, onDrop });
   return map;
@@ -341,7 +343,7 @@ export function openPlacement(pl, { bed, color, models, heads = [], onDone }) {
     const o = pl.selected();
     const bad = pl.problems();
     node = morph(node, h('div', { class: 'stack placement' },
-      h('div', { class: 'pm-map-wrap' }, bedMap(pl, { bed: b, color: color(), interactive: true,
+      h('div', { class: 'pm-map-wrap' }, bedMap(pl, { bed: b, color, margin: pl.margin(), interactive: true,
         onSelect: (key) => pl.select(key), onDrop: (obj, x, y) => pl.moveTo(obj, x, y) })),
       h('p', { class: ['t-caption', bad.size ? 'c-red' : 'secondary'] }, bad.size
         ? 'Rot umrandet: überlappt ein anderes Objekt oder ragt über den Rand – verschieben, drehen oder kleiner machen.'

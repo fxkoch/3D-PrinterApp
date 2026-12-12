@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import math
+import shutil
 from pathlib import Path
 from urllib.parse import quote
 
 from aiohttp import web
 
-from .. import filecheck, threemf
+from .. import childproc, filecheck, threemf
 from ..discover.images import sniff
 from ..errors import ApiError, invalid, not_found
 from ..features import json_body
@@ -50,6 +53,55 @@ async def item_file(request: web.Request) -> web.StreamResponse:
     resp.content_type = "application/octet-stream"
     resp.headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(it['fileName'], safe='')}"
     return resp
+
+
+# usable area: the U1 measures its bed only from 3 to 267 mm and purges along the front → 260 × 260
+BEDS = {"snapmakerU1": [260, 260, 265], "kobraS1": [244, 244, 245]}
+
+
+async def split_item(request: web.Request) -> web.Response:
+    """Too large for the printer: cut into pieces with dowel holes, pack them onto plates, one 3MF per plate in the
+    library (cloud/meshcut.py, API.md 15.8). Never scales."""
+    lib = request.app[LIBRARY]
+    it = lib.get(request.match_info["id"])
+    body = await json_body(request)
+    if it["kind"] != "model" or it["format"] not in ("stl", "obj"):
+        raise ApiError(409, "unsupported", "Teilen geht nur mit STL- oder OBJ-Modellen.")
+    bed = BEDS.get(body.get("printerModel"))
+    if bed is None:
+        raise invalid("Unbekannter Drucker.", "printerModel")
+    m = body.get("matrix")
+    if m is not None and (not isinstance(m, list) or len(m) != 9 or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > 10 for v in m)):
+        raise invalid("Ungültige Lage.", "matrix")
+    head = body.get("head", 0)
+    if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
+        raise invalid("Ungültiger Druckkopf.", "head")
+    if it["id"] in lib.busy:
+        raise ApiError(409, "item_busy", f"„{it['name']}“ wird gerade benutzt. Bitte warten.")
+    work = lib.incoming("")
+    work.mkdir(mode=0o700)
+    try:
+        with lib.using(it["id"], "Teilen"):
+            params = work / "cut.json"
+            params.write_text(json.dumps({"input": str(lib.path_of(it)), "format": it["format"], "matrix": m, "bed": bed,
+                                          "outDir": str(work), "name": it["name"], "head": head}, ensure_ascii=False))
+            try:
+                out = await childproc.run("meshcut", "cloud.meshcut", [str(params)], timeout=900)
+                result = json.loads(out.strip().splitlines()[-1])
+            except childproc.ChildError as e:
+                raise ApiError(422, "split_failed", f"Teilen fehlgeschlagen: {e}") from None
+            items = []
+            n = len(result["plates"])
+            for k, plate in enumerate(result["plates"]):
+                what = f"{plate['pieces']} Teil{'e' if plate['pieces'] != 1 else ''}" + (f", {plate['pins']} Dübel" if plate["pins"] else "")
+                items.append(await lib.add_file(Path(plate["file"]), name=f"{it['name']} – Platte {k + 1} von {n} ({what})",
+                                                file_name=f"{Path(it['fileName']).stem}_platte{k + 1}.3mf", source="split",
+                                                parent_id=it["id"]))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    lib.emit()
+    return web.json_response({"items": [lib.item_json(x) for x in items], "pieces": result["pieces"], "pins": result["pins"]})
 
 
 async def put_cover(request: web.Request) -> web.Response:
@@ -202,3 +254,4 @@ def setup(app: web.Application) -> None:
     r.add_get(f"/api/library/{ITEM}" + r"/plates/{n:\d{1,3}}.png", item_plate)
     r.add_post(f"/api/library/{ITEM}/check", check_item)
     r.add_post(f"/api/library/{ITEM}/send", send_item)
+    r.add_post(f"/api/library/{ITEM}/split", split_item)

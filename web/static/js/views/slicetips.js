@@ -5,6 +5,8 @@ import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 
 export const BED = { snapmakerU1: [270, 270, 270], kobraS1: [250, 250, 250] };
+// Safe edge per printer: the U1 measures its bed only from 3 to 267 mm and purges along the front – 5 mm stay free.
+export const MARGIN = { snapmakerU1: 5, kobraS1: 3 };
 const LINE = 0.42;
 
 export function canAnalyze(item) {
@@ -28,12 +30,15 @@ export function startAnalysis(item, onDone, matrix = null) {
 // Tips for the analysis and the current form. apply(F) changes the form, applied(F) says whether it already is so.
 export function tipsFor(r, F, ctx = null) {
   const out = [];
-  const bed = BED[F.printerModel] ?? [250, 250, 250];
+  const full = BED[F.printerModel] ?? [250, 250, 250];
+  const m = MARGIN[F.printerModel] ?? 3;
+  const bed = [full[0] - 2 * m, full[1] - 2 * m, full[2] - m];
   const [sx, sy, sz] = r.size;
   const slender = r.footprint > 0 ? sz / Math.sqrt(r.footprint) : 99;
   if (sx > bed[0] || sy > bed[1] || sz > bed[2]) {
     out.push({ id: 'too-large', title: 'Modell ist größer als das Druckbett', info: true,
-      detail: `${sx} × ${sy} × ${sz} mm, das Bett hat ${bed.join(' × ')} mm. Unter „Auf der Platte“ drehen oder hinlegen – passt es dann noch nicht, in Teile trennen.` });
+      detail: `${sx} × ${sy} × ${sz} mm, das Bett hat ${bed.join(' × ')} mm. Unter „Auf der Platte“ drehen oder hinlegen – passt es dann noch nicht: in Teile trennen. Die Teile bekommen Dübellöcher, die Dübel werden mitgedruckt, was nicht auf eine Platte passt, kommt auf weitere Platten. Es wird nichts verkleinert.`,
+      action: ctx?.split ? { label: 'In Teile trennen', run: ctx.split } : null });
   }
   // Better lying face (the app's lyingFaces): much more bed contact and not more overhang than now → lay it down.
   const best = r.faces?.[0];
@@ -149,6 +154,7 @@ export function tipsPanel(A, F, rerender, ctx = null) {
         if (t.undoFn) t.undoFn(); else Object.assign(F, auto);
         delete A.undo[t.id]; A.declined.add(t.id); rerender();
       } }),
+      t.action && ui.button(t.action.label, { size: 'small', prominent: true, onClick: t.action.run }),
       !t.info && !done && ui.plain('Übernehmen', { cls: 't-caption', onClick: () => { A.undo[t.id] = snapshot(F); A.declined.delete(t.id); t.apply(F); rerender(); } }));
   });
   return ui.panel('Tipps zum Modell', 'info',

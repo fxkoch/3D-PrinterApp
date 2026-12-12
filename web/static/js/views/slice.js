@@ -9,7 +9,7 @@ import { get, post, del } from '../api.js';
 import { store, changed, library, libraryItem, putFeature, resource } from '../store.js';
 import { sendLocal, libSendCard, isLibSending } from '../send.js';
 import { formatLine, coverOf } from './library.js';
-import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel, BED } from './slicetips.js';
+import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel, BED, MARGIN } from './slicetips.js';
 import { createPlacement, openPlacement, bedMap } from './placement.js';
 import { openExpert, loadOptions, saveOptions, SLICER } from './expert.js';
 
@@ -151,6 +151,22 @@ export function openSlice(itemId, { onClose }) {
     clearTimeout(reanalyseTimer);
     reanalyseTimer = setTimeout(() => analyse(item, key ? o.M : null), 700);
   }
+  // Too large: cut into pieces with dowels on as many plates as needed (server: cloud/meshcut.py), then slice plate 1.
+  async function splitModel(item) {
+    const o = PL?.P.custom ? PL.P.objects.find((x) => x.itemId === item.id) : null;
+    const ok = await ui.alertDialog({ title: 'In Teile trennen?',
+      message: 'Das Modell wird in möglichst wenige Teile geschnitten, die auf das Bett passen. Jede Schnittfläche bekommt Dübellöcher, die Dübel (Ø 6 mm) werden mitgedruckt. Die Platten landen als neue Dateien in der Bibliothek, das Original bleibt.',
+      buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Teilen', value: true, primary: true }] });
+    if (!ok) return;
+    ui.toast('Wird geteilt …', 4000);
+    try {
+      const r = await post(`/api/library/${item.id}/split`, { printerModel: F.printerModel, head: F.head, matrix: o?.M ?? null });
+      const n = r.items.length;
+      ui.toast(`${r.pieces} Teile und ${r.pins} Dübel auf ${n} ${n === 1 ? 'Platte' : 'Platten'} – Platte 1 wird geöffnet.`, 5000);
+      location.hash = `#/bibliothek/${r.items[0].id}/slicen`;
+    } catch (err) { ui.showError(err.title || 'Teilen fehlgeschlagen', err.message); }
+  }
+
   // What the tips may do with the plate: lay the model on its best face (placement) and undo that.
   function tipCtx(item) {
     return {
@@ -165,6 +181,7 @@ export function openSlice(itemId, { onClose }) {
       },
       unlay() { if (PL) { PL.reset(); PL.P.autoLaid = false; } },
       types: used(item).map((i) => F.filaments[i]?.type).filter(Boolean),
+      split: is3mf(item) ? null : () => splitModel(item),
     };
   }
 
@@ -416,7 +433,7 @@ export function openSlice(itemId, { onClose }) {
   const bedOf = () => BED[F.printerModel] ?? [250, 250, 250];
   const placeColor = (o) => F.filaments[o?.head ?? F.head]?.color ?? '#8E8E93';
   function placementOf(item) {
-    PL ??= createPlacement({ item, bed: bedOf, head: () => F.head, onChange: () => { fillNeeded(item); reanalyse(item); render(); plSheet?.render(); } });
+    PL ??= createPlacement({ item, bed: bedOf, margin: () => MARGIN[F.printerModel] ?? 3, head: () => F.head, onChange: () => { fillNeeded(item); reanalyse(item); render(); plSheet?.render(); } });
     return PL;
   }
   function openPlate(item) {
@@ -434,7 +451,7 @@ export function openSlice(itemId, { onClose }) {
     const n = PL?.P.objects.length ?? 1;
     const bad = custom ? PL.problems() : new Set();
     return ui.panel('Auf der Platte', 'grid',
-      custom && h('div', { class: 'pm-mini' }, bedMap(PL, { bed: bedOf(), color: placeColor })),
+      custom && h('div', { class: 'pm-mini' }, bedMap(PL, { bed: bedOf(), color: placeColor, margin: MARGIN[F.printerModel] ?? 3 })),
       h('button', { type: 'button', class: 'prow x-open', onclick: () => openPlate(item) },
         h('span', { class: 't-body grow' }, custom ? 'Anordnung bearbeiten' : 'Verschieben, drehen, hinlegen …'),
         h('span', { class: 't-body secondary' }, custom ? `${n} ${n === 1 ? 'Objekt' : 'Objekte'}` : ''),
