@@ -397,6 +397,11 @@ class PrinterHub:
         mode = self.quiet.get(rt.conn.id)
         if not mode or s is None or s.state != "printing" or rt.command_lock.locked():
             return
+        # Not during the start sequence (heating, bed mesh, flow calibration): the printer's G-code queue is blocked,
+        # every try timed out and still stayed queued – eight identical commands piled up (2026-12-12 00:03).
+        layer = getattr(s, "currentLayer", None)
+        if layer is not None and layer < 1:
+            return
         if time.monotonic() - self._quiet_applied.get(rt.conn.id, 0) < 20:
             return
         speed = rt.driver.capabilities(s)["speed"]
@@ -413,6 +418,8 @@ class PrinterHub:
                 self.eventlog.add("info", "Leise-Modus: Tempo-Stufe Leise", rt.conn.name, rt.conn.id)
             await self._quiet_hood(rt)
         except PrinterError as e:
+            # busy printer: the command may still be queued there – wait 2 minutes instead of sending it again
+            self._quiet_applied[rt.conn.id] = time.monotonic() + 100
             log.warning("Leise-Modus %s: %s", rt.conn.name, e)
 
     QUIET_HOOD = 0.3

@@ -139,6 +139,10 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [], "off by default")
             hub.set_quiet("p1", "full")
+            rt.status.currentLayer = 0
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [], "not during the start sequence (queue blocked by bed mesh / calibration)")
+            rt.status.currentLayer = 1
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [50])
             await hub.enforce_quiet(rt)
