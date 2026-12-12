@@ -12,6 +12,7 @@ import { previewPanel } from './preview.js';
 import { objectsPanel } from './objects.js';
 import { historyPanel } from './history.js';
 import { troubleshootPanel } from './troubleshoot.js';
+import { filamentCheckPanel } from './filamentcheck.js';
 import { sharePanel } from './share.js';
 import { hasCare } from './machine.js';
 
@@ -30,6 +31,7 @@ export function detailBody(printer) {
     parts.push(offlinePanel(printer, st));
   } else {
     parts.push(jobPanel(printer, st));
+    parts.push(filamentCheckPanel(printer, st));   // only while a print stands because of filament
     parts.push(ui.button('Live-Ansicht mit Kamera', { iconName: 'video', prominent: true, wide: true, onClick: () => { location.hash = `#/drucker/${printer.id}/live`; } }));
     parts.push(slot(previewPanel, printer, st));
     parts.push(slot(objectsPanel, printer, st));

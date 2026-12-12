@@ -622,3 +622,8 @@ a.row { color: var(--label); }
 .spool-bar { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin: 4px 0 2px; }
 .spool-bar > i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
 .spool-bar > i.low { background: var(--orange); }
+
+/* Filament check (detail page) */
+.fc-row { display: flex; gap: 10px; align-items: flex-start; padding: 4px 0; }
+.fc-row .icon { margin-top: 2px; flex: none; }
+.fc-steps { margin: 4px 0 6px 1.2em; padding: 0; display: grid; gap: 4px; }
