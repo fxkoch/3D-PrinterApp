@@ -68,6 +68,14 @@ class DetectorTests(unittest.TestCase):
                 self.assertIn(f"Halter.gcode · {pct} · Schicht 10 von 200", a.text)
                 self.assertNotIn("jobs/", a.text)
 
+    def test_first_layer_picture(self):
+        w = detector.PrinterWatch("p1", "U1")
+        w.status(st(currentLayer=1), 0)
+        self.assertEqual(w.status(st(currentLayer=1), 30), [])
+        alerts = w.status(st(currentLayer=2), 60)
+        self.assertEqual([(a.art, a.stufe, a.titel) for a in alerts], [("firstLayer", "info", "U1: Erste Schicht fertig")])
+        self.assertEqual(w.status(st(currentLayer=3), 90), [], "once")
+
     def test_own_pause_is_quiet(self):
         w = detector.PrinterWatch("p1", "U1")
         w.status(st(), 0)

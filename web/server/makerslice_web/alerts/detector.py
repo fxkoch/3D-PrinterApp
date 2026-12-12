@@ -16,10 +16,10 @@ OWN_COMMAND_WINDOW = 120.0
 
 GROUPS = {"error": "failures", "cancelled": "failures", "emergencyStop": "failures", "shutdown": "failures",
           "offline": "failures", "paused": "pauses", "filament": "pauses", "multiAce": "pauses", "stall": "watch",
-          "temperature": "watch", "finished": "finished", "test": "test"}
+          "temperature": "watch", "finished": "finished", "firstLayer": "firstLayer", "test": "test"}
 LEVELS = {"error": "alarm", "cancelled": "alarm", "emergencyStop": "alarm", "shutdown": "alarm", "offline": "alarm",
           "paused": "warnung", "filament": "warnung", "multiAce": "warnung", "stall": "warnung",
-          "temperature": "warnung", "finished": "info", "test": "info"}
+          "temperature": "warnung", "finished": "info", "firstLayer": "info", "test": "info"}
 # FilamentCheck.isFilamentMessage + tangles (API.md 18.1).
 FILAMENT_WORDS = ("filament", "retract", "rückgang", "rueckgang", "abnormal", "runout", "clog", "jam", "feed", "extru",
                   "tangle", "verheddert")
@@ -223,6 +223,12 @@ class PrinterWatch:
                 if not own:
                     out.append(self._alert("paused", "Druck pausiert",
                                            message.strip() or f"Der Druck „{self._file(s)}“ wurde angehalten.", s))
+        # First layer done: a camera picture, so a bad first layer is seen from anywhere (abort single parts on the page).
+        if (prev.state == "printing" and s.state == "printing" and prev.currentLayer == 1
+                and (s.currentLayer or 0) >= 2):
+            out.append(self._alert("firstLayer", "Erste Schicht fertig",
+                                   f"Die erste Schicht von „{self._file(s)}“ ist fertig – so sieht sie aus. Liegt alles flach, "
+                                   "geschlossen und nichts doppelt? Sonst in MakerSlice einzelne Teile oder den Druck abbrechen.", s))
         if running(s):
             out += self._ace(s)
         if s.state == "printing" and not s.isIdle:

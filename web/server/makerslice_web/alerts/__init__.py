@@ -27,6 +27,7 @@ GROUP_LIST = [
     {"id": "pauses", "name": "Pause und Filament", "detail": "Unerwartete Pause, Filament leer oder verheddert, multiACE-Fehler"},
     {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Düse oder Bett weicht ab"},
     {"id": "finished", "name": "Druck fertig", "detail": "Wenn ein Druck fertig ist"},
+    {"id": "firstLayer", "name": "Erste Schicht", "detail": "Foto, sobald die erste Schicht gedruckt ist"},
 ]
 GROUP_IDS = tuple(g["id"] for g in GROUP_LIST)
 SPOOL_PER_HOUR = 20
