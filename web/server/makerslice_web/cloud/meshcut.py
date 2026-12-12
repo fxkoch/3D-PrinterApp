@@ -71,8 +71,9 @@ def _cross_point(a, b, axis, c):
     return tuple(c if k == axis else u[k] + (v[k] - u[k]) * f for k in range(3))
 
 
-def split(tris, axis, c):
-    """Triangles below / above the plane coordinate[axis] = c, plus the cut segments (for the cap)."""
+def split(tris, axis, c, keep_flat=False):
+    """Triangles below / above the plane coordinate[axis] = c, plus the cut segments (for the cap). keep_flat: keep
+    zero-area triangles – a cap from an earlier cut needs them (collinear ears), else a second cut leaves gaps."""
     lower, upper, segs = [], [], []
     for t in tris:
         above = [p[axis] >= c for p in t]
@@ -93,6 +94,8 @@ def split(tris, axis, c):
         else:
             lower.append(single); upper += [q1, q2]
             segs.append((ad, ab))
+    if keep_flat:
+        return lower, upper, segs
     return [t for t in lower if area3(t) > 1e-12], [t for t in upper if area3(t) > 1e-12], segs
 
 
@@ -392,7 +395,8 @@ def write_3mf(path: Path, objects: list[dict]):
     oid = 1
     for o in objects:
         ids = []
-        for tris, subtype in o["parts"]:
+        for part in o["parts"]:
+            tris, subtype = part[0], part[1]
             index, verts, faces = {}, [], []
             for t in tris:
                 f = []
@@ -409,17 +413,17 @@ def write_3mf(path: Path, objects: list[dict]):
                        + "    </vertices>\n    <triangles>\n"
                        + "".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>\n' for a, b, c in faces)
                        + "    </triangles>\n   </mesh>\n  </object>\n")
-            ids.append((oid, subtype))
+            ids.append((oid, subtype, part[2] if len(part) > 2 else None))
             oid += 1
         cid = oid
         oid += 1
         res.append(f'  <object id="{cid}" type="model">\n   <components>\n'
-                   + "".join(f'    <component objectid="{i}"/>\n' for i, _ in ids) + "   </components>\n  </object>\n")
+                   + "".join(f'    <component objectid="{i}"/>\n' for i, _, _ in ids) + "   </components>\n  </object>\n")
         build.append(f'  <item objectid="{cid}" printable="1"/>\n')
         n, ext = _esc(o["name"]), int(o["head"]) + 1
         cfg.append(f'  <object id="{cid}">\n    <metadata key="name" value="{n}"/>\n    <metadata key="extruder" value="{ext}"/>\n'
-                   + "".join(f'    <part id="{i}" subtype="{st}">\n      <metadata key="name" value="{n}{" Loch" if st != "normal_part" else ""}"/>\n'
-                             f'      <metadata key="extruder" value="{ext}"/>\n    </part>\n' for i, st in ids) + "  </object>\n")
+                   + "".join(f'    <part id="{i}" subtype="{st}">\n      <metadata key="name" value="{n}{" Loch" if st != "normal_part" else ""}{f" Kopf {ph + 1}" if ph is not None else ""}"/>\n'
+                             f'      <metadata key="extruder" value="{ext if ph is None else int(ph) + 1}"/>\n    </part>\n' for i, st, ph in ids) + "  </object>\n")
         inst.append(f'    <model_instance>\n      <metadata key="object_id" value="{cid}"/>\n      <metadata key="instance_id" value="0"/>\n    </model_instance>\n')
     model = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
              'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n <metadata name="Application">MakerSlice</metadata>\n'
@@ -433,7 +437,39 @@ def write_3mf(path: Path, objects: list[dict]):
         z.writestr("Metadata/model_settings.config", config)
 
 
+def color_layers(params: dict) -> dict:
+    """Colour change at heights (app: ColorChangeView): the model cut horizontally at every change, each cut face
+    closed, the slices as parts of ONE object with their own head – OrcaSlicer prints them like a multi-part model.
+    params: {"input", "format", "matrix"?, "output", "center": [x, y], "name", "head", "changes": [{"z", "head"}]}"""
+    tris = load(params)
+    if not tris:
+        raise ValueError("Das Modell enthält keine Dreiecke.")
+    lo, hi = bounds(tris)
+    cx, cy = params["center"]
+    tris = moved(tris, (cx - (lo[0] + hi[0]) / 2, cy - (lo[1] + hi[1]) / 2, 0))
+    head = int(params.get("head", 0))
+    parts, rest = [], tris
+    for ch in sorted(params.get("changes") or [], key=lambda c: c["z"]):
+        z = float(ch["z"])
+        if not 0.05 < z < hi[2] - 0.05:
+            continue
+        lower, upper, segs = split(rest, 2, z, keep_flat=True)
+        polys = loops(segs, 2)
+        lower += cap(polys, 2, z, True)
+        upper += cap(polys, 2, z, False)
+        if lower:
+            parts.append((lower, "normal_part", head))
+        rest, head = upper, int(ch["head"])
+        rss_guard(RSS_LIMIT_MB)
+    if rest:
+        parts.append((rest, "normal_part", head))
+    write_3mf(Path(params["output"]), [{"name": str(params.get("name") or "Modell"), "head": parts[0][2], "parts": parts}])
+    return {"parts": len(parts), "heads": sorted({p[2] for p in parts})}
+
+
 def run(params: dict) -> dict:
+    if params.get("changes") is not None:
+        return color_layers(params)
     bed = params["bed"]
     tris = load(params)
     if not tris:

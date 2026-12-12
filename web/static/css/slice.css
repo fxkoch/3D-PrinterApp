@@ -111,3 +111,7 @@
 .po-row.sel .po-name > .t-body { color: var(--accent); font-weight: 600; }
 .hist-row { padding: 8px 0; border-top: .5px solid var(--separator); }
 .hist-row:first-of-type { border-top: 0; }
+
+/* Colour change at heights */
+.cc-row { flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.cc-row .cc-z { width: 5.5em; }

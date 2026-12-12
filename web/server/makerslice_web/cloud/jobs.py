@@ -216,12 +216,24 @@ class SliceManager:
         s["arrange"] = True if is_mesh else bool(arrange)
         # Objects placed on the page (with a head each) – parsed before the filaments: they decide which heads print.
         placement = self._placement(body.get("placement"), printer, is_mesh)
+        # Colour change at heights (app: ColorChangeView) – single STL/OBJ: from z upwards another head.
+        changes = body.get("colorChanges")
+        if changes is not None:
+            if not is_mesh or (placement and len(placement) > 1):
+                raise invalid("Farbwechsel nach Höhe gibt es für ein einzelnes STL/OBJ-Modell.", "colorChanges")
+            if not isinstance(changes, list) or len(changes) > 8 or any(
+                    not isinstance(c, dict) or not isinstance(c.get("z"), (int, float)) or isinstance(c.get("z"), bool)
+                    or not 0.1 <= c["z"] <= 1000 or not isinstance(c.get("head"), int) or isinstance(c.get("head"), bool)
+                    or not 0 <= c["head"] <= 3 for c in changes):
+                raise invalid("Ungültiger Farbwechsel (Höhe 0,1–1000 mm, Kopf 1–4, höchstens 8).", "colorChanges")
+            changes = sorted(({"z": float(c["z"]), "head": c["head"]} for c in changes), key=lambda c: c["z"]) or None
+        s["colorChanges"] = changes
         fils = body.get("filaments")
         if not isinstance(fils, list) or len(fils) > 4:
             raise invalid("Bitte die Filamente wählen.", "filaments")
         if is_mesh:
             printing = {head, *([s["supportHead"]] if s["supportHead"] is not None else []),
-                        *(o["head"] for o in placement or [])}
+                        *(o["head"] for o in placement or []), *(c["head"] for c in changes or [])}
             used = max(printing) + 1
         else:
             colours = len(it.get("projectFilaments") or [])
@@ -363,7 +375,8 @@ class SliceManager:
                 # keep a 3MF's own layout only if it is on this bed (OpenSCAD exports lie around 0/0)
                 s["keepPositions"] = await asyncio.to_thread(on_bed, model_path, orcajob.BED[s["printerModel"]])
             calib = s.get("calibration")
-            used = sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
+            used = s["printingHeads"] if s.get("colorChanges") else \
+                sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
                 [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
             tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used, touching) if not calib \
                 else ({}, [{} for _ in s["filaments"]], [], [])
@@ -423,7 +436,8 @@ class SliceManager:
                                  "unten) oder die Platte in zwei Drucke teilen.")
                 elif changes:
                     tips.append(f"{changes} Kopfwechsel")
-            mats = sorted({s["filaments"][h]["type"] for h in s["printingHeads"]}) if it["format"] not in ("stl", "obj") else \
+            mats = sorted({s["filaments"][h]["type"] for h in s["printingHeads"]}) if it["format"] not in ("stl", "obj") \
+                or s.get("colorChanges") else \
                 sorted({s["filaments"][h]["type"] for h in used}) if s.get("placement") else [s["filaments"][s["head"]]["type"]]
             name, file_name = orcajob.result_name(it["name"], s["quality"], "+".join(mats))
             grams = None
@@ -499,6 +513,18 @@ class SliceManager:
 
     async def _model_file(self, it: dict, s: dict, work: Path) -> tuple[Path, str]:
         src = self.library.path_of(it)
+        if s.get("colorChanges"):
+            # cut at the change heights, every slice a part with its own head (meshcut.color_layers)
+            out = work / "model.3mf"
+            params = work / "layers.json"
+            one = (s.get("placement") or [None])[0]
+            cx, cy = orcajob.BED[s["printerModel"]]
+            params.write_text(json.dumps({
+                "input": str(src), "format": it["format"], "output": str(out), "name": it["name"],
+                "matrix": one["matrix"] if one else None, "center": [one["x"], one["y"]] if one else [cx / 2, cy / 2],
+                "head": one["head"] if one else s["head"], "changes": s["colorChanges"]}, ensure_ascii=False))
+            await childproc.run("meshcut", "cloud.meshcut", [str(params)], timeout=900)
+            return out, "model.3mf"
         if s.get("placement"):
             # Objects placed on the page: one 3MF with every object where the user put it (no arranging).
             out = work / "model.3mf"

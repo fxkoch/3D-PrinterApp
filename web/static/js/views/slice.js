@@ -90,7 +90,7 @@ export function openSlice(itemId, { onClose }) {
       printerModel: model, printerId: printer?.id ?? null,
       quality: d.quality, wallLoops: d.wallLoops, infillDensity: d.infillDensity, infillPattern: d.infillPattern,
       support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0, supportHead: null,
-      filaments: [null, null, null, null], options: expertFor(model),
+      filaments: [null, null, null, null], options: expertFor(model), colorChanges: [],
     };
     applyLoaded(item, true);
     if (canAnalyze(item)) {
@@ -201,7 +201,8 @@ export function openSlice(itemId, { onClose }) {
   function needed(item) {
     const placed = !is3mf(item) && PL?.P.custom ? PL.heads() : [];
     const sh = F.support !== 'off' && F.supportHead != null ? F.supportHead : 0;
-    const n = is3mf(item) ? Math.max(...liveMap(item), sh) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
+    const n = is3mf(item) ? Math.max(...liveMap(item), sh) + 1
+      : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed, ...colorHeads(item)) + 1;
     return [0, 1, 2, 3].filter((i) => i < n);
   }
   // Heads the file's colours print with – colour slots no part uses (marked by the server) do not count.
@@ -212,7 +213,7 @@ export function openSlice(itemId, { onClose }) {
   }
   function used(item) {
     if (is3mf(item)) return [...new Set([...liveMap(item), ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
-    const heads = PL?.P.custom ? PL.heads() : [F.head];
+    const heads = [...(PL?.P.custom ? PL.heads() : [F.head]), ...colorHeads(item)];
     return [...new Set([...heads, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
   }
 
@@ -276,7 +277,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, F.fmap, PL?.signature() ?? '']);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, F.fmap, F.colorChanges, PL?.signature() ?? '']);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -290,6 +291,7 @@ export function openSlice(itemId, { onClose }) {
       support: F.support, brim: F.brim, plateType: F.plateType, arrange: is3mf(item) ? F.arrange : null,
       head: is3mf(item) ? 0 : F.head,
       supportHead: F.support !== 'off' ? F.supportHead ?? null : null,
+      colorChanges: colorHeads(item).length ? F.colorChanges.map((c) => ({ z: c.z, head: c.head })) : undefined,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
       filamentMap: is3mf(item) && (item.projectFilaments?.length ?? 0) > 0 ? fmapOf(item) : undefined,
       options: Object.keys(F.options).length ? { ...F.options } : undefined,
@@ -374,8 +376,36 @@ export function openSlice(itemId, { onClose }) {
     } else {
       parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
         ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: `${i + 1}${F.filaments[i] ? ` ${shortType(F.filaments[i].type)}` : ''}` })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
+      parts.push(...colorChangeRows(item));
     }
     return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);
+  }
+
+  // Colour change at heights (app: ColorChangeView): from a height upwards another head – name plates, key rings, a
+  // coloured top. Single STL/OBJ only; the server cuts the model there (meshcut.color_layers).
+  function colorAllowed(item) { return !is3mf(item) && !(PL?.P.custom && PL.heads().length > 1); }
+  function colorHeads(item) { return colorAllowed(item) ? (F.colorChanges ?? []).map((c) => c.head) : []; }
+  function colorChangeRows(item) {
+    if (!colorAllowed(item)) return [];
+    const height = A?.result?.size?.[2] ?? null;
+    const label = (i) => `${i + 1}${F.filaments[i] ? ` ${shortType(F.filaments[i].type)}` : ''}`;
+    const rows = (F.colorChanges ?? []).map((c, k) => h('div', { class: 'prow tight cc-row' },
+      h('span', { class: 't-body' }, 'Ab'),
+      h('input', { class: 'num-input cc-z', type: 'number', inputmode: 'decimal', min: '0.2', step: '0.2', max: height ? String(height) : null,
+        value: String(c.z), 'aria-label': `Farbwechsel ${k + 1}: Höhe in mm`, 'data-key': `cc-z-${k}`,
+        onchange: (e) => { const z = Number(String(e.target.value).replace(',', '.')); if (z > 0) { c.z = Math.round(z * 100) / 100; F.colorChanges.sort((a, b) => a.z - b.z); render(); } } }),
+      h('span', { class: 't-body' }, 'mm'),
+      ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: label(i) })), c.head, (v) => { c.head = v; fillNeeded(item); render(); }, { label: `Kopf ab ${c.z} mm` }),
+      ui.plain('Entfernen', { cls: 't-footnote c-red', onClick: () => { F.colorChanges.splice(k, 1); render(); } })));
+    const add = ui.plain('+ Farbwechsel ab Höhe', { cls: 't-footnote', onClick: () => {
+      const last = F.colorChanges.at(-1);
+      const z = last ? last.z + 1 : (height ? Math.max(0.4, Math.round(height * 0.5 * 5) / 5) : 2);
+      const head = [0, 1, 2, 3].find((i) => i !== (last?.head ?? F.head) && F.filaments[i]) ?? ((F.head + 1) % 4);
+      F.colorChanges.push({ z, head });
+      fillNeeded(item); render();
+    } });
+    return [h('div', { class: 'subtitle' }, h('span', null, 'Farbwechsel nach Höhe')), ...rows, h('div', null, add),
+      rows.length ? h('p', { class: 't-caption secondary' }, `Ab der Höhe druckt der gewählte Kopf weiter – z. B. Grundplatte schwarz, Schrift ab ${F.colorChanges[0].z} mm weiß.${height ? ` Modell ist ${height} mm hoch.` : ''}`) : null];
   }
 
   // Contact layer of the supports from another head (e.g. PLA under PETG): only with supports and another loaded head.

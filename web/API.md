@@ -329,6 +329,13 @@ Moonraker: `M104 T<n> S<t>`, `M140 S<t>`, `M220 S<p>` (Stufe → 50/100/125 %), 
 
 Fehlt `confirm: true` bei `cancel`, `heatersOff` oder `startFile` → `400 confirm_required`.
 
+### Farbwechsel nach Höhe (`POST /api/slice`)
+
+`"colorChanges": [{"z": mm, "head": 0…3}]` (höchstens 8, Höhe 0,1–1000 mm) – nur für ein einzelnes STL/OBJ (auch mit
+einem platzierten Objekt): der Server schneidet das Modell an jeder Höhe waagerecht (geschlossene Schnittflächen) und
+gibt OrcaSlicer die Scheiben als Teile eines Objekts mit eigenem Kopf. Bei 3MF oder mehreren Objekten `400 invalid`
+(`field: "colorChanges"`). `supportHead` gilt jetzt auch für Mehrfarb-3MF (Kontaktschicht der Stützen).
+
 ### Rollen-Füllstand (`spool`, Snapmaker U1)
 
 `{"command": "spool", "head": 0…3, "grams": 0…5000 | null}` setzt, was auf der Rolle eines Kopfes ist (neue Rolle,
