@@ -11,6 +11,7 @@ import { pickAndSend, sendCard, isSending } from '../send.js';
 import { previewPanel } from './preview.js';
 import { objectsPanel } from './objects.js';
 import { historyPanel } from './history.js';
+import { troubleshootPanel } from './troubleshoot.js';
 import { sharePanel } from './share.js';
 import { hasCare } from './machine.js';
 
@@ -38,6 +39,7 @@ export function detailBody(printer) {
     parts.push(devicePanel(printer, st));
     parts.push(filesPanel(printer, st));
     parts.push(historyPanel(printer, st));
+    parts.push(troubleshootPanel(printer, st));
   }
   if (printer.kind === 'bambuLAN' && st.status?.needsAuthorization === true) {
     parts.push(ui.panel('Bambu-Freigabe aktiv', 'lock', h('p', { class: 't-footnote secondary' },

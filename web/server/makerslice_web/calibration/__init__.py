@@ -10,6 +10,7 @@ Routes (members too – it is printing, not managing):
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 import time
 
@@ -80,6 +81,29 @@ async def result(request: web.Request) -> web.Response:
                                         "label": chosen["label"]}, **_public(st)})
 
 
+# Plausible ranges for values set by hand (problem helper: "Düse 5 °C kühler", "max. Fluss senken").
+VALUE_RANGES = {"temperature": (170, 320), "flow": (0.8, 1.2), "pressureAdvance": (0, 0.2), "retraction": (0, 6),
+                "maxFlow": (1, 40)}
+
+
+async def set_value(request: web.Request) -> web.Response:
+    """A filament value for a printer model and material, stored like a calibration result (API.md 17)."""
+    body = await json_body(request)
+    st: CalibrationStore = request.app[STORE]
+    kind, printer, material, value = body.get("kind"), body.get("printerModel"), body.get("material"), body.get("value")
+    if kind not in VALUE_RANGES:
+        raise invalid("Unbekannter Wert.", "kind")
+    if not isinstance(printer, str) or not re.fullmatch(r"[A-Za-z0-9]{1,40}", printer):
+        raise invalid("Unbekannter Drucker.", "printerModel")
+    if not isinstance(material, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,20}", material):
+        raise invalid("Unbekanntes Material.", "material")
+    lo, hi = VALUE_RANGES[kind]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not lo <= value <= hi:
+        raise invalid(f"Wert außerhalb {lo}–{hi}.", "value")
+    await asyncio.to_thread(st.put, printer, material, kind, float(value))
+    return web.json_response(_public(st))
+
+
 async def remove(request: web.Request) -> web.Response:
     st: CalibrationStore = request.app[STORE]
     m = request.match_info
@@ -100,6 +124,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/calibration", get_all)
     r.add_post("/api/calibration/start", start)
     r.add_post("/api/calibration/result", result)
+    r.add_post("/api/calibration/value", set_value)
     r.add_delete("/api/calibration/tests/{tid:c[0-9a-f]{12}}", discard)
     r.add_delete("/api/calibration/{printer:[A-Za-z0-9]{1,40}}/{material:[A-Za-z0-9-]{1,20}}/{kind:[A-Za-z]{1,30}}", remove)
 
