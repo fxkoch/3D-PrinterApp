@@ -229,3 +229,19 @@ class OffsetWarningTests(unittest.TestCase):
             again = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
                                allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
             self.assertEqual(again.start_prefs["p1"]["uncalibrated"], [], "kept on disk")
+
+
+class DryWarningTests(unittest.TestCase):
+    def test_humid_ace_warns_for_petg_not_for_pla(self):
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        with tempfile.TemporaryDirectory() as d:
+            hub = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                             allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            fil = [NS(present=True, type="PETG"), NS(present=True, type="ASA"), NS(present=True, type="PETG"), NS(present=True, type="PLA")]
+            hub.runtimes["p1"] = NS(status=NS(ace=NS(units=[NS(connected=True, humidity=46.0)]), filaments=fil))
+            w = hub.dry_warnings("p1", {0, 3})
+            self.assertEqual(len(w), 1)
+            self.assertTrue(w[0].startswith("Kopf 1 (PETG): 46 % Feuchte"))
+            self.assertEqual(hub.dry_warnings("p1", {3}), [], "PLA tolerates 46 %")

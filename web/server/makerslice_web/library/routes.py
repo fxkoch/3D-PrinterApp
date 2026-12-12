@@ -234,7 +234,8 @@ async def check_item(request: web.Request) -> web.Response:
         result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
         from .. import gcodecheck
         result["objectWarnings"] = await asyncio.to_thread(gcodecheck.check_file, Path(lib.path_of(it)))
-        result["calibrationWarnings"] = hub.offset_warnings(pid, {i for i, g in enumerate(needs or []) if g > 0})
+        used_heads = {i for i, g in enumerate(needs or []) if g > 0}
+        result["calibrationWarnings"] = hub.offset_warnings(pid, used_heads) + hub.dry_warnings(pid, used_heads)
     return web.json_response(result)
 
 

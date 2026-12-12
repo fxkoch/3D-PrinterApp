@@ -477,6 +477,28 @@ class PrinterHub:
         if prefs and prefs.get("uncalibrated"):
             self.set_start_prefs(pid, {**prefs, "uncalibrated": []})
 
+    # Relative humidity in the ACE above which a material should be dried before printing (PETG/TPU/PA/PC take up
+    # water quickly – stringing, bubbles, brittle filament; PLA tolerates more).
+    DRY_LIMIT = {"PETG": 40, "TPU": 35, "PA": 30, "PC": 35, "ASA": 45, "ABS": 45, "PLA": 55}
+
+    def dry_warnings(self, pid: str, heads: set[int]) -> list[str]:
+        rt = self.runtimes.get(pid)
+        s = rt.status if rt else None
+        units = [u for u in (getattr(getattr(s, "ace", None), "units", None) or []) if u.connected and u.humidity is not None]
+        if not units or not heads:
+            return []
+        hum = max(u.humidity for u in units)
+        out = []
+        for h in sorted(heads):
+            f = s.filaments[h] if h < len(s.filaments) else None
+            t = (f.type or "").upper() if f and f.present else ""
+            fam = next((k for k in ("PETG", "TPU", "PA", "PC", "ASA", "ABS", "PLA") if t.startswith(k)), None)
+            if fam and hum > self.DRY_LIMIT[fam]:
+                out.append(f"Kopf {h + 1} ({f.type}): {round(hum)} % Feuchte im ACE – über {self.DRY_LIMIT[fam]} % "
+                           f"wird {fam} fadenziehend und spröde. Vorher trocknen: „Filament & Kalibrierung → Trocknen“ "
+                           f"({'65 °C' if fam in ('PETG', 'PA', 'PC') else '55 °C' if fam == 'TPU' else '45 °C'}, 4 h).")
+        return out[:2]
+
     def offset_warnings(self, pid: str, heads: set[int]) -> list[str]:
         """Two or more heads in one print and one of them has an unmeasured new nozzle → the colours shift."""
         bad = sorted(set(self.start_prefs.get(pid, {}).get("uncalibrated") or []) & heads)
@@ -818,7 +840,7 @@ class PrinterHub:
                 grams = await asyncio.wait_for(rt.driver.file_grams(path), 15) or []
                 heads = {i for i, g in enumerate(grams) if g > 0}
         return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines)),
-                "calibrationWarnings": self.offset_warnings(pid, heads)}
+                "calibrationWarnings": self.offset_warnings(pid, heads) + self.dry_warnings(pid, heads)}
 
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)
