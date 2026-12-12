@@ -186,6 +186,28 @@ export function spoolPanel(printer, st) {
     h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);
 }
 
+// ---------- camera AI of the U1 (defect_detection): spaghetti, plate not empty, residue ----------
+export function defectPanel(printer, st) {
+  const d = st.status?.defect;
+  if (!d || printer.model !== 'snapmakerU1') return null;
+  const owner = store.session.user?.role !== 'member';
+  const busy = act.isBusy(printer.id);
+  const set = (kind, body, label) => act.command(printer, { command: 'defectDetection', kind, ...body }, label);
+  const KINDS = [['noodle', 'Spaghetti erkennen', 'Während des Drucks: löst sich ein Teil oder druckt in die Luft, pausiert der Drucker.'],
+    ['clean_bed', 'Platte leer prüfen', 'Vor dem Druck: liegt noch etwas auf der Platte, startet er nicht.'],
+    ['residue', 'Reste erkennen', 'Reste und Fäden auf dem Bett während des Drucks.']];
+  return ui.panel('Kamera-KI', 'video', [
+    h('label', { class: 'row-toggle' }, h('span', null, 'Kamera-KI an'),
+      ui.toggle({ checked: !!d.main, disabled: !owner || busy, label: 'Kamera-KI', onChange: (v) => set('main', { enable: v }, 'Kamera-KI') })),
+    ...KINDS.filter(([k]) => d[k]).map(([k, title, detail]) => h('div', { class: 'pgroup' },
+      h('label', { class: 'row-toggle' }, h('span', null, title),
+        ui.toggle({ checked: !!d[k].enable, disabled: !owner || busy || !d.main, label: title, onChange: (v) => set(k, { enable: v }, 'Kamera-KI') })),
+      h('p', { class: 't-caption secondary' }, detail),
+      d[k].enable && d.main && ui.segmented([{ value: 'low', label: 'Weniger Fehlalarme' }, { value: 'high', label: 'Empfindlicher' }], d[k].sensitivity,
+        (v) => set(k, { sensitivity: v }, 'Kamera-KI'), { label: `${title}: Empfindlichkeit` }))),
+    h('p', { class: 't-caption2 tertiary' }, 'Ein Treffer pausiert den Druck; MakerSlice schickt die Meldung mit Foto. Danach in der Druckerseite fortsetzen oder einzelne Teile abbrechen.')]);
+}
+
 // ---------- wear and maintenance (server: maintenance.py) ----------
 export function maintenancePanel(printer, st) {
   const items = st.maintenance ?? [];
@@ -380,5 +402,5 @@ export function careView(printer, back) {
   }
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
   return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
-    safe(spoolPanel), safe(maintenancePanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
+    safe(spoolPanel), safe(maintenancePanel), safe(defectPanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
 }

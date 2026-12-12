@@ -280,3 +280,16 @@ class EtaTests(unittest.TestCase):
         mid = Runtime.eta(rt, NS(progress=0.5, printDuration=900 + 0.9 * 4 * 3600))
         self.assertAlmostEqual(mid / 3600, 3.6, delta=0.05)
         self.assertIsNone(Runtime.eta(NS(est_total=None, start_offset=None), NS(progress=0.5, printDuration=100)))
+
+
+class DefectTests(unittest.TestCase):
+    def test_camera_ai_texts_and_status(self):
+        from makerslice_web.hub import defect_text
+        from makerslice_web.status import PrinterStatus
+        self.assertTrue(defect_text("detected noodle").startswith("Kamera-KI: Spaghetti"))
+        self.assertEqual(defect_text("Heater off"), "Heater off")
+        s = PrinterStatus()
+        s.apply_moonraker({"defect_detection": {"main_enable": True, "noodle": {"enable": True, "sensitivity": "low"},
+                                                "clean_bed": {"enable": False, "sensitivity": "high"}}})
+        self.assertEqual(s.defect, {"main": True, "noodle": {"enable": True, "sensitivity": "low"},
+                                    "clean_bed": {"enable": False, "sensitivity": "high"}})

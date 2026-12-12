@@ -39,6 +39,18 @@ def printer_not_found() -> ApiError:
     return not_found("Drucker nicht gefunden.")
 
 
+# The U1 camera AI pauses with these messages (defect_detection.py) – said plainly.
+DEFECT_TEXT = {"detected noodle": "Kamera-KI: Spaghetti erkannt – ein Teil hat sich gelöst oder druckt in die Luft.",
+               "detected dirty bed": "Kamera-KI: Die Platte ist nicht leer – Reste oder ein altes Teil liegen darauf.",
+               "detected residue": "Kamera-KI: Reste auf dem Bett erkannt.",
+               "detected dirty nozzle": "Kamera-KI: Die Düse ist verschmutzt – Filamentklumpen an der Spitze."}
+
+
+def defect_text(message: str) -> str:
+    m = message.strip().lower()
+    return next((v for k, v in DEFECT_TEXT.items() if k in m), message)
+
+
 class Runtime:
     """Live side of one configured printer."""
 
@@ -240,7 +252,7 @@ class Runtime:
                 if (self.paused_at is not None and e.level in ("error", "warning") and e.time
                         and self.paused_at - 60 <= e.time <= self.paused_at + 30
                         and (e.level == "error" or self.pause_reason is None)):
-                    self.pause_reason = e.message.removeprefix("!! ")[:400]
+                    self.pause_reason = defect_text(e.message.removeprefix("!! "))[:400]
         else:
             for e in self.driver.take_events():
                 self.hub.eventlog.add(e.level, e.message, self.conn.name, self.conn.id, e.time)
@@ -669,12 +681,29 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", "maintenance",
+                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
                  *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile", "excludeObject") and body.get("confirm") is not True:
             raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+        if cmd == "defectDetection":
+            # U1 camera AI: spaghetti during the print, plate not empty before it, residue (DEFECT_DETECTION_CONFIG)
+            kind, enable, sens = body.get("kind"), body.get("enable"), body.get("sensitivity")
+            if rt.conn.model != "snapmakerU1" or not hasattr(rt.driver, "run_gcode"):
+                raise ApiError(409, "unsupported", "Die Kamera-KI gibt es nur beim Snapmaker U1.")
+            if kind not in ("main", "noodle", "clean_bed", "residue") or (enable is not None and not isinstance(enable, bool)) \
+                    or (sens is not None and sens not in ("high", "low")) or (enable is None and sens is None):
+                raise invalid("Ungültige Einstellung.", "kind")
+            parts = []
+            if enable is not None:
+                parts.append(f"{kind.upper()}_ENABLE={int(enable)}")
+            if sens is not None and kind != "main":
+                parts.append(f"{kind.upper()}_SENSITIVITY={sens}")
+            names = {"main": "Kamera-KI", "noodle": "Spaghetti erkennen", "clean_bed": "Platte leer prüfen", "residue": "Reste erkennen"}
+            text = f"{names[kind]}: " + ", ".join(x for x in (("an" if enable else "aus") if enable is not None else None,
+                                                              f"Empfindlichkeit {'hoch' if sens == 'high' else 'niedrig'}" if sens else None) if x)
+            return "Kamera-KI", text, lambda d: d.run_gcode("DEFECT_DETECTION_CONFIG " + " ".join(parts), timeout=15)
         if cmd == "maintenance":
             # "Erledigt": nozzle of a head swapped/checked, plate cleaned, Z screws greased – the counter starts again
             what, head = body.get("what"), body.get("head")

@@ -168,7 +168,7 @@ PURIFIER_MODES = {0: "Leerlauf", 1: "Abluft (kühlt die Kammer)", 2: "Vorheizen 
 # Objects requested from Klipper (PrinterStatus.swift queryObjects + the U1's cavity LED for the light switch).
 QUERY_OBJECTS = ["print_stats", "virtual_sdcard", "display_status", "heater_bed", "extruder", "extruder1", "extruder2",
                  "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led",
-                 "webhooks", "exclude_object"]
+                 "webhooks", "exclude_object", "defect_detection"]
 
 
 @dataclass
@@ -195,6 +195,8 @@ class PrinterStatus:
     ace: MultiACE | None = None
     # Snapmaker U1: an empty spool switches to another head with the same filament (auto_replenish_filament);
     # replenishIgnoresColor = any head with the same material, whatever its colour.
+    # Snapmaker U1 camera AI (defect_detection): {"main": bool, "noodle"/"clean_bed"/"residue"/"nozzle": {enable, sensitivity}}
+    defect: dict | None = None
     replenish: bool | None = None
     replenishIgnoresColor: bool | None = None  # noqa: N815
     purifier: Purifier | None = None
@@ -248,7 +250,7 @@ class PrinterStatus:
             "objects": self.objects, "excludedObjects": self.excludedObjects, "currentObject": self.currentObject,
             "filamentBox": self.filamentBox.to_json() if self.filamentBox else None,
             "ace": self.ace.to_json() if self.ace else None,
-            "replenish": self.replenish, "replenishIgnoresColor": self.replenishIgnoresColor,
+            "replenish": self.replenish, "replenishIgnoresColor": self.replenishIgnoresColor, "defect": self.defect,
             "purifier": self.purifier.to_json() if self.purifier else None,
             "firmware": self.firmware, "needsAuthorization": self.needsAuthorization,
             "phase": phase(self), "recovery": recovery(self),
@@ -350,6 +352,10 @@ class PrinterStatus:
                 self.replenish = cfg["auto_replenish_filament"]
             if isinstance(cfg.get("replenish_ignore_color"), bool):
                 self.replenishIgnoresColor = cfg["replenish_ignore_color"]
+        if (dd := obj(status, "defect_detection")) is not None and isinstance(dd.get("main_enable"), bool):
+            self.defect = {"main": dd["main_enable"], **{k: {"enable": bool((dd.get(k) or {}).get("enable")),
+                                                             "sensitivity": str((dd.get(k) or {}).get("sensitivity") or "low")}
+                                                         for k in ("noodle", "clean_bed", "residue", "nozzle") if isinstance(dd.get(k), dict)}}
         if (ace := obj(status, "ace")) is not None:
             self._apply_multi_ace(ace)
         if (p := obj(status, "purifier")) is not None and p.get("power_detected") is True:
