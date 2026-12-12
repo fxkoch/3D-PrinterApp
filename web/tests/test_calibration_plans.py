@@ -153,14 +153,19 @@ class MaterialTipTests(unittest.TestCase):
         self.assertEqual(process["outer_wall_speed"], "100", "warp rule (ASA) wins over the PETG limit")
         self.assertNotIn("elefant_foot_compensation", process)
         self.assertNotIn("filament_z_hop", per[0], "PETG keeps the printer's z-hop (thin walls were knocked over)")
-        self.assertEqual(len(applied), 3)
+        self.assertEqual(len(applied), 4, "three material tips + the bed temperature")
         self.assertTrue(any("trocken" in x for x in hints))
         self.assertEqual((process["initial_layer_speed"], process["initial_layer_infill_speed"]), ("20", "20"),
                          "the slowest first layer of the used materials (TPU) wins")
-        self.assertEqual(per[0]["textured_plate_temp_initial_layer"], "75")
+        self.assertEqual(per[0]["textured_plate_temp_initial_layer"], "100", "PETG + ASA + TPU on the bed: ASA needs the heat")
+        _, per4, _, _ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}, {"type": "PLA-Glow", "color": "#39FF14"}], [0, 1])
+        self.assertEqual({per4[0]["hot_plate_temp"], per4[1]["hot_plate_temp_initial_layer"]}, {"70"}, "PLA + PETG on the bed → 70 °C")
+        _, per5, _, _ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}, {"type": "PLA", "color": "#FFFFFF"}], [0, 1], [0])
+        self.assertEqual(per5[1]["textured_plate_temp"], "75", "only PETG touches the plate → PETG's ideal")
         p2, per2, a2, _ = orcajob.material_tips({"brim": True}, [{"type": "PLA", "color": "#FFFFFF"}], [0])
-        self.assertEqual((p2, per2, a2), ({"initial_layer_infill_speed": "60"}, [{}], []),
-                         "every material: first-layer solid areas at most 60 mm/s (U1 profile: ~95)")
+        self.assertEqual(p2, {"initial_layer_infill_speed": "60"}, "every material: first-layer solid areas at most 60 mm/s (U1 profile: ~95)")
+        self.assertEqual(per2[0]["hot_plate_temp"], "60", "PLA alone: its ideal bed")
+        self.assertEqual(len(a2), 1)
         p3, *_ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}], [0])
         self.assertEqual((p3["initial_layer_speed"], p3["initial_layer_infill_speed"]), ("30", "40"))
 

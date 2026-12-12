@@ -349,7 +349,8 @@ class SliceManager:
             calib = s.get("calibration")
             used = sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
                 [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
-            tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used) if not calib \
+            touching = await asyncio.to_thread(self._touching, it, s)
+            tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used, touching) if not calib \
                 else ({}, [{} for _ in s["filaments"]], [], [])
             extra = []
             for k, f in enumerate(s["filaments"]):
@@ -466,6 +467,22 @@ class SliceManager:
         job.finished_at = time.time()
         self.emit(job)
 
+    def _touching(self, it: dict, s: dict) -> list[int] | None:
+        """Heads whose material lies on the plate (first layer): every placed object stands on it; a single STL/OBJ
+        prints with its head; a multi-part 3MF is measured part by part. None = not known (all used heads count)."""
+        if s.get("placement"):
+            return sorted({o["head"] for o in s["placement"]})
+        if it["format"] in ("stl", "obj"):
+            return [s["head"]]
+        try:
+            ext = touching_extruders(self.library.path_of(it))
+        except Exception:  # noqa: BLE001 – an unreadable project just counts every head
+            return None
+        if not ext:
+            return None
+        fmap = s.get("filamentMap") or list(range(len(s["filaments"])))
+        return sorted({fmap[e - 1] if 0 < e <= len(fmap) else e - 1 for e in ext})
+
     async def _model_file(self, it: dict, s: dict, work: Path) -> tuple[Path, str]:
         src = self.library.path_of(it)
         if s.get("placement"):
@@ -556,3 +573,37 @@ def count_tool_changes(path: Path) -> int:
                         count += 1
                     cur = t
     return count
+
+
+def touching_extruders(path: Path) -> set[int] | None:
+    """Extruders (1-based) of the parts that reach down to the lowest point of a 3MF – read line by line, so even large
+    plates stay within the service's memory. Only plain 3MF files with their meshes in 3D/3dmodel.model and parts in
+    Metadata/model_settings.config (OpenSCAD, MakerSlice); Bambu/Orca projects with external object files → None."""
+    import io
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        if "Metadata/model_settings.config" not in names or any(n.startswith("3D/Objects/") for n in names):
+            return None
+        cfg = z.read("Metadata/model_settings.config").decode("utf-8", "replace")
+        part_ext = {int(m.group(1)): int(m.group(2)) for m in re.finditer(
+            r'<part id="(\d+)"[^>]*>\s*(?:<metadata key="name"[^>]*/>\s*)?<metadata key="extruder" value="(\d+)"', cfg)}
+        if not part_ext:
+            return None
+        mins: dict[int, float] = {}
+        cur = None
+        with z.open("3D/3dmodel.model") as raw:
+            for line in io.TextIOWrapper(raw, encoding="utf-8", errors="replace"):
+                if "<object " in line:
+                    m = re.search(r'<object id="(\d+)"', line)
+                    cur = int(m.group(1)) if m else None
+                elif cur is not None and "<vertex " in line:
+                    m = re.search(r' z="([-0-9.eE+]+)"', line)
+                    if m:
+                        zval = float(m.group(1))
+                        if zval < mins.get(cur, float("inf")):
+                            mins[cur] = zval
+    if not mins:
+        return None
+    low = min(mins.values())
+    return {part_ext[o] for o, zmin in mins.items() if o in part_ext and zmin <= low + 0.05} or None

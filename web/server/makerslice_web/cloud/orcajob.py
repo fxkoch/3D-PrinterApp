@@ -28,7 +28,9 @@ U1_PLATES = [{"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte (Sta
              {"id": "Graphic Effect Plate", "name": "Graphic-Effect-Platte (Carbon-Muster)"}]
 PLATES_BY_PRINTER = {"snapmakerU1": U1_PLATES, "kobraS1": PLATE_TYPES}
 # the slicer's bed type behind a plate (temperatures per plate type in the filament profiles)
-BED_TYPE = {"Graphic Effect Plate": "Textured PEI Plate"}
+# Graphic Effect is handled like smooth PEI: the U1 start G-code then probes with Z_OFFSET -0.07 (Snapmaker's value for
+# both plates, wiki.snapmaker.com/en/snapmaker_u1/plates); the bed temperature comes from the bed rule anyway.
+BED_TYPE = {"Graphic Effect Plate": "High Temp Plate"}
 PLATE_MAX_BED = {"Graphic Effect Plate": 80, "High Temp Plate": 105}
 MATERIALS = ["PLA", "PLA-Glow", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"]
 # Materials with an own vendor preset (Orca type, preset per printer): Glow PLA prints at 220 °C on a 65 °C bed and is
@@ -194,7 +196,8 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         "keepPositions": bool(s.get("placement")),
         "process": {**process, **(process_extra or {})},
         # U1: Auto Lift trips the XY travel limit (error 0003-0522-000x-0013) – community and Snapmaker advice.
-        "machine": {"z_hop_types": "Normal Lift"} if s["printerModel"] == "snapmakerU1" else {},
+        # Snapmaker Orca (start G-code 2026-01-28) measures the bed with 11 × 11 points, the OrcaSlicer profile with 6 × 6.
+        "machine": {"z_hop_types": "Normal Lift", "bed_mesh_probe_count": "11,11"} if s["printerModel"] == "snapmakerU1" else {},
         "filaments": [{"preset": PRESETS.get(f["type"], ("", {}))[1].get(s["printerModel"], ""),
                        "type": PRESETS.get(f["type"], (f["type"],))[0],
                        "overrides": {**((filament_extra or [])[i] if i < len(filament_extra or []) else {}),
@@ -235,7 +238,46 @@ def _slower(current: str | None, limit: float) -> str:
     return str(int(v)) if v == int(v) else str(v)
 
 
-def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict, list[dict], list[str], list[str]]:
+# Bed temperature per material (°C): ideal and the range that still works. Plate types that do not change it are left
+# out; textured / smooth PEI share it (smooth: glue stick for everything but PLA). Sources: Snapmaker U1 profiles,
+# Prusa / Bambu material guides; PLA above ~70 °C softens in the first layer (blurred edges, elephant foot).
+BED_TEMPS = {"PLA": (60, 50, 70), "PETG": (75, 70, 85), "ABS": (100, 90, 110), "ASA": (100, 90, 110), "TPU": (45, 30, 60),
+             "PA": (90, 80, 100), "PC": (105, 95, 115)}
+BED_KEYS = ("hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp", "textured_plate_temp_initial_layer",
+            "cool_plate_temp", "cool_plate_temp_initial_layer", "eng_plate_temp", "eng_plate_temp_initial_layer")
+
+
+def bed_family(t: str) -> str:
+    t = t.upper()
+    return next((k for k in ("PETG", "PLA", "ASA", "ABS", "TPU", "PA", "PC") if t.startswith(k)), "PLA")
+
+
+def bed_temperature(types_on_bed: list[str], plate: str | None) -> tuple[int, str | None]:
+    """The best bed temperature for the materials that touch the plate: ideal of a single material, else the middle
+    of the range they share (PLA + PETG → 70 °C); the plate's own limit always wins. (temperature, hint or None)."""
+    fams = sorted({bed_family(t) for t in types_on_bed}) or ["PLA"]
+    lo = max(BED_TEMPS[f][1] for f in fams)
+    hi = min(BED_TEMPS[f][2] for f in fams)
+    hint = None
+    if len(fams) == 1:
+        temp = BED_TEMPS[fams[0]][0]
+    elif lo <= hi:
+        temp = round((lo + hi) / 2 / 5) * 5 if hi - lo > 10 else lo
+    else:
+        # no common range (PLA with ASA …): the warping material needs the heat, the other may go soft at its edges
+        temp = max(BED_TEMPS[f][0] for f in fams if is_warp_prone(f)) if any(is_warp_prone(f) for f in fams) \
+            else max(BED_TEMPS[f][0] for f in fams)
+        hint = (f"{' und '.join(fams)} liegen beide auf dem Bett, haben aber keine gemeinsame Betttemperatur – gedruckt mit "
+                f"{temp} °C. Besser nur ein Material in der ersten Schicht (z. B. das andere erst ab Schicht 2).")
+    limit = PLATE_MAX_BED.get(plate or "")
+    if limit and temp > limit:
+        hint = (hint + " " if hint else "") + f"Die Platte verträgt höchstens {limit} °C – darauf begrenzt."
+        temp = limit
+    return temp, hint
+
+
+def material_tips(s: dict, filaments: list[dict], used: list[int],
+                  touching: list[int] | None = None) -> tuple[dict, list[dict], list[str], list[str]]:
     """The app's material tips (PrintAdvisor) applied automatically: (process keys, filament keys per filament,
     applied tips, hints). Filament keys are defaults – saved calibration values replace them (jobs.py)."""
     process: dict = {}
@@ -260,14 +302,13 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
             # First layer slow and the bed a bit warmer: the U1 profile prints first-layer solid areas at ~95 mm/s,
             # large PETG areas (cookie-stamp plates) then did not stick and were dragged along (2026-12-06).
             per[i].update({"nozzle_temperature": "240", "filament_retraction_length": "0.6",
-                           "fan_min_speed": "30", "fan_max_speed": "40",
-                           "hot_plate_temp_initial_layer": "75", "textured_plate_temp_initial_layer": "75"})
+                           "fan_min_speed": "30", "fan_max_speed": "40"})
             process.setdefault("outer_wall_speed", "150")
             process.setdefault("inner_wall_speed", "200")
             process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 30)
             process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 40)
             applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, Lüfter 30–40 %, Wände max. 150/200 mm/s, "
-                           "erste Schicht 30/40 mm/s bei 75 °C Bett (weniger Fäden, feste Schichten, gute Haftung)")
+                           "erste Schicht 30/40 mm/s (weniger Fäden, feste Schichten, gute Haftung)")
         elif t.startswith("TPU"):
             per[i].update({"filament_retraction_length": "0.8", "filament_retract_length_toolchange": "3",
                            "filament_max_volumetric_speed": "3.5"})
@@ -283,24 +324,28 @@ def material_tips(s: dict, filaments: list[dict], used: list[int]) -> tuple[dict
         hints.append(f"{', '.join(wet)} trocken verarbeiten: PETG 6–8 h bei 60–65 °C, TPU 50–55 °C, PA/PC 70–80 °C.")
     if any(is_warp_prone(t) for t in types):
         hints.append("ASA/ABS: Haube zu, Kammer 15–20 min vorheizen, Platte waschen, dünn Klebestift.")
-    # PLA and PETG on one plate: the bed follows the hotter PETG (75–80 °C) and the PLA of the first layer goes soft and
-    # spreads – glow lettering printed face down gets blurred. 70 °C holds PETG (smooth PEI with glue) and keeps PLA crisp.
-    pla = [i for i in used if i < len(filaments) and filaments[i]["type"].upper().startswith("PLA")]
-    petg = [i for i in used if i < len(filaments) and filaments[i]["type"].upper().startswith("PETG")]
-    if pla and petg:
-        for i in pla + petg:
-            per[i].update({k: "70" for k in ("hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp",
-                                              "textured_plate_temp_initial_layer")})
-        applied.append("PLA + PETG: Bett 70 °C – PETG haftet noch, PLA bleibt in der ersten Schicht formstabil (scharfe Kanten)")
-    # The plate in use (Snapmaker U1: textured, smooth, graphic effect).
+    # Bed temperature from the materials that actually touch the plate (first layer), the same for every filament so the
+    # slicer cannot pick another one; limited by the plate.
     plate = s.get("plateType")
+    on_bed = [i for i in (touching if touching else used) if i < len(filaments)]
+    temp, bed_hint = bed_temperature([filaments[i]["type"] for i in on_bed], plate)
+    for i in used:
+        if i < len(filaments):
+            per[i].update({k: str(temp) for k in BED_KEYS})
+    names = sorted({filaments[i]["type"] for i in on_bed})
+    applied.append(f"Bett {temp} °C – passend für {' + '.join(names)} auf der Platte"
+                   + (" (berührt das Bett)" if touching and len(set(on_bed)) < len([i for i in used if i < len(filaments)]) else ""))
+    if bed_hint:
+        hints.append(bed_hint)
+    if plate in ("High Temp Plate", "Graphic Effect Plate"):
+        # Smooth and graphic plates: "moderate first layer speed" (Snapmaker) – an even, glossy or cleanly embossed underside.
+        process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 30)
+        process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 40)
+        applied.append("Glatte bzw. Graphic-Platte: erste Schicht 30/40 mm/s und 0,07 mm tiefer (wie Snapmaker Orca)")
     if plate == "Graphic Effect Plate":
-        for i in used:
-            if i < len(filaments) and is_warp_prone(filaments[i]["type"].upper()):
-                per[i].update({"textured_plate_temp": "80", "textured_plate_temp_initial_layer": "80"})
-        applied.append("Graphic-Effect-Platte: Bett höchstens 80 °C")
-        if any(is_warp_prone(t) for t in types):
-            hints.append("Die Graphic-Effect-Platte verträgt nur 80 °C – für ASA/ABS zu kühl: lieber die strukturierte Platte nehmen.")
+        hints.append("Graphic-Effect-Platte: keinen Klebestift – er füllt die Struktur und das Muster wird nicht übertragen.")
+    if plate == "Graphic Effect Plate" and any(is_warp_prone(t) for t in types):
+        hints.append("Die Graphic-Effect-Platte verträgt nur 80 °C – für ASA/ABS zu kühl: lieber die strukturierte Platte nehmen.")
     elif plate == "High Temp Plate" and s.get("printerModel") == "snapmakerU1":
         if any(not t.startswith("PLA") for t in types):
             hints.append("Glatte PEI-Platte: außer bei PLA dünn Klebestift auftragen – PETG klebt sonst so fest, dass es die "
