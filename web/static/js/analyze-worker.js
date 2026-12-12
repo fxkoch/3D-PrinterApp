@@ -62,8 +62,25 @@ async function parseObj(blob, mesh) {
 
 // 3MF: meshes per (file, object id), components and build items with their transforms (rotations and positions a
 // slicer stored), composed like the slicer does; every build item becomes its own part.
-async function parse3mf(blob, mesh) {
-  const entries = [...(await listEntries(blob)).values()].filter((e) => /\.model$/i.test(e.name));
+async function parse3mf(blob, mesh, plate = null) {
+  const all = await listEntries(blob);
+  // Multi-plate project (Bambu Studio / Orca): only the objects of the chosen plate – all plates together looked
+  // like one model larger than the bed.
+  let onPlate = null;
+  const cfgEntry = [...all.values()].find((e) => /Metadata\/model_settings\.config$/i.test(e.name));
+  if (plate && cfgEntry) {
+    const plates = [];
+    let curPlate = null;
+    await scanText(await entryStream(blob, cfgEntry), /<(plate)\b|<metadata\s+key="(plater_id|object_id)"\s+value="(\d+)"/g, (m) => {
+      if (m[1] === 'plate') { curPlate = { id: null, objects: new Set() }; plates.push(curPlate); return; }
+      if (!curPlate) return;
+      if (m[2] === 'plater_id') curPlate.id = Number(m[3]);
+      else curPlate.objects.add(m[3]);
+    });
+    const chosen = plates.find((p) => p.id === plate) ?? plates[plate - 1];
+    if (plates.length > 1 && chosen?.objects.size) onPlate = chosen.objects;
+  }
+  const entries = [...all.values()].filter((e) => /\.model$/i.test(e.name));
   if (!entries.length) throw new Error('Keine 3D-Daten im 3MF.');
   const meshes = new Map();
   const comps = new Map();
@@ -88,7 +105,7 @@ async function parse3mf(blob, mesh) {
       if (m[1] === 'component') {
         if (!comps.has(cur)) comps.set(cur, []);
         comps.get(cur).push({ key: ref, m: matrix(attrOr(a, 'transform', '')) });
-      } else if (attrOr(a, 'printable', '1') !== '0') {
+      } else if (attrOr(a, 'printable', '1') !== '0' && (!onPlate || onPlate.has(attr(a, 'objectid')))) {
         items.push({ key: ref, m: matrix(attrOr(a, 'transform', '')) });
       }
     });
@@ -447,7 +464,7 @@ self.onmessage = async (e) => {
     const mesh = new Mesh();
     if (format === 'stl') await parseStl(blob, mesh);
     else if (format === 'obj') await parseObj(blob, mesh);
-    else await parse3mf(blob, mesh);
+    else await parse3mf(blob, mesh, Number.isInteger(e.data.plate) ? e.data.plate : null);
     if (mode === 'thumbnail') {
       const png = await thumbnail(mesh);
       self.postMessage({ ok: true, png }, [png]);

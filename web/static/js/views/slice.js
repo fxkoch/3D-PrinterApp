@@ -123,17 +123,25 @@ export function openSlice(itemId, { onClose }) {
       const k = loaded.findIndex((f, j) => f && !taken.has(j) && f.type === normalizeType(x.type));
       if (k >= 0) { map[i] = k; taken.add(k); }
     });
+    // Material first (a white PETG part went to the white ASA head), then the closest colour among those heads;
+    // only when no head has the material does the colour alone decide.
     pf.forEach((x, i) => {
       const c = rgb(x.color);
       if (!c || x.unused) return;
-      let best = null, bestD = Infinity;
-      loaded.forEach((f, k) => {
-        if (!f || taken.has(k)) return;
-        const d = rgb(f.color); if (!d) return;
-        const dist = Math.hypot(c[0] - d[0], c[1] - d[1], c[2] - d[2]) + (x.type && normalizeType(x.type) !== f.type ? 120 : 0);
-        if (dist < bestD) { bestD = dist; best = k; }
-      });
-      if (best != null && bestD < 200) { map[i] = best; taken.add(best); }
+      const want = x.type ? normalizeType(x.type) : null;
+      const pick = (sameOnly) => {
+        let best = null, bestD = Infinity;
+        loaded.forEach((f, k) => {
+          if (!f || taken.has(k) || (sameOnly && f.type !== want)) return;
+          const d = rgb(f.color); if (!d) return;
+          const dist = Math.hypot(c[0] - d[0], c[1] - d[1], c[2] - d[2]);
+          if (dist < bestD) { bestD = dist; best = k; }
+        });
+        return [best, bestD];
+      };
+      let [best, bestD] = want ? pick(true) : [null, Infinity];
+      if (best == null) { [best, bestD] = pick(false); if (bestD >= 200) best = null; }
+      if (best != null) { map[i] = best; taken.add(best); }
     });
     return map;
   }
@@ -150,7 +158,7 @@ export function openSlice(itemId, { onClose }) {
       const fresh = autoApply(tipsFor(A.result, F, tipCtx(item)).filter((t) => !A.declined.has(t.id) && !A.undo[t.id]), F);
       Object.assign(A.undo, fresh);
       render();
-    }, matrix);
+    }, matrix, is3mf(item) ? F.plate : null);
   }
   let reanalyseTimer = null;
   function reanalyse(item) {
@@ -518,7 +526,7 @@ export function openSlice(itemId, { onClose }) {
           h('span', { class: 't-body grow' }, 'Platte'),
           (() => { const p = item.plates?.find((x) => x.index === F.plate); return p?.thumbnail ? ui.image(p.thumbnail, { cls: 'thumb24 contain' }) : null; })(),
           h('span', { class: 'value' }, `Platte ${F.plate}`, icon('chev-ud')),
-          h('select', { 'aria-label': 'Platte', 'data-key': 'plate', onchange: (e) => { F.plate = Number(e.target.value); render(); } },
+          h('select', { 'aria-label': 'Platte', 'data-key': 'plate', onchange: (e) => { F.plate = Number(e.target.value); analyse(item, null); render(); } },
             Array.from({ length: plates }, (_, i) => h('option', { value: String(i + 1), selected: i + 1 === F.plate }, `Platte ${i + 1}`)))),
         ui.divider(),
         h('label', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Auf der Platte neu anordnen'),

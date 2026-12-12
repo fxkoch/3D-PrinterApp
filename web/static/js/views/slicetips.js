@@ -13,7 +13,7 @@ export function canAnalyze(item) {
   return ['stl', 'obj', '3mf'].includes(item?.format) && (item.size ?? 0) < 150 * 1024 * 1024;
 }
 
-export function startAnalysis(item, onDone, matrix = null) {
+export function startAnalysis(item, onDone, matrix = null, plate = null) {
   let worker;
   try {
     worker = new Worker(new URL('../analyze-worker.js', import.meta.url), { type: 'module' });
@@ -23,7 +23,7 @@ export function startAnalysis(item, onDone, matrix = null) {
   }
   worker.onmessage = (e) => { onDone(e.data); worker.terminate(); };
   worker.onerror = () => { onDone({ ok: false, error: 'Analyse abgebrochen.' }); worker.terminate(); };
-  worker.postMessage({ url: `/api/library/${item.id}/file`, format: item.format, matrix });
+  worker.postMessage({ url: `/api/library/${item.id}/file`, format: item.format, matrix, plate });
   return () => worker.terminate();
 }
 
