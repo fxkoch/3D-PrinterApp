@@ -462,6 +462,7 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 
 | Methode und Pfad | Antwort |
 |---|---|
+| `GET /api/printers/{id}/history` | 200 `{"jobs": [{file, status, start, end, printSeconds, totalSeconds, filamentMm, exists, layers, reasons[]}]}` – letzte 30 Druckaufträge (Moonraker-Verlauf); `reasons`: Warnungen/Fehler/Meldungen dieses Druckers von 4 min vor bis 1 min nach dem Ende abgebrochener oder fehlgeschlagener Aufträge. `409 unsupported` ohne Verlauf. |
 | `GET /api/printers/{id}/camera.jpg` | 200 `image/jpeg` (neuestes Bild), Köpfe `ETag: "<nr>"`, `X-Frame-Time: <unix>`; 304 bei `If-None-Match` mit derselben Nummer; 204, solange noch kein Bild da ist (bis 10 s nach dem ersten Abruf); `503 camera_unavailable` danach oder bei Fehler; `409 unsupported` ohne Schnappschuss-Kamera |
 | `GET /api/printers/{id}/camera.flv` | nur `camera: "flv"` (Kobra S1): leitet den FLV-Strom des Druckers durch (`video/x-flv`), höchstens ein Zuschauer je Drucker (`409 unsupported` „Die Kamera wird schon angezeigt.“). Die Oberfläche zeigt ihn, wenn der Browser es kann, sonst „Die Kobra-Kamera lässt sich in diesem Browser nicht abspielen.“ |
 

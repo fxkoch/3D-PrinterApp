@@ -654,6 +654,29 @@ class PrinterHub:
             raise not_now(WHILE_PRINTING)
         return "Drucken", f"Druck gestartet: {path.rsplit('/', 1)[-1]}", lambda d: d.start_file(path)
 
+    async def history(self, pid: str) -> dict:
+        """The printer's last jobs with what MakerSlice knows about their end (API.md 5.4): warnings, errors and alerts
+        of this printer from shortly before to shortly after the job ended."""
+        rt = self.runtime(pid)
+        if not hasattr(rt.driver, "history"):
+            raise ApiError(409, "unsupported", "Dieser Drucker liefert keinen Verlauf.")
+        try:
+            jobs = await asyncio.wait_for(rt.driver.history(30), POLL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise PrinterTimeout().api() from None
+        except PrinterError as e:
+            raise e.api() from None
+        log_entries = self.eventlog.query(printer=pid, min_level="warning", limit=500)
+        for j in jobs:
+            end = j.get("end") or 0
+            if j["status"] in ("cancelled", "error", "klippy_shutdown", "klippy_disconnect", "interrupted") and end:
+                j["reasons"] = [e["message"] for e in reversed(log_entries)
+                                if end - 240 <= (e.get("time") or 0) <= end + 60
+                                and not e["message"].startswith("Meldung an netzpi")][-5:]
+            else:
+                j["reasons"] = []
+        return {"jobs": jobs}
+
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)
         if not rt.driver.lists_files:
@@ -728,6 +751,10 @@ async def printer_command(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "state": rt.state_json()})
 
 
+async def printer_history(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[HUB].history(request.match_info["id"]))
+
+
 async def printer_files(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].files(request.match_info["id"]))
 
@@ -795,6 +822,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/printers/{id}/state", printer_state)
     r.add_post("/api/printers/{id}/command", printer_command)
     r.add_get("/api/printers/{id}/files", printer_files)
+    r.add_get("/api/printers/{id}/history", printer_history)
     r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)
     r.add_get("/api/printers/{id}/camera.flv", camera_flv)
 

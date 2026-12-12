@@ -109,3 +109,5 @@
 .po-obj.off { fill: var(--label-3); fill-opacity: .35; }
 .po-name { display: flex; align-items: baseline; gap: 2px; border: 0; background: none; padding: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; min-width: 0; }
 .po-row.sel .po-name > .t-body { color: var(--accent); font-weight: 600; }
+.hist-row { padding: 8px 0; border-top: .5px solid var(--separator); }
+.hist-row:first-of-type { border-top: 0; }

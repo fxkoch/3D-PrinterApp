@@ -228,6 +228,22 @@ class MoonrakerDriver(Driver):
             raise wrap_network(e) from e
         return target
 
+    # --- job history (printer page "Letzte Drucke") ------------------------------------------------------------------
+    async def history(self, limit: int = 30) -> list[dict]:
+        data = await self._get(f"/server/history/list?limit={int(limit)}&order=desc")
+        jobs = (data.get("result") or {}).get("jobs")
+        out = []
+        for j in jobs if isinstance(jobs, list) else []:
+            if not isinstance(j, dict) or not isinstance(j.get("filename"), str):
+                continue
+            meta = j.get("metadata") if isinstance(j.get("metadata"), dict) else {}
+            out.append({"file": j["filename"], "status": str(j.get("status") or ""), "start": num(j.get("start_time")),
+                        "end": num(j.get("end_time")), "printSeconds": num(j.get("print_duration")),
+                        "totalSeconds": num(j.get("total_duration")), "filamentMm": num(j.get("filament_used")),
+                        "exists": bool(j.get("exists", True)),
+                        "layers": num(meta.get("layer_count")) if meta else None})
+        return out
+
     # --- console -----------------------------------------------------------------------------------------------------
     async def recent_events(self) -> list[Event]:
         data = await self._get("/server/gcode_store?count=100")
