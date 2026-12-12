@@ -453,7 +453,18 @@ self.onmessage = async (e) => {
       self.postMessage({ ok: true, png }, [png]);
       return;
     }
-    self.postMessage({ ok: true, result: analyze(mesh) });
+    // Placed on the slice page: analyse the model as it will lie on the bed (rotation/tilt/scale of the placement).
+    if (Array.isArray(e.data.matrix) && e.data.matrix.length === 9 && mesh.n) {
+      const M = e.data.matrix, p = mesh.pos;
+      for (let i = 0; i < mesh.n * 9; i += 3) {
+        const x = p[i], y = p[i + 1], z = p[i + 2];
+        p[i] = M[0] * x + M[1] * y + M[2] * z; p[i + 1] = M[3] * x + M[4] * y + M[5] * z; p[i + 2] = M[6] * x + M[7] * y + M[8] * z;
+      }
+    }
+    const result = analyze(mesh);
+    // Lying faces of the (possibly turned) model: the slice sheet suggests a better one when it stands badly.
+    if (format !== '3mf' && mesh.n) result.faces = lyingFaces(mesh, 3);
+    self.postMessage({ ok: true, result });
   } catch (err) {
     self.postMessage({ ok: false, error: String(err?.message || err) });
   }

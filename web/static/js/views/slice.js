@@ -90,14 +90,8 @@ export function openSlice(itemId, { onClose }) {
     };
     applyLoaded(item, true);
     if (canAnalyze(item)) {
-      A = { state: 'running', undo: {}, declined: new Set() };
-      stopAnalysis = startAnalysis(item, (msg) => {
-        if (closed) return;
-        if (!msg.ok) { A.state = 'error'; A.error = msg.error; render(); return; }
-        A.state = 'done'; A.result = msg.result;
-        A.undo = autoApply(tipsFor(A.result, F), F);
-        render();
-      });
+      A = { state: 'running', undo: {}, declined: new Set(), matrixKey: '' };
+      analyse(item, null);
     }
   }
 
@@ -132,6 +126,46 @@ export function openSlice(itemId, { onClose }) {
       if (best != null && bestD < 200) { map[i] = best; taken.add(best); }
     });
     return map;
+  }
+
+  // Shape analysis (worker) – again whenever the model is turned on the plate, so the tips fit the printed position.
+  function analyse(item, matrix) {
+    stopAnalysis();
+    A.state = 'running';
+    A.matrixKey = matrix ? matrix.join(',') : '';
+    stopAnalysis = startAnalysis(item, (msg) => {
+      if (closed) return;
+      if (!msg.ok) { A.state = 'error'; A.error = msg.error; render(); return; }
+      A.state = 'done'; A.result = msg.result;
+      const fresh = autoApply(tipsFor(A.result, F, tipCtx(item)).filter((t) => !A.declined.has(t.id) && !A.undo[t.id]), F);
+      Object.assign(A.undo, fresh);
+      render();
+    }, matrix);
+  }
+  let reanalyseTimer = null;
+  function reanalyse(item) {
+    if (!A || !canAnalyze(item) || is3mf(item)) return;
+    const o = PL?.P.objects.find((x) => x.itemId === item.id);
+    const key = PL?.P.custom && o ? o.M.join(',') : '';
+    if (key === A.matrixKey) return;
+    clearTimeout(reanalyseTimer);
+    reanalyseTimer = setTimeout(() => analyse(item, key ? o.M : null), 700);
+  }
+  // What the tips may do with the plate: lay the model on its best face (placement) and undo that.
+  function tipCtx(item) {
+    return {
+      canLay: !is3mf(item),
+      laid: () => !!PL?.P.autoLaid && PL.P.custom,
+      lay(face) {
+        const pl = placementOf(item);
+        pl.start();
+        const o = pl.P.objects.find((x) => x.itemId === item.id) ?? pl.P.objects[0];
+        pl.lay(o, face);
+        pl.P.autoLaid = true;
+      },
+      unlay() { if (PL) { PL.reset(); PL.P.autoLaid = false; } },
+      types: used(item).map((i) => F.filaments[i]?.type).filter(Boolean),
+    };
   }
 
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
@@ -382,7 +416,7 @@ export function openSlice(itemId, { onClose }) {
   const bedOf = () => BED[F.printerModel] ?? [250, 250, 250];
   const placeColor = (o) => F.filaments[o?.head ?? F.head]?.color ?? '#8E8E93';
   function placementOf(item) {
-    PL ??= createPlacement({ item, bed: bedOf, head: () => F.head, onChange: () => { fillNeeded(item); render(); plSheet?.render(); } });
+    PL ??= createPlacement({ item, bed: bedOf, head: () => F.head, onChange: () => { fillNeeded(item); reanalyse(item); render(); plSheet?.render(); } });
     return PL;
   }
   function openPlate(item) {
@@ -521,7 +555,7 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
+      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render, tipCtx(item)), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();
