@@ -252,6 +252,29 @@ class MoonrakerDriver(Driver):
                         "layers": num(meta.get("layer_count")) if meta else None})
         return out
 
+    async def object_lines(self, path: str, limit: int = 8 * 1024 * 1024) -> list[str]:
+        """EXCLUDE_OBJECT_DEFINE lines from the start of a printer file (HTTP range; stops at the first layer)."""
+        t = aiohttp.ClientTimeout(total=90, connect=8, sock_connect=8, sock_read=20)
+        out: list[str] = []
+        got, buf = 0, b""
+        try:
+            async with http().get(self.base + "/server/files/gcodes/" + quote(path, safe="/"), timeout=t,
+                                  headers={**self._headers(), "Range": f"bytes=0-{limit - 1}"}) as r:
+                if r.status not in (200, 206):
+                    raise PrinterError(f"Datei nicht lesbar (HTTP {r.status}).")
+                async for chunk in r.content.iter_chunked(65536):
+                    got += len(chunk)
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                    out += [ln.decode("utf-8", "replace") for ln in lines if ln.startswith(b"EXCLUDE_OBJECT_DEFINE")]
+                    if got >= limit or (out and any(ln.startswith((b";LAYER_CHANGE", b"; CHANGE_LAYER")) for ln in lines)):
+                        break
+        except PrinterError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise wrap_network(e) from e
+        return out
+
     async def file_grams(self, name: str) -> list[float] | None:
         """Filament per extruder in grams of a printer file (Moonraker metadata "filament_weight")."""
         from urllib.parse import quote

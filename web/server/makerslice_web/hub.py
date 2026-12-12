@@ -776,6 +776,21 @@ class PrinterHub:
                 j["reasons"] = []
         return {"jobs": jobs}
 
+    async def file_check(self, pid: str, path: str) -> dict:
+        """Before starting a printer file: objects lying on top of each other (gcodecheck) – the 2026-12-12 midday file
+        had the glow lettering of eight key rings on one spot."""
+        rt = self.runtime(pid)
+        if not isinstance(path, str) or not path or len(path) > 255 or ".." in path:
+            raise invalid("Ungültige Datei.", "path")
+        if not hasattr(rt.driver, "object_lines"):
+            return {"objectWarnings": []}
+        from . import gcodecheck
+        try:
+            lines = await asyncio.wait_for(rt.driver.object_lines(path), 60)
+        except (PrinterError, asyncio.TimeoutError):
+            return {"objectWarnings": []}        # not readable: no warning, the start dialog still asks
+        return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines))}
+
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)
         if not rt.driver.lists_files:
@@ -854,6 +869,10 @@ async def printer_history(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].history(request.match_info["id"]))
 
 
+async def printer_file_check(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[HUB].file_check(request.match_info["id"], request.query.get("path", "")))
+
+
 async def printer_files(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].files(request.match_info["id"]))
 
@@ -921,6 +940,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/printers/{id}/state", printer_state)
     r.add_post("/api/printers/{id}/command", printer_command)
     r.add_get("/api/printers/{id}/files", printer_files)
+    r.add_get("/api/printers/{id}/files/check", printer_file_check)
     r.add_get("/api/printers/{id}/history", printer_history)
     r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)
     r.add_get("/api/printers/{id}/camera.flv", camera_flv)

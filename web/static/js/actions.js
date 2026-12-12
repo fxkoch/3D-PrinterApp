@@ -2,7 +2,7 @@
 
 import { h } from './dom.js';
 import * as ui from './ui.js';
-import { post } from './api.js';
+import { get, post } from './api.js';
 import { store, putState, changed } from './store.js';
 import { tempPair } from './format.js';
 
@@ -54,6 +54,17 @@ export async function confirmHeatersOff(printer) {
 }
 
 export async function confirmStartFile(printer, file) {
+  // Objects on top of each other (glow lettering arranged onto one spot, 2026-12-12): stop before heating up.
+  let warn = [];
+  try { warn = (await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`)).objectWarnings ?? []; } catch { /* no check */ }
+  if (warn.length) {
+    const go = await ui.alertDialog({
+      title: 'Objekte liegen übereinander',
+      build: () => h('div', { class: 'stack-s' }, warn.map((w) => h('p', { class: 't-footnote c-red' }, w))),
+      buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
+    });
+    if (!go) return;
+  }
   const ok = await ui.alertDialog({
     title: `„${file.name}“ drucken?`,
     message: 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?',
