@@ -329,6 +329,24 @@ Moonraker: `M104 T<n> S<t>`, `M140 S<t>`, `M220 S<p>` (Stufe → 50/100/125 %), 
 
 Fehlt `confirm: true` bei `cancel`, `heatersOff` oder `startFile` → `400 confirm_required`.
 
+### Spule je Kopf, Wartung, Kamera-KI, Vorschau (2026-12-13)
+
+- **Spule wählen:** `POST /api/library/{id}/send` und Befehl `startFile` nehmen `"headMap": [Spule für Datei-Kopf 0, 1, 2, 3]`
+  (U1). Vor dem Start setzt der Treiber die ganze Tabelle mit `SET_PRINT_EXTRUDER_MAP` (sonst die Identität). Zwei
+  druckende Datei-Köpfe auf derselben Spule → `400 invalid` (`field: "headMap"`). Füllstand und Verschleiß zählen
+  auf die tatsächlich benutzten Köpfe. `…/check` liefert dafür `filamentNeeds` und `fileMaterials`.
+- **Startprüfung einer Druckerdatei:** `GET /api/printers/{id}/files/check?path=` → `objectWarnings` (Objekte
+  übereinander), `calibrationWarnings` (neue Düse ungemessen, zu feucht), `filamentNeeds`, `fileMaterials`.
+- **Wartung:** `PrinterState.maintenance` = `[{id, title, detail, due, what, head?}]`; Befehl
+  `{"command": "maintenance", "what": "nozzle" | "clean" | "lube", "head"}` setzt einen Zähler zurück.
+- **Kamera-KI (U1):** `PrinterStatus.defect` = `{main, noodle, clean_bed, residue, nozzle: {enable, sensitivity}}`;
+  Befehl `{"command": "defectDetection", "kind": "main" | "noodle" | "clean_bed" | "residue", "enable"?, "sensitivity"?: "high" | "low"}`.
+- **Vorschau eines Bibliotheks-G-Codes:** `GET /api/library/{id}/preview` → `{"preview": {state, key, url?, text?}}`
+  (baut einmal, Parser/Cache/Sperre wie 19.1), `GET /api/library/{id}/preview.bin?key=` → MSPV.
+- **Düsenposition:** `PrinterStatus.x` / `y` (mm) – die Live-Vorschau markiert die Düse und die Bahn, die sie druckt.
+- **Restzeit (Moonraker):** aus der Slicer-Schätzung der Datei (`estimated_time`) ohne die Zeit vor der ersten
+  Schicht, mit wachsendem Fortschritt nach dem echten Tempo korrigiert.
+
 ### Farbwechsel nach Höhe (`POST /api/slice`)
 
 `"colorChanges": [{"z": mm, "head": 0…3}]` (höchstens 8, Höhe 0,1–1000 mm) – nur für ein einzelnes STL/OBJ (auch mit
