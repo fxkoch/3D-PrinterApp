@@ -209,6 +209,11 @@ class Runtime:
 
     def _track_eta(self, s: PrinterStatus) -> None:
         if not s.is_active or not s.fileName:
+            old = self.status
+            if (old is not None and old.state == "printing" and s.state == "complete" and self.est_total
+                    and self.start_offset is not None and getattr(self, "learnable", False)):
+                # learn this printer's pace: real printing time vs. the slicer's estimate, and the start-up time
+                self.hub.learn_pace(self.conn.id, self.est_total, old.printDuration - self.start_offset, self.start_offset)
             self.est_file = self.est_total = self.start_offset = None
             return
         if s.fileName != self.est_file:
@@ -221,20 +226,36 @@ class Runtime:
                             self.est_total = t
                 self.hub.spawn(fetch(s.fileName))
         if self.start_offset is None and (s.currentLayer or 0) >= 1 and s.progress > 0:
-            self.start_offset = s.printDuration          # print time spent before the first layer
+            if s.progress < 0.03:
+                self.start_offset = s.printDuration      # print time spent before the first layer
+                self.learnable = True
+            else:
+                # first seen mid-print (MakerSlice restarted): start-up estimated back, nothing learned from it
+                learned = self.hub.pace_factor(self.conn.id) if hasattr(self.hub, "pace_factor") else 1.0
+                self.start_offset = max(0.0, s.printDuration - (self.est_total or 0) * s.progress * learned) \
+                    if self.est_total else None
+                self.learnable = False
         eta = self.eta(s)
         if eta is not None:
             s.reportedRemainingSeconds = eta
 
     def eta(self, s: PrinterStatus) -> float | None:
         est, p = self.est_total, max(0.0, min(1.0, s.progress))
-        if not est or p <= 0:
+        if not est:
             return None
-        rem = est * (1 - p)
+        if p <= 0 or self.start_offset is None:
+            # still preparing (heating, bed mesh, flow calibration): the slicer's time plus the usual start-up left
+            learned = self.hub.pace_factor(self.conn.id) if hasattr(self.hub, "pace_factor") else 1.0
+            usual = (self.hub.start_up_seconds(self.conn.id) if hasattr(self.hub, "start_up_seconds") else None) or 600
+            return est * (1 - p) * learned + max(0.0, usual - s.printDuration)
+        # learned from the last finished prints of this printer (median of real / estimated), 1.0 without history
+        learned = self.hub.pace_factor(self.conn.id) if hasattr(self, "hub") and hasattr(self.hub, "pace_factor") else 1.0
+        rem = est * (1 - p) * learned
         if self.start_offset is not None and p >= 0.02:
             done = s.printDuration - self.start_offset
             pace = max(0.6, min(1.6, done / (est * p))) if est * p > 0 else 1.0
-            rem *= 1 + (pace - 1) * min(1.0, p / 0.3)     # trust the real pace more the further the print is
+            w = min(1.0, p / 0.3)                           # trust the real pace more the further the print is
+            rem = est * (1 - p) * (learned * (1 - w) + pace * w)
         return rem
 
     async def _collect_events(self) -> None:
@@ -548,6 +569,39 @@ class PrinterHub:
         else:
             self.print_map.pop(pid, None)
         return m
+
+    # --- pace of the printer vs. the slicer (remaining time) --------------------------------------------------------
+    def learn_pace(self, pid: str, estimated: float, actual: float, start_up: float) -> None:
+        if estimated < 600 or actual <= 0:
+            return
+        ratio = max(0.5, min(2.0, actual / estimated))
+        hist = self.__dict__.setdefault("pace", self._load_pace())
+        rows = hist.setdefault(pid, [])
+        rows.append({"ratio": round(ratio, 3), "startUp": round(start_up), "at": int(time.time())})
+        del rows[:-10]
+        with contextlib.suppress(OSError):
+            (self.store.path.parent / "pace.json").write_text(json.dumps(hist))
+        if pid in self.runtimes:
+            self.log("info", f"Tempo gelernt: Druck dauerte {ratio:.0%} der Slicer-Schätzung, Vorbereitung "
+                             f"{start_up / 60:.0f} min", self.runtimes[pid].conn)
+
+    def _load_pace(self) -> dict:
+        try:
+            raw = json.loads((self.store.path.parent / "pace.json").read_text())
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def pace_factor(self, pid: str) -> float:
+        rows = self.__dict__.setdefault("pace", self._load_pace()).get(pid) or []
+        if not rows:
+            return 1.0
+        vals = sorted(r["ratio"] for r in rows)
+        return vals[len(vals) // 2]
+
+    def start_up_seconds(self, pid: str) -> float | None:
+        rows = self.__dict__.setdefault("pace", self._load_pace()).get(pid) or []
+        return sorted(r["startUp"] for r in rows)[len(rows) // 2] if rows else None
 
     def offsets_measured(self, pid: str) -> None:
         """After a successful nozzle offset calibration: no head is unmeasured any more."""

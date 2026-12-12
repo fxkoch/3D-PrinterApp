@@ -272,7 +272,7 @@ class DryWarningTests(unittest.TestCase):
 class EtaTests(unittest.TestCase):
     def test_remaining_time_ignores_start_up_and_follows_the_pace(self):
         from makerslice_web.hub import Runtime
-        rt = NS(est_total=8 * 3600.0, start_offset=900.0)      # 15 min bed mesh / flow calibration before layer 1
+        rt = NS(est_total=8 * 3600.0, start_offset=900.0, hub=NS(pace_factor=lambda pid: 1.0), conn=NS(id="p"))
         # 5 % done after 15 min start-up + 20 min printing: the old formula said 35 min / 0.05 → 11 h 05 min left
         early = Runtime.eta(rt, NS(progress=0.05, printDuration=900 + 1200))
         self.assertAlmostEqual(early / 3600, 7.5, delta=0.2, msg="≈ the slicer's 7 h 36 min, barely pace-corrected yet")
@@ -280,6 +280,9 @@ class EtaTests(unittest.TestCase):
         mid = Runtime.eta(rt, NS(progress=0.5, printDuration=900 + 0.9 * 4 * 3600))
         self.assertAlmostEqual(mid / 3600, 3.6, delta=0.05)
         self.assertIsNone(Runtime.eta(NS(est_total=None, start_offset=None), NS(progress=0.5, printDuration=100)))
+        # this printer is usually 10 % faster than the slicer: right from the start
+        fast = NS(est_total=8 * 3600.0, start_offset=900.0, hub=NS(pace_factor=lambda pid: 0.9), conn=NS(id="p"))
+        self.assertAlmostEqual(Runtime.eta(fast, NS(progress=0.01, printDuration=960)) / 3600, 7.13, delta=0.05)
 
 
 class DefectTests(unittest.TestCase):
