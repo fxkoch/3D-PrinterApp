@@ -535,7 +535,7 @@ export function openSlice(itemId, { onClose }) {
       const sending = res.itemId && isLibSending(res.itemId);
       const send = (mode) => {
         const it = resultItem ?? { id: res.itemId, name: res.fileName, kind: 'gcode', size: res.bytes };
-        sendLocal({ printer, item: it, mode });
+        sendLocal({ printer, item: it, mode }).then((m) => { if (m === 'print') location.replace(`#/drucker/${printer.id}`); });
       };
       return h('div', { class: 'bar-content' },
         h('div', { class: 'grid3' },
@@ -573,7 +573,9 @@ export function openSlice(itemId, { onClose }) {
     if (closed) return;
     library();
     const cfg = resource('cloud', '/api/cloud', { maxAge: 60000 });
-    sheet.setNav(ui.navBar({ title: 'Slicen', left: ui.navText('Abbrechen', onClose) }));
+    // Sliced: "Schließen" leaves for the library at once instead of stepping back through the item sheet.
+    const doneJob = jobId && store.features.sliceJobs[jobId]?.state === 'done';
+    sheet.setNav(ui.navBar({ title: 'Slicen', left: doneJob ? ui.navText('Schließen', () => location.replace('#/bibliothek')) : ui.navText('Abbrechen', onClose) }));
     const item = current();
     const c = cloud();
     if (!c) {

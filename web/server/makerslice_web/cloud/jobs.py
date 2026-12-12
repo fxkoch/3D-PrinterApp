@@ -345,14 +345,22 @@ class SliceManager:
             if not released:
                 released = True
                 busy.__exit__(None, None, None)
+        prep: list[asyncio.Task] = []
         try:
             work.mkdir(mode=0o700, parents=True, exist_ok=True)
             gh = GitHub(self.ob, self.settings)
-            model_path, model_name = await self._model_file(it, s, work)
+            # Start the runner right away: it boots (~20 s) while the model is converted / remapped / measured here,
+            # and its "Fetch job" step waits up to 5 minutes for the job files (cloud-slice.yml).
+            prep = [asyncio.create_task(self._model_file(it, s, work)),
+                    asyncio.create_task(asyncio.to_thread(self._touching, it, s))]
+            self._set(job, "uploading")
+            branch, _ = await gh.verify()
+            await gh.ensure_jobs_branch(branch)
+            await gh.dispatch(job.id, branch)
+            (model_path, model_name), touching = await prep[0], await prep[1]
             calib = s.get("calibration")
             used = sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
                 [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
-            touching = await asyncio.to_thread(self._touching, it, s)
             tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used, touching) if not calib \
                 else ({}, [{} for _ in s["filaments"]], [], [])
             extra = []
@@ -373,14 +381,7 @@ class SliceManager:
                                     filaments=s["filaments"],
                                     process_extra=calib["process"] if calib else {**tip_process, **s.get("options", {})},
                                     filament_extra=extra)
-            self._set(job, "uploading")
-            branch, _ = await gh.verify()
-            await gh.ensure_jobs_branch(branch)
-            # Start the runner first: it installs libraries and restores OrcaSlicer (~20 s) while the model uploads,
-            # and its "Fetch job" step waits until jobs/<id>/job.json has arrived (cloud-slice.yml).
-            await gh.dispatch(job.id, branch)
-            job_sha = await gh.blob_bytes(data)
-            model_sha = await gh.blob_file(model_path)
+            job_sha, model_sha = await asyncio.gather(gh.blob_bytes(data), gh.blob_file(model_path))
             release()
             await gh.commit([(f"jobs/{job.id}/job.json", job_sha), (f"jobs/{job.id}/{model_name}", model_sha)],
                             f"Cloud slice job {job.id}")
@@ -461,6 +462,11 @@ class SliceManager:
                                           f"{round(job.result['grams'])} g" if job.result["grams"] else None) if x)
             self.eventlog.add("info", f"In der Cloud geslict: {it['name']}" + (f" ({extra})" if extra else ""), SOURCE)
         finally:
+            for t in prep:
+                if not t.done():
+                    t.cancel()
+                    with contextlib.suppress(BaseException):
+                        await t
             release()
             shutil.rmtree(work, ignore_errors=True)
             self.marker_path.unlink(missing_ok=True)

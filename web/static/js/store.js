@@ -259,10 +259,23 @@ window.addEventListener('pageshow', (e) => { if (e.persisted) reconnectIfNeeded(
 
 // Background tabs let go of their stream after a few seconds: it frees the connection for other tabs and lets the Pi
 // fall back to its slow polling. Coming back reconnects and the server sends a full snapshot (hello).
+// A locked phone (iOS) freezes the page before that timer runs: the stream then looks OPEN but is dead, and slice
+// progress stopped updating after unlocking. Back after more than 2 s hidden → always a fresh stream (full snapshot).
 let hiddenTimer = null;
+let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   clearTimeout(hiddenTimer);
-  if (!document.hidden) return;
+  if (!document.hidden) {
+    if (hiddenAt && Date.now() - hiddenAt > 2000 && store.session) {
+      es?.close();
+      es = null;
+      store.live = false;
+      reconnectIfNeeded();
+    }
+    hiddenAt = 0;
+    return;
+  }
+  hiddenAt = Date.now();
   hiddenTimer = setTimeout(() => {
     if (!document.hidden) return;
     es?.close();

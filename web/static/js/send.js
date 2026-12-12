@@ -400,6 +400,7 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
     setLib(item.id, { phase: 'job', jobId: job.id });
     if (!ACTIVE_JOB.includes(job.state)) setLib(item.id, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
     else pollLib(item.id, job.id);
+    return mode;   // 'print' / 'upload' – the caller may leave its sheet (the Pi job carries on)
   } catch (err) {
     clearLib(item.id);
     await ui.showError(err instanceof ApiError ? errorTitle(err) : 'Senden fehlgeschlagen', err.message);

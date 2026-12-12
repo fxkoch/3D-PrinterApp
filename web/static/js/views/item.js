@@ -31,7 +31,8 @@ const modelIdOf = (name) => store.session.models.find((m) => m.name === name)?.i
 
 export async function sendItem(item, { printer = null, mode = null } = {}) {
   const target = printer ?? await choosePrinter(modelIdOf(item.printerModel));
-  if (target) await sendLocal({ printer: target, item, mode });
+  // Printing: straight to the printer (the Pi sends the file on its own) – no sheets left to close one by one.
+  if (target && await sendLocal({ printer: target, item, mode }) === 'print') location.replace(`#/drucker/${target.id}`);
 }
 
 export function openItem(id, { onClose }) {
