@@ -289,7 +289,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   // ----- nozzle: where it is now and the path it is printing (the run of the current layer nearest to it) -----
   let runStart = null, positions = null, nozzle = null, pathLine = null;
   const nozzleMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true });
-  const pathMat = new THREE.LineBasicMaterial({ color: 0xff9500, depthTest: false, transparent: true });
+  // the part of the current path the nozzle has just drawn: a red tube (WebGL lines are only 1 px wide)
+  const pathMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.95 });
   function setNozzle(pos) {
     if (pathLine) { scene.remove(pathLine); pathLine.geometry.dispose(); pathLine = null; }
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
@@ -309,7 +310,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     const z = Number.isFinite(pos.z) ? pos.z : (data && cur >= 0 ? data.layerZ[cur] : 0);
     nozzle.position.set(pos.x, pos.y, z);
     nozzle.visible = true;
-    let found = null;
+    let found = null, kBest = -1, tBest = 0;
     if (data && runStart && cur >= 0) {
       const r0 = data.layerRun[cur], r1 = cur + 1 < data.layerCount ? data.layerRun[cur + 1] : data.runCount;
       let best = Infinity;
@@ -319,16 +320,24 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
           const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
           const t = l2 > 0 ? Math.max(0, Math.min(1, ((pos.x - ax) * dx + (pos.y - ay) * dy) / l2)) : 0;
           const d = (ax + t * dx - pos.x) ** 2 + (ay + t * dy - pos.y) ** 2;
-          if (d < best) { best = d; found = r; }
+          if (d < best) { best = d; found = r; kBest = k; tBest = t; }
         }
       }
       if (found != null && best < 4) {         // within 2 mm: that path is being printed now
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.BufferAttribute(positions.slice(3 * runStart[found], 3 * runStart[found + 1]), 3));
-        pathLine = new THREE.Line(g, pathMat);
-        pathLine.renderOrder = 9;
-        pathLine.frustumCulled = false;
-        scene.add(pathLine);
+        // from the start of the path up to the nozzle (the lines just drawn), as a tube 0.6 mm thick
+        const pts = [];
+        for (let k = runStart[found]; k <= kBest; k++) pts.push(new THREE.Vector3(positions[3 * k], positions[3 * k + 1], positions[3 * k + 2]));
+        const ax = positions[3 * kBest], ay = positions[3 * kBest + 1], az = positions[3 * kBest + 2];
+        pts.push(new THREE.Vector3(ax + tBest * (positions[3 * kBest + 3] - ax), ay + tBest * (positions[3 * kBest + 4] - ay), az));
+        const keep = pts.slice(-400);              // long infill paths: the last part is enough
+        if (keep.length >= 2) {
+          const curve = new THREE.CatmullRomCurve3(keep, false, 'chordal', 0);
+          const g = new THREE.TubeGeometry(curve, Math.min(800, keep.length * 2), 0.6, 6, false);
+          pathLine = new THREE.Mesh(g, pathMat);
+          pathLine.renderOrder = 9;
+          pathLine.frustumCulled = false;
+          scene.add(pathLine);
+        }
       } else found = null;
     }
     requestRender();

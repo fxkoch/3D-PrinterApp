@@ -125,8 +125,8 @@ export function previewPanel(printer, st) {
     layerText = `Schicht ${Math.max(0, v.now)} / ${total}${v.scrub != null ? '' : ' · live'}`;
     if (printing) {
       const obj = s.currentObject ? objectLabel(s.currentObject) : null;
-      layerText += ` · Düse X ${Math.round(s.x)} Y ${Math.round(s.y)}${obj ? ` · ${obj}` : ''}`;
-    }
+      v.nozzleText = `Düse bei X ${Math.round(s.x)} / Y ${Math.round(s.y)} mm${obj ? ` · druckt ${obj}` : ''} · rot: gerade gezogen`;
+    } else v.nozzleText = null;
   }
   queueMicrotask(() => mount(printer.id));
   const waitText = !p ? 'Vorschau wird vorbereitet …' : p.state === 'loading' ? p.text : ready ? 'Vorschau wird gezeichnet …' : p.text;
@@ -135,6 +135,7 @@ export function previewPanel(printer, st) {
       h('div', { class: 'pv-stage', 'data-keep': '', 'data-pid': printer.id, 'data-key': `pv-${printer.id}` }),
       shown && h('button', { type: 'button', class: 'pv-reset glass', 'aria-label': 'Ansicht zurücksetzen', title: 'Ansicht zurücksetzen', onclick: () => v.viewer?.home() }, icon('rotate3d')),
       shown && layerText && h('span', { class: 'pv-layer glass num' }, layerText),
+      shown && v.nozzleText && h('p', { class: 'pv-nozzle t-caption secondary num' }, v.nozzleText),
       !shown && h('div', { class: 'pv-wait' }, ui.spinnerIcon(), waitText && h('span', { class: 't-footnote' }, waitText))),
     shown && v.total > 1 && h('div', { class: 'pv-scrub' },
       h('input', { type: 'range', class: 'slider', min: '1', max: String(v.total), step: '1', value: String(Math.max(1, v.now)),
