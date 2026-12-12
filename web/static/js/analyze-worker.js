@@ -222,7 +222,7 @@ function analyze(mesh) {
     const o = mesh.obj[t], i = t * 9;
     minZ[o] = Math.min(minZ[o], p[i + 2], p[i + 5], p[i + 8]);
   }
-  let surface = 0, footprint = 0, overhang = 0, ceiling = 0, critical = 0;
+  let surface = 0, footprint = 0, overhang = 0, ceiling = 0, critical = 0, topFlat = 0, shallow = 0;
   for (let t = 0; t < mesh.n; t++) {
     const i = t * 9;
     const ux = p[i + 3] - p[i], uy = p[i + 4] - p[i + 1], uz = p[i + 5] - p[i + 2];
@@ -233,6 +233,9 @@ function analyze(mesh) {
     const area = len / 2, cz = nz / len;
     surface += area;
     const low = Math.min(p[i + 2], p[i + 5], p[i + 8]) - minZ[mesh.obj[t]];
+    // Upward faces: flat tops (ironing) and gentle slopes / domes 15–75° from flat, where layers show as steps.
+    if (cz > 0.98) topFlat += area;
+    else if (cz > 0.26) shallow += area;
     if (cz < -0.98 && low < 0.3) footprint += area;
     else if (cz < -0.82 && low > 0.3) {          // steeper than ~55° from vertical, not on the bed
       overhang += area * -cz;
@@ -261,6 +264,7 @@ function analyze(mesh) {
   return {
     triangles: mesh.n, truncated: mesh.truncated, size: size.map((x) => Math.round(x * 10) / 10),
     surface: Math.round(surface), footprint: Math.round(footprint), overhang: Math.round(overhang), ceiling: Math.round(ceiling), critical: Math.round(critical),
+    topFlat: Math.round(topFlat), shallow: Math.round(shallow),
     parts: groups ? groups.length : null, columns,
   };
 }

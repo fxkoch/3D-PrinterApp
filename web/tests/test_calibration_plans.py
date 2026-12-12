@@ -154,7 +154,7 @@ class MaterialTipTests(unittest.TestCase):
         self.assertEqual(process["outer_wall_speed"], "100", "warp rule (ASA) wins over the PETG limit")
         self.assertNotIn("elefant_foot_compensation", process)
         self.assertNotIn("filament_z_hop", per[0], "PETG keeps the printer's z-hop (thin walls were knocked over)")
-        self.assertEqual(len(applied), 4, "three material tips + the bed temperature")
+        self.assertEqual(len(applied), 5, "three material tips + the bed temperature + smooth surfaces")
         self.assertTrue(any("trocken" in x for x in hints))
         self.assertEqual((process["initial_layer_speed"], process["initial_layer_infill_speed"]), ("20", "20"),
                          "the slowest first layer of the used materials (TPU) wins")
@@ -164,9 +164,30 @@ class MaterialTipTests(unittest.TestCase):
         _, per5, _, _ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}, {"type": "PLA", "color": "#FFFFFF"}], [0, 1], [0])
         self.assertEqual(per5[1]["textured_plate_temp"], "75", "only PETG touches the plate → PETG's ideal")
         p2, per2, a2, _ = orcajob.material_tips({"brim": True}, [{"type": "PLA", "color": "#FFFFFF"}], [0])
-        self.assertEqual(p2, {"initial_layer_infill_speed": "60"}, "every material: first-layer solid areas at most 60 mm/s (U1 profile: ~95)")
+        self.assertEqual(p2["initial_layer_infill_speed"], "60", "every material: first-layer solid areas at most 60 mm/s (U1 profile: ~95)")
+        self.assertEqual((p2["seam_slope_type"], p2["top_surface_speed"], p2["ironing_flow"]), ("external", "150", "10%"),
+                         "smooth surfaces tuned to PLA")
         self.assertEqual(per2[0]["hot_plate_temp"], "60", "PLA alone: its ideal bed")
-        self.assertEqual(len(a2), 1)
+        self.assertEqual(len(a2), 2)
+
+    def test_print_goals_per_filament(self):
+        from makerslice_web.cloud import orcajob
+        pla, petg, tpu = {"type": "PLA", "color": "#FFFFFF"}, {"type": "PETG", "color": "#000000"}, {"type": "TPU", "color": "#000000"}
+        p, _, _, _ = orcajob.material_tips({"purpose": "fine"}, [pla], [0])
+        self.assertEqual((p["outer_wall_speed"], p["outer_wall_acceleration"], p["top_surface_speed"]), ("100", "2500", "105"))
+        p, per, _, _ = orcajob.material_tips({"purpose": "robust"}, [petg], [0])
+        self.assertEqual((per[0]["fan_max_speed"], p["top_surface_speed"], p["ironing_flow"]), ("30", "100", "8%"),
+                         "PETG: bonding fan, slower tops, gentler ironing")
+        p, _, _, _ = orcajob.material_tips({"purpose": "fast"}, [pla], [0])
+        self.assertNotIn("seam_slope_type", p, "fast: no extra surface work")
+        p, _, _, _ = orcajob.material_tips({"purpose": "saving"}, [pla], [0])
+        self.assertEqual(p["prime_volume"], "30")
+        p, _, _, _ = orcajob.material_tips({}, [tpu], [0])
+        self.assertEqual((p["ironing_type"], p["sparse_infill_pattern"]), ("no ironing", "gyroid"))
+        s = {"quality": "fine", "purpose": "strong", "printerModel": "snapmakerU1", "wallLoops": 5, "infillDensity": 30,
+             "infillPattern": "gyroid", "support": "off", "brim": False, "plateType": "Textured PEI Plate"}
+        o = orcajob.process_overrides(s)
+        self.assertEqual((o["top_shell_layers"], o["bottom_shell_layers"]), ("10", "9"), "shells from the goal's mm at 0.12 mm")
         p3, *_ = orcajob.material_tips({}, [{"type": "PETG", "color": "#000000"}], [0])
         self.assertEqual((p3["initial_layer_speed"], p3["initial_layer_infill_speed"]), ("30", "40"))
 

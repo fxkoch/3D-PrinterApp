@@ -176,6 +176,10 @@ class SliceManager:
         if quality not in [q["id"] for q in orcajob.QUALITIES]:
             raise invalid("Unbekannte Qualität.", "quality")
         s["quality"] = quality
+        purpose = body.get("purpose")
+        if purpose is not None and purpose not in orcajob.PURPOSE_BY_ID:
+            raise invalid("Unbekanntes Druckziel.", "purpose")
+        s["purpose"] = purpose
 
         def int_in(key: str, lo: int, hi: int, step: int = 1) -> int:
             v = body.get(key, d[key])
@@ -427,6 +431,9 @@ class SliceManager:
                     if not moved:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
+            # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
+            from .. import gcodecheck
+            hints[:0] = await asyncio.to_thread(gcodecheck.check_file, gcode)
             if len(used) > 1:
                 # Snapmaker U1 forum: prints with several hundred head changes stalled half way (~600 changes).
                 changes = await asyncio.to_thread(count_tool_changes, gcode)

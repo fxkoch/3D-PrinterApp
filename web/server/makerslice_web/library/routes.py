@@ -232,6 +232,8 @@ async def check_item(request: web.Request) -> web.Response:
                  for f in (rt.status.filaments if rt and rt.status else [])]
         result["filamentNeeds"] = needs
         result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
+        from .. import gcodecheck
+        result["objectWarnings"] = await asyncio.to_thread(gcodecheck.check_file, Path(lib.path_of(it)))
     return web.json_response(result)
 
 

@@ -115,3 +115,8 @@
 /* Colour change at heights */
 .cc-row { flex-wrap: wrap; gap: 6px 8px; align-items: center; }
 .cc-row .cc-z { width: 5.5em; }
+
+/* Print goal chips (Druckziel) */
+.purpose-chips { gap: 6px; margin: 2px 0 4px; }
+.purpose-chips .chip { font-size: 13px; line-height: 16px; padding: 6px 11px; opacity: 1; color: var(--label); border: 0; cursor: pointer; }
+.purpose-chips .chip.on { background: var(--accent); color: #fff; font-weight: 600; }

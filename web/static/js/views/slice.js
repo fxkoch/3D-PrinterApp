@@ -90,7 +90,7 @@ export function openSlice(itemId, { onClose }) {
       printerModel: model, printerId: printer?.id ?? null,
       quality: d.quality, wallLoops: d.wallLoops, infillDensity: d.infillDensity, infillPattern: d.infillPattern,
       support: d.support, brim: !!d.brim, plateType: d.plateType, plate: 1, arrange: false, head: 0, supportHead: null,
-      filaments: [null, null, null, null], options: expertFor(model), colorChanges: [],
+      filaments: [null, null, null, null], options: expertFor(model), colorChanges: [], purpose: 'balanced',
     };
     applyLoaded(item, true);
     if (canAnalyze(item)) {
@@ -285,7 +285,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, F.fmap, F.colorChanges, PL?.signature() ?? '']);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, F.fmap, F.colorChanges, F.purpose, PL?.signature() ?? '']);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -296,6 +296,7 @@ export function openSlice(itemId, { onClose }) {
     const body = {
       itemId, printerModel: F.printerModel, printerId: F.printerId, plate: is3mf(item) ? F.plate : 1,
       quality: F.quality, wallLoops: F.wallLoops, infillDensity: F.infillDensity, infillPattern: F.infillPattern,
+      purpose: F.purpose ?? undefined,
       support: F.support, brim: F.brim, plateType: F.plateType, arrange: is3mf(item) ? F.arrange : null,
       head: is3mf(item) ? 0 : F.head,
       supportHead: F.support !== 'off' ? F.supportHead ?? null : null,
@@ -479,6 +480,26 @@ export function openSlice(itemId, { onClose }) {
         options.map((o) => h('option', { value: o.id, selected: o.id === value }, o.name))));
   }
 
+  // Print goal (app: PrintPurpose): sets layer height, walls and infill here; the server adds shells, part cooling,
+  // wall speed … for the filament. Everything stays adjustable below.
+  function applyPurpose(x) {
+    F.purpose = x.id;
+    F.quality = x.quality;
+    F.wallLoops = x.walls;
+    F.infillDensity = x.infill;
+    F.infillPattern = x.pattern;
+    render();
+  }
+  function purposeNote(pu, item) {
+    const mats = used(item).map((i) => F.filaments[i]?.type).filter(Boolean);
+    if (mats.some((t) => /^TPU/i.test(t))) return ' TPU druckt immer mit Gyroid-Füllung und ohne Bügeln.';
+    if (['robust', 'strong', 'fastStrong'].includes(pu.id) && mats.some((t) => /^(PETG|ASA|ABS)/i.test(t))) {
+      return ' PETG/ASA: Bauteillüfter höchstens 30 % (ASA 20 %), damit die Schichten fest verbinden.';
+    }
+    if (pu.id === 'fine') return ' Außenwand langsamer, versteckte Naht, Oberseite angepasst ans Filament.';
+    return '';
+  }
+
   function printPanel(item) {
     const c = cloud();
     const q = c.qualities.find((x) => x.id === F.quality);
@@ -486,7 +507,17 @@ export function openSlice(itemId, { onClose }) {
     const inf = c.infill;
     const plates = item.plates?.length || 1;
     const pat = c.infillPatterns.find((x) => x.id === F.infillPattern);
+    const purposes = c.purposes ?? [];
+    const pu = purposes.find((x) => x.id === F.purpose);
     return ui.panel('Druck', 'sliders',
+      purposes.length > 0 && h('div', { class: 'pgroup' },
+        h('div', { class: 't-subheadline' }, 'Druckziel'),
+        h('div', { class: 'chips purpose-chips' }, purposes.map((x) => h('button', {
+          type: 'button', class: ['chip', x.id === F.purpose && 'on'], 'aria-pressed': String(x.id === F.purpose),
+          onclick: () => applyPurpose(x),
+        }, x.name))),
+        pu && h('p', { class: 't-caption secondary' }, pu.summary, purposeNote(pu, item))),
+      purposes.length > 0 && ui.divider(),
       h('div', { class: 'pgroup' },
         h('div', { class: 't-subheadline' }, 'Oberfläche'),
         ui.segmented(c.qualities.map((x) => ({ value: x.id, label: x.name })), F.quality, (v) => { F.quality = v; render(); }, { label: 'Oberfläche' }),

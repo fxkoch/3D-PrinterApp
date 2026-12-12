@@ -13,6 +13,7 @@ PRINTERS = ("snapmakerU1", "kobraS1")
 BED = {"snapmakerU1": (270.0, 270.0), "kobraS1": (250.0, 250.0)}
 QUALITIES = [
     {"id": "draft", "name": "Schnell", "layerHeight": 0.28, "hint": "Schnell: kürzere Druckzeit, sichtbare Schichten."},
+    {"id": "quick", "name": "Zügig", "layerHeight": 0.24, "hint": "Zügig: etwas dickere Schichten, spart Zeit, kaum sichtbar."},
     {"id": "standard", "name": "Standard", "layerHeight": 0.2, "hint": "Standard: gute Balance aus Zeit und Aussehen."},
     {"id": "fine", "name": "Fein", "layerHeight": 0.12, "hint": "Fein: glatte Oberfläche, dauert deutlich länger."},
 ]
@@ -46,10 +47,34 @@ JOB_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,24}-[0-9a-f]{6}$")
 COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
+# Print goals of the app (PrintPurpose.swift): layer height (as quality), walls, shells (mm), infill. The page sets its
+# own fields from them; the server adds what depends on the filament (part cooling, shells, wall speed …).
+PURPOSES = [
+    {"id": "balanced", "name": "Ausgewogen", "summary": "Guter Standard für fast alles.",
+     "quality": "standard", "walls": 2, "topMM": 1.0, "bottomMM": 0.6, "infill": 15, "pattern": "grid"},
+    {"id": "robust", "name": "Robust", "summary": "Zäh und bruchfest: viele Wände – Halter, Clips, Werkzeug.",
+     "quality": "standard", "walls": 4, "topMM": 1.2, "bottomMM": 1.0, "infill": 25, "pattern": "gyroid"},
+    {"id": "strong", "name": "Stabil", "summary": "Steif und tragfähig: fünf Wände – Teile unter Last.",
+     "quality": "standard", "walls": 5, "topMM": 1.2, "bottomMM": 1.0, "infill": 30, "pattern": "gyroid"},
+    {"id": "light", "name": "Leicht", "summary": "Möglichst leicht: wenig Füllung – Deko, Lampen, Modellbau.",
+     "quality": "standard", "walls": 2, "topMM": 0.8, "bottomMM": 0.6, "infill": 5, "pattern": "gyroid"},
+    {"id": "saving", "name": "Sparsam", "summary": "Wenig Filament und Abfall bei brauchbarer Festigkeit.",
+     "quality": "quick", "walls": 2, "topMM": 0.8, "bottomMM": 0.6, "infill": 10, "pattern": "gyroid"},
+    {"id": "fast", "name": "Schnell", "summary": "Kürzeste Druckzeit: dicke Schichten, wenig Füllung.",
+     "quality": "draft", "walls": 2, "topMM": 0.84, "bottomMM": 0.56, "infill": 10, "pattern": "grid"},
+    {"id": "fastStrong", "name": "Schnell & stabil", "summary": "Zügig, aber belastbar: drei Wände, kubische Füllung.",
+     "quality": "quick", "walls": 3, "topMM": 1.0, "bottomMM": 0.72, "infill": 20, "pattern": "cubic"},
+    {"id": "fine", "name": "Schön", "summary": "Sichtteile: feine Schichten, ruhige Außenwand, versteckte Naht.",
+     "quality": "fine", "walls": 3, "topMM": 1.0, "bottomMM": 0.6, "infill": 15, "pattern": "gyroid"},
+]
+PURPOSE_BY_ID = {p["id"]: p for p in PURPOSES}
+
+
 def session_block() -> dict:
     return {"printers": list(PRINTERS), "maxModelBytes": MAX_MODEL_BYTES, "qualities": QUALITIES,
             "infillPatterns": INFILL_PATTERNS, "supports": SUPPORTS, "plateTypes": PLATE_TYPES, "platesByPrinter": PLATES_BY_PRINTER, "materials": MATERIALS,
-            "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS, "nativeKeys": list(NATIVE_KEYS)}
+            "wallLoops": WALL_LOOPS, "infill": INFILL, "defaults": DEFAULTS, "nativeKeys": list(NATIVE_KEYS),
+            "purposes": PURPOSES}
 
 
 # --- Expert mode: every setting of the vendor slicer (the app's SlicerOptionsView) --------------------------------
@@ -137,8 +162,8 @@ def process_overrides(s: dict) -> dict:
     o = {
         "layer_height": num(h),
         "initial_layer_print_height": num(first_layer(s["printerModel"], s["quality"])),
-        "top_shell_layers": str(math.ceil(1.0 / h - 1e-9)),
-        "bottom_shell_layers": str(math.ceil(0.6 / h - 1e-9)),
+        "top_shell_layers": str(max(3, math.ceil(PURPOSE_BY_ID.get(s.get("purpose") or "", {}).get("topMM", 1.0) / h - 1e-9))),
+        "bottom_shell_layers": str(max(2, math.ceil(PURPOSE_BY_ID.get(s.get("purpose") or "", {}).get("bottomMM", 0.6) / h - 1e-9))),
         "wall_loops": str(s["wallLoops"]),
         "sparse_infill_density": f"{s['infillDensity']}%",
         "sparse_infill_pattern": infill,
@@ -356,4 +381,57 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
         hints.append("Carbonfaser-Filament nur mit gehärteter Düse drucken – Messingdüsen verschleißen schnell.")
     if any(t.startswith("TPU") for t in types):
         hints.append("TPU langsam drucken und möglichst von Hand laden, nicht über den ACE.")
+    surface_and_purpose(s, filaments, used, process, per, applied, hints)
     return process, per, applied, hints
+
+
+# Top surfaces: how fast each material still lies flat and closed (Snapmaker / Prusa / Bambu profiles, U1 default 200).
+TOP_SPEED = {"PLA": 150, "PETG": 100, "ASA": 120, "ABS": 120, "TPU": 40, "PA": 80, "PC": 80}
+# Ironing per material: flow, speed, line spacing. PETG smears when ironed fast or wet – less flow, slower.
+IRONING = {"PLA": ("10%", "30", "0.12"), "PETG": ("8%", "20", "0.12"), "ASA": ("10%", "25", "0.12"),
+           "ABS": ("10%", "25", "0.12"), "PA": ("8%", "20", "0.12"), "PC": ("8%", "20", "0.12")}
+
+
+def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process: dict, per: list[dict],
+                        applied: list[str], hints: list[str]) -> None:
+    """Smooth walls and tops tuned to the filament, and what the print goal (PrintPurpose) changes per filament.
+    Everything here is a default: the user's own expert options are applied after it and win."""
+    purpose = s.get("purpose") or "balanced"
+    fams = {i: bed_family(filaments[i]["type"]) for i in used if i < len(filaments)}
+    if not fams:
+        return
+    if purpose not in ("fast", "saving"):
+        # Scarf seam on outer walls (OrcaSlicer 2.x), only where the wall is smooth enough – the seam nearly vanishes.
+        process.setdefault("seam_slope_type", "external")
+        process.setdefault("seam_slope_conditional", "1")
+        top = min(TOP_SPEED.get(f, 150) for f in fams.values())
+        if purpose == "fine":
+            top = round(top * 0.7)
+        process["top_surface_speed"] = _slower(process.get("top_surface_speed"), top)
+        applied.append(f"Glatte Oberflächen: versteckte Naht (Scarf), Oberseite max. {top} mm/s "
+                       f"({' + '.join(sorted(set(fams.values())))})")
+    if purpose == "fine":
+        process["outer_wall_speed"] = _slower(process.get("outer_wall_speed"), 100)
+        process.setdefault("outer_wall_acceleration", "2500")
+        applied.append("Schön: Außenwand max. 100 mm/s mit sanfter Beschleunigung (keine Wellen)")
+    # Ironing (switched on by the shape tip or by hand): values of the most delicate material on the plate.
+    iron = [IRONING[f] for f in fams.values() if f in IRONING]
+    if iron:
+        flow, speed, spacing = min(iron, key=lambda v: (float(v[0].rstrip("%")), float(v[1])))
+        process.setdefault("ironing_flow", flow)
+        process.setdefault("ironing_speed", speed)
+        process.setdefault("ironing_spacing", spacing)
+    if "TPU" in fams.values():
+        process["ironing_type"] = "no ironing"
+        process["sparse_infill_pattern"] = "gyroid"            # flexible: gyroid gives evenly
+    if purpose in ("robust", "strong", "fastStrong"):
+        # layers must hold together: PETG / ASA / ABS with little part cooling (app: PrintPurpose.bondingFan)
+        for i, f in fams.items():
+            if f == "PETG" or is_warp_prone(f):
+                cap = "20" if is_warp_prone(f) else "30"
+                per[i]["fan_max_speed"] = cap
+                per[i]["fan_min_speed"] = str(min(int(per[i].get("fan_min_speed", cap)), int(cap)))
+                applied.append(f"{filaments[i]['type']}: Lüfter höchstens {cap} % – die Schichten verbinden fester")
+    if purpose == "saving":
+        process.setdefault("prime_volume", "30")
+        applied.append("Sparsam: weniger Spülmenge am Turm (30 statt 45 mm³)")

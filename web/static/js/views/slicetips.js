@@ -118,6 +118,26 @@ export function tipsFor(r, F, ctx = null) {
     out.push({ id: 'pla-petg', title: 'PLA und PETG zusammen', info: true,
       detail: 'Die beiden verkleben kaum miteinander. Teile aus beiden Materialien formschlüssig verbinden (Hinterschnitt, Schwalbenschwanz) statt nur aufeinander zu drucken.' });
   }
+  // Layer height for the shape: gentle slopes and domes show steps – finer layers; straight walls need no fine layers.
+  const ratio = r.surface > 0 && r.shallow != null ? r.shallow / r.surface : null;
+  const goal = F.purpose ?? 'balanced';
+  if (ratio != null && ratio >= 0.2 && ['balanced', 'robust', 'strong', 'fine'].includes(goal) && F.quality !== 'fine') {
+    out.push({ id: 'layer-shape', title: 'Feine Schichten für Schrägen und Rundungen',
+      detail: `${Math.round(ratio * 100)} % der Oberfläche sind flache Schrägen oder Rundungen – mit 0,12 mm Schichten sieht man dort kaum Treppenstufen. Dauert länger.`,
+      applied: (f) => f.quality === 'fine', apply: (f) => { f.quality = 'fine'; } });
+  } else if (ratio != null && ratio < 0.04 && sz >= 30 && goal === 'balanced' && F.quality === 'standard') {
+    out.push({ id: 'layer-straight', title: 'Gerade Wände: 0,24 mm reichen',
+      detail: 'Fast nur senkrechte Wände und flache Deckel – dickere Schichten fallen dort nicht auf und sparen rund 15 % Zeit.',
+      applied: (f) => f.quality === 'quick', apply: (f) => { f.quality = 'quick'; } });
+  }
+  // Smooth flat tops: ironed with values for the filament (server: orcajob.IRONING); never TPU.
+  const tpu = (ctx?.types ?? []).some((t) => /^TPU/i.test(t));
+  if ((r.topFlat ?? 0) >= 250 && !tpu && !['fast', 'saving', 'light'].includes(goal)) {
+    out.push({ id: 'ironing', title: 'Glatte Oberseite (Bügeln)',
+      detail: `${r.topFlat} mm² flache Oberseite: die Düse fährt am Ende mit wenig Filament ein zweites Mal darüber – glatt und geschlossen. Fluss und Tempo passend zum Filament (PETG sanfter). Kostet etwas Zeit.`,
+      applied: (f) => (f.options?.ironing_type ?? 'no ironing') !== 'no ironing',
+      apply: (f) => { f.options = { ...f.options, ironing_type: 'topmost' }; } });
+  }
   if (r.truncated) {
     out.push({ id: 'truncated', title: 'Sehr großes Modell', info: true,
       detail: `Analysiert wurden die ersten ${r.triangles.toLocaleString('de-DE')} Dreiecke.` });
@@ -125,7 +145,7 @@ export function tipsFor(r, F, ctx = null) {
   return out;
 }
 
-const FIELDS = ['support', 'supportHead', 'brim', 'wallLoops', 'infillPattern', 'infillDensity'];
+const FIELDS = ['support', 'supportHead', 'brim', 'wallLoops', 'infillPattern', 'infillDensity', 'quality', 'options'];
 const snapshot = (F) => Object.fromEntries(FIELDS.map((k) => [k, F[k]]));
 
 // Applies every tip that fits once; returns {id: previous form values} for "Zurücknehmen".
