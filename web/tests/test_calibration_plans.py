@@ -62,6 +62,7 @@ class StoreTests(unittest.TestCase):
     def test_saved_values_become_orca_overrides(self):
         import tempfile
         from pathlib import Path
+        from pathlib import Path
         from makerslice_web.calibration.store import CalibrationStore
         with tempfile.TemporaryDirectory() as d:
             s = CalibrationStore(Path(d))
@@ -199,6 +200,7 @@ class PlacementTests(unittest.TestCase):
         import re
         import struct
         import tempfile
+        from pathlib import Path
         import zipfile
         from pathlib import Path
         from makerslice_web.cloud import mesh3mf
@@ -229,6 +231,7 @@ class SplitTests(unittest.TestCase):
         import re
         import struct
         import tempfile
+        from pathlib import Path
         import zipfile
         from pathlib import Path
         from makerslice_web.cloud import meshcut
@@ -271,6 +274,7 @@ class ExcludeObjectTests(unittest.TestCase):
 class RemapExtruderTests(unittest.TestCase):
     def test_remap_streams_and_keeps_compression(self):
         import tempfile
+        from pathlib import Path
         import zipfile
         from makerslice_web.cloud import jobs
         d = Path(tempfile.mkdtemp())
