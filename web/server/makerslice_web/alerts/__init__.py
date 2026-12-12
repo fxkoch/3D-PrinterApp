@@ -103,7 +103,7 @@ class Alerts:
         w = self._watch(rt)
         if event == "status" and rt.status is not None:
             self._grab_end_picture(rt)
-            alerts = w.status(rt.status, now, rt.last_command)
+            alerts = w.status(rt.status, now, rt.last_command, getattr(rt, "pause_reason", None))
         elif event == "failed":
             alerts = w.failed(rt.offline_since, now)
         else:

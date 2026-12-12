@@ -165,7 +165,8 @@ class PrinterWatch:
                             f"Seit {minutes} Minuten keine Antwort während des Drucks „{self._file()}“. "
                             "Strom, WLAN oder Absturz prüfen.")]
 
-    def status(self, s, now: float, last_command: tuple[str, float] | None = None) -> list[Alert]:
+    def status(self, s, now: float, last_command: tuple[str, float] | None = None,
+               pause_reason: str | None = None) -> list[Alert]:
         prev = self.last
         self.last = s
         self.offline_reported = False
@@ -210,6 +211,8 @@ class PrinterWatch:
                                        f"Der Druck „{self._file(prev)}“ ist fertig ({fmt_duration(prev.printDuration)}). "
                                        "Teil entnehmen, sobald das Bett abgekühlt ist.", s))
         if prev.state == "printing" and s.state == "paused" and not s.isIdle:
+            # the printer's console error that came with the pause (hub: Runtime.pause_reason) when it set no message
+            message = message if message.strip() else (pause_reason or "")
             if is_filament_message(message):
                 out.append(self._alert("filament", "Filamentproblem", f"{message.strip()} Der Druck wurde angehalten.", s))
             else:
