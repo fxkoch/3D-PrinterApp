@@ -21,7 +21,10 @@ INFILL_PATTERNS = [{"id": "lines", "name": "Linien"}, {"id": "grid", "name": "Gi
 SUPPORTS = [{"id": "off", "name": "Aus"}, {"id": "buildPlateOnly", "name": "Nur vom Druckbett"}, {"id": "everywhere", "name": "Überall"}]
 PLATE_TYPES = [{"id": "Textured PEI Plate", "name": "Strukturierte PEI-Platte"}, {"id": "High Temp Plate", "name": "Glatte PEI-Platte"},
                {"id": "Cool Plate", "name": "Cool Plate (glatt, kalt)"}, {"id": "Engineering Plate", "name": "Engineering Plate"}]
-MATERIALS = ["PLA", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"]
+MATERIALS = ["PLA", "PLA-Glow", "PETG", "ABS", "ASA", "TPU", "PLA-CF", "PETG-CF", "PA"]
+# Materials with an own vendor preset (Orca type, preset per printer): Glow PLA prints at 220 °C on a 65 °C bed and is
+# abrasive (strontium aluminate) – the user's Snapmaker Orca slices used exactly this preset.
+PRESETS = {"PLA-Glow": ("PLA", {"snapmakerU1": "Snapmaker PLA Glow @U1 0.4 nozzle"})}
 WALL_LOOPS = {"min": 1, "max": 10}
 INFILL = {"min": 0, "max": 100, "step": 5}
 DEFAULTS = {"quality": "standard", "wallLoops": 2, "infillDensity": 15, "infillPattern": "grid", "support": "off",
@@ -183,9 +186,10 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         "process": {**process, **(process_extra or {})},
         # U1: Auto Lift trips the XY travel limit (error 0003-0522-000x-0013) – community and Snapmaker advice.
         "machine": {"z_hop_types": "Normal Lift"} if s["printerModel"] == "snapmakerU1" else {},
-        "filaments": [{"preset": "", "type": f["type"],
+        "filaments": [{"preset": PRESETS.get(f["type"], ("", {}))[1].get(s["printerModel"], ""),
+                       "type": PRESETS.get(f["type"], (f["type"],))[0],
                        "overrides": {**((filament_extra or [])[i] if i < len(filament_extra or []) else {}),
-                                     "filament_type": f["type"], "filament_colour": f["color"].upper()}}
+                                     "filament_type": PRESETS.get(f["type"], (f["type"],))[0], "filament_colour": f["color"].upper()}}
                       for i, f in enumerate(filaments)],
     }
     return (json.dumps(job, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()

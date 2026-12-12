@@ -105,9 +105,9 @@ export function tipsFor(r, F, ctx = null) {
   }
   // Materials (app: PrintAdvisor): abrasive fibres wear brass nozzles; PLA and PETG do not bond to each other.
   const types = (ctx?.types ?? [part]).filter(Boolean);
-  if (types.some((t) => /CF|GF/i.test(t))) {
-    out.push({ id: 'abrasive', title: 'Fasergefülltes Filament', info: true,
-      detail: 'CF/GF-Filament schleift Messingdüsen in wenigen Stunden aus – nur mit gehärteter Düse drucken.' });
+  if (types.some((t) => /CF|GF|GLOW/i.test(t))) {
+    out.push({ id: 'abrasive', title: 'Schleifendes Filament', info: true,
+      detail: 'CF/GF- und Glow-Filament (Leuchtpigment) schleifen Messingdüsen schnell aus – am besten mit gehärteter Düse drucken.' });
   }
   if (types.some((t) => t.startsWith('PLA')) && types.some((t) => t.startsWith('PETG'))) {
     out.push({ id: 'pla-petg', title: 'PLA und PETG zusammen', info: true,
