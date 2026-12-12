@@ -3,6 +3,7 @@
 // loaded only when needed). The layer comes from the live status. The canvas lives in a data-keep stage so the page
 // patcher never touches it.
 
+import { objectLabel } from './objects.js';
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import { get } from '../api.js';
@@ -116,9 +117,16 @@ export function previewPanel(printer, st) {
     if (v.scrub != null) cur = v.viewer.setProgress({ layer: Math.min(v.scrub, total) });
     else cur = v.viewer.setProgress({ layer: s.currentLayer, z: s.z, progress: s.progress });
     v.viewer.setOnly?.(!!v.only);
+    // Live: the nozzle as a red marker, the path it prints now in orange (not while looking at other layers).
+    const printing = v.scrub == null && s.state === 'printing' && s.x != null;
+    const path = v.viewer.setNozzle?.(printing ? { x: s.x, y: s.y, z: s.z } : null);
     v.now = v.scrub ?? liveNow ?? cur + 1;
     v.total = total;
     layerText = `Schicht ${Math.max(0, v.now)} / ${total}${v.scrub != null ? '' : ' · live'}`;
+    if (printing) {
+      const obj = s.currentObject ? objectLabel(s.currentObject) : null;
+      layerText += ` · Düse X ${Math.round(s.x)} Y ${Math.round(s.y)}${obj ? ` · ${obj}` : ''}`;
+    }
   }
   queueMicrotask(() => mount(printer.id));
   const waitText = !p ? 'Vorschau wird vorbereitet …' : p.state === 'loading' ? p.text : ready ? 'Vorschau wird gezeichnet …' : p.text;

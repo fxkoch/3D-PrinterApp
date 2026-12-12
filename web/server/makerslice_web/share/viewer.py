@@ -70,6 +70,8 @@ def live_values(status, title: str) -> dict:
             "progress": round(max(0.0, min(1.0, s.progress)), 4), "elapsed": round(s.printDuration or 0),
             "remaining": None if remaining is None else round(max(0.0, remaining)),
             "layer": s.currentLayer, "layers": s.totalLayers, "z": None if s.z is None else round(s.z, 2),
+            "x": None if getattr(s, "x", None) is None else round(s.x, 1),
+            "y": None if getattr(s, "y", None) is None else round(s.y, 1),
             "nozzle": heater(tool), "bed": heater(s.bed)}
 
 

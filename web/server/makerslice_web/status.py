@@ -205,6 +205,8 @@ class PrinterStatus:
     needsAuthorization: bool | None = None  # noqa: N815
     # 0.2 (API.md 4.2): Z from gcode_move (3D preview), Klippy state and message (alerts). Moonraker only.
     z: float | None = None
+    x: float | None = None
+    y: float | None = None
     klippyState: str | None = None  # noqa: N815
     klippyMessage: str | None = None  # noqa: N815
     # Objects of the running print (Klipper exclude_object): each can be stopped alone, the rest goes on.
@@ -251,6 +253,7 @@ class PrinterStatus:
             "firmware": self.firmware, "needsAuthorization": self.needsAuthorization,
             "phase": phase(self), "recovery": recovery(self),
             "z": None if self.z is None else round(self.z, 3), "klippyState": self.klippyState,
+            "x": None if self.x is None else round(self.x, 1), "y": None if self.y is None else round(self.y, 1),
             "klippyMessage": self.klippyMessage,
         }
 
@@ -295,6 +298,8 @@ class PrinterStatus:
             pos = arr(gm, "gcode_position")
             if len(pos) >= 3 and (z := num(pos[2])) is not None:
                 self.z = z
+            if len(pos) >= 2 and (x := num(pos[0])) is not None and (y := num(pos[1])) is not None:
+                self.x, self.y = x, y            # nozzle position (live view marks it on the layer)
         if (eo := obj(status, "exclude_object")) is not None:
             if isinstance(eo.get("objects"), list):
                 out = []

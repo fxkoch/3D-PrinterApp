@@ -201,6 +201,11 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       }
     }
     if (s !== d.segmentCount || p !== d.pointCount) throw new Error('preview: layer table does not cover the runs');
+    // first point of every run (nozzle marker: which path of the layer is being printed)
+    runStart = new Uint32Array(d.runCount + 1);
+    for (let r = 0, k = 0; r < d.runCount; r++) { runStart[r] = k; k += d.runPoints[r]; }
+    runStart[d.runCount] = p;
+    positions = pos;
     const posAttr = new THREE.BufferAttribute(pos, 3);
     colorAttr = new THREE.BufferAttribute(new Uint8Array(d.pointCount * 3), 3, true);
     const idxAttr = new THREE.BufferAttribute(idx, 1);
@@ -279,6 +284,55 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     }
     if (Number.isFinite(progress) && progress > 0) return Math.min(n - 1, Math.floor(progress * n));
     return -1;
+  }
+
+  // ----- nozzle: where it is now and the path it is printing (the run of the current layer nearest to it) -----
+  let runStart = null, positions = null, nozzle = null, pathLine = null;
+  const nozzleMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true });
+  const pathMat = new THREE.LineBasicMaterial({ color: 0xff9500, depthTest: false, transparent: true });
+  function setNozzle(pos) {
+    if (pathLine) { scene.remove(pathLine); pathLine.geometry.dispose(); pathLine = null; }
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
+      if (nozzle) nozzle.visible = false;
+      requestRender();
+      return null;
+    }
+    if (!nozzle) {
+      nozzle = new THREE.Group();
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(2.2, 6, 16), nozzleMat);
+      tip.rotation.x = -Math.PI / 2;          // point down (z up)
+      tip.position.z = 3;
+      nozzle.add(tip);
+      nozzle.renderOrder = 10;
+      scene.add(nozzle);
+    }
+    const z = Number.isFinite(pos.z) ? pos.z : (data && cur >= 0 ? data.layerZ[cur] : 0);
+    nozzle.position.set(pos.x, pos.y, z);
+    nozzle.visible = true;
+    let found = null;
+    if (data && runStart && cur >= 0) {
+      const r0 = data.layerRun[cur], r1 = cur + 1 < data.layerCount ? data.layerRun[cur + 1] : data.runCount;
+      let best = Infinity;
+      for (let r = r0; r < r1; r++) {
+        for (let k = runStart[r]; k + 1 < runStart[r + 1]; k++) {
+          const ax = positions[3 * k], ay = positions[3 * k + 1], bx = positions[3 * k + 3], by = positions[3 * k + 4];
+          const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+          const t = l2 > 0 ? Math.max(0, Math.min(1, ((pos.x - ax) * dx + (pos.y - ay) * dy) / l2)) : 0;
+          const d = (ax + t * dx - pos.x) ** 2 + (ay + t * dy - pos.y) ** 2;
+          if (d < best) { best = d; found = r; }
+        }
+      }
+      if (found != null && best < 4) {         // within 2 mm: that path is being printed now
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(positions.slice(3 * runStart[found], 3 * runStart[found + 1]), 3));
+        pathLine = new THREE.Line(g, pathMat);
+        pathLine.renderOrder = 9;
+        pathLine.frustumCulled = false;
+        scene.add(pathLine);
+      } else found = null;
+    }
+    requestRender();
+    return found == null ? null : { points: runStart[found + 1] - runStart[found] };
   }
 
   let only = false;   // show just the chosen layer (layer slider "Nur diese Schicht")
@@ -370,6 +424,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     // {layer (1-based), z, progress} → highlights everything up to the current layer.
     setProgress(state) { const c = layerFor(state); if (c !== cur || !data) applyLayer(c); return c; },
     setOnly(v) { if (only !== !!v) { only = !!v; applyLayer(cur); } },
+    // {x, y, z} of the nozzle or null: red marker and the path being printed highlighted in orange
+    setNozzle,
     setColors(primary, heads = null) { applyColors(primary, heads); },
     setTheme({ ghost, ghostOpacity, plate, plateOpacity, grid, gridOpacity } = {}) {
       if (ghost) ghostMat.color.set(ghost);
@@ -389,7 +445,9 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       io.disconnect();
       clearModel();
       for (const o of [...plateGroup.children]) o.geometry.dispose();
-      for (const m of [plateMat, gridMat, printedMat, ghostMat]) m.dispose();
+      for (const m of [plateMat, gridMat, printedMat, ghostMat, nozzleMat, pathMat]) m.dispose();
+      if (nozzle) nozzle.children.forEach((c) => c.geometry.dispose());
+      if (pathLine) pathLine.geometry.dispose();
       renderer.dispose();
       renderer.forceContextLoss?.();
       canvas.remove();
