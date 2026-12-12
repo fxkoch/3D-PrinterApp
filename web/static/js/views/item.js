@@ -1,6 +1,7 @@
 // Library item sheet (DESIGN.md 3.15, API.md 15.4): picture, facts, slice (models/projects) or send to a printer
 // (G-code / sliced projects), download, rename, delete.
 
+import { gcodePreviewPanel } from './gcodepreview.js';
 import { h, icon, morph } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
@@ -127,7 +128,8 @@ export function openItem(id, { onClose }) {
     }
     const cover = coverOf(item);
     return h('div', { class: 'stack item-detail' },
-      ui.image(cover, { cls: ['item-cover', !item.cover && 'contain'].filter(Boolean).join(' '), lazy: false }),
+      // G-code: the plate as it will come out (3D, layer slider); other files: the cover picture
+      item.kind === 'gcode' ? gcodePreviewPanel(item.id) : ui.image(cover, { cls: ['item-cover', !item.cover && 'contain'].filter(Boolean).join(' '), lazy: false }),
       libSendCard(id),
       facts(item),
       actions(item));

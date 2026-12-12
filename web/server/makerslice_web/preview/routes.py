@@ -53,6 +53,26 @@ async def get_bin(request: web.Request) -> web.StreamResponse:
     return await send_bin(request, mgr.cache.bin_path(key), key, {"Cache-Control": "private, no-cache"})
 
 
+async def library_preview(request: web.Request) -> web.Response:
+    """Preview of a G-code in the library (API.md 19.6): state, built once on first request."""
+    from ..library import LIBRARY
+    lib = request.app[LIBRARY]
+    it = lib.get(request.match_info["id"])
+    if it["kind"] != "gcode":
+        raise not_found("Nur für G-Code.")
+    return web.json_response({"preview": request.app[PREVIEW].library_request(it, lib.path_of(it), it.get("printerModel"))})
+
+
+async def library_bin(request: web.Request) -> web.StreamResponse:
+    key = request.query.get("key", "")
+    mgr = request.app[PREVIEW]
+    if not KEY_RE.match(key) or mgr.library_key(request.match_info["id"]) != key:
+        raise not_found()
+    return await send_bin(request, mgr.cache.bin_path(key), key, {"Cache-Control": "private, max-age=3600"})
+
+
 def setup(app: web.Application) -> None:
     app.router.add_get("/api/printers/{id}/preview", get_preview)
+    app.router.add_get(r"/api/library/{id:l[0-9a-f]{16}}/preview", library_preview)
+    app.router.add_get(r"/api/library/{id:l[0-9a-f]{16}}/preview.bin", library_bin)
     app.router.add_get("/api/printers/{id}/preview.bin", get_bin)

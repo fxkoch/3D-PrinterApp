@@ -190,6 +190,58 @@ class PreviewManager:
             if self.tasks.get(pid) is asyncio.current_task():
                 self.tasks.pop(pid, None)
 
+    # --- G-code in the library: the plate as it will come out, before printing (slice result, library item) --------
+    def library_request(self, item: dict, path, model: str | None) -> dict:
+        """State of the preview of a library G-code; starts building it once (same parser, cache and lock)."""
+        from pathlib import Path as _P
+        iid = item["id"]
+        st = _P(path).stat()
+        key = make_key("lib", iid, st.st_size, int(st.st_mtime))
+        lib = self.__dict__.setdefault("lib_states", {})
+        ready = {"state": "ready", "key": key, "url": f"/api/library/{iid}/preview.bin?key={key}"}
+        if self.cache.lookup(key) is not None:
+            lib[iid] = ready
+            return ready
+        cur = lib.get(iid)
+        if cur and cur.get("key") == key and cur["state"] in ("loading", "failed"):
+            return cur
+        lib[iid] = {"state": "loading", "key": key, "text": PARSING_TEXT}
+        task = asyncio.create_task(self._build_library(iid, _P(path), key, model))
+        self.tasks[f"lib:{iid}"] = task
+        task.add_done_callback(lambda t: self.tasks.pop(f"lib:{iid}", None))
+        return lib[iid]
+
+    def library_key(self, iid: str) -> str | None:
+        st = self.__dict__.get("lib_states", {}).get(iid)
+        return st["key"] if st and st["state"] == "ready" else None
+
+    async def _build_library(self, iid: str, path, key: str, model: str | None) -> None:
+        lib = self.__dict__.setdefault("lib_states", {})
+        out = self.cache.tmp / f"{key}.bin.part"
+        params = self.cache.tmp / f"{key}.json"
+        try:
+            async with self.lock:
+                params.write_text(json.dumps({"input": str(path), "output": str(out), "model": model or "snapmakerU1"}))
+                started = time.monotonic()
+                summary = await childproc.run("preview", "preview.parser", [str(params)], timeout=600)
+                info = await asyncio.to_thread(self.cache.store, key, out)
+                if info is None:
+                    raise childproc.ChildError("Ergebnis unlesbar")
+                log.info("Vorschau Bibliothek %s: %s in %.1f s", iid, summary.strip()[:160], time.monotonic() - started)
+                keep = {st["key"] for st in self.states.values() if st.get("key")} | \
+                       {st["key"] for st in lib.values() if st.get("state") == "ready"} | {key}
+                await asyncio.to_thread(self.cache.evict, keep)
+            lib[iid] = {"state": "ready", "key": key, "url": f"/api/library/{iid}/preview.bin?key={key}"}
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("Vorschau Bibliothek %s fehlgeschlagen: %s", iid, str(e)[:300])
+            lib[iid] = {"state": "failed", "key": key, "text": f"Vorschau fehlgeschlagen: {e}"[:300]}
+        finally:
+            for q in (out, params):
+                with contextlib.suppress(OSError):
+                    q.unlink(missing_ok=True)
+
     async def close(self) -> None:
         tasks = [t for t in self.tasks.values() if not t.done()]
         for t in tasks:

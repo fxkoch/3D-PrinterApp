@@ -2,6 +2,7 @@
 // (defaults from the filaments the printer reports), surface/walls/infill/supports/brim/plate type – then the real
 // OrcaSlicer on GitHub with live progress, estimate, and sending the result like the library (3.15).
 
+import { gcodePreviewPanel } from './gcodepreview.js';
 import { h, icon, morph, safeColor } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
@@ -327,6 +328,14 @@ export function openSlice(itemId, { onClose }) {
     return h('div', { class: 'slice-head' },
       ui.image(coverOf(item), { cls: 'thumb56' }),
       h('div', { class: 'grow' }, h('div', { class: 't-headline clamp2 break' }, item.name), h('div', { class: 't-caption secondary num' }, formatLine(item))));
+  }
+
+  // After slicing: the result as it will lie on the bed (3D, layer slider) above the settings.
+  function resultPreview() {
+    const job = jobId ? store.features.sliceJobs[jobId] : null;
+    if (job?.state !== 'done' || !job.result?.itemId) return null;
+    const heads = F.filaments.map((f) => (f?.color && /^#[0-9a-f]{6}$/i.test(f.color) ? f.color : null));
+    return gcodePreviewPanel(job.result.itemId, { colors: heads });
   }
 
   // Print settings the 3MF brings along (MakerWorld / Bambu Studio project): take over or keep our own (app:
@@ -713,7 +722,7 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), projectPanel(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render, tipCtx(item)), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
+      head(item), resultPreview(), projectPanel(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render, tipCtx(item)), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();
