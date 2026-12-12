@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import childproc
+from .. import memguard, childproc
 from ..errors import ApiError, invalid, not_found
 from ..eventlog import EventLog
 from ..library.store import Library
@@ -470,6 +470,7 @@ class SliceManager:
             release()
             shutil.rmtree(work, ignore_errors=True)
             self.marker_path.unlink(missing_ok=True)
+            memguard.release()   # large models / G-code leave pages behind – give them back before the next job
 
     def _finish(self, job: SliceJob, state: str, text: str) -> None:
         job.state, job.text_override = state, text
