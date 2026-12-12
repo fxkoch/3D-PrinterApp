@@ -86,8 +86,17 @@ def details() -> dict:
     return out
 
 
+# Web only (not in the app's catalog): where the prime tower stands – needed when objects keep their own positions
+# on a fully packed plate, the tower then goes into the corner left free for it.
+EXTRA = [
+    {"key": k, "page": "Mehrfarben", "group": "Reinigungsturm", "kind": "float", "title": f"Reinigungsturm: Position {axis}",
+     "summary": f"{axis}-Position der vorderen linken Ecke des Turms auf dem Druckbett.", "unit": "mm", "min": 0, "max": 270,
+     "choices": [], "printers": ["kobraS1", "snapmakerU1"], "vendor": {"snapmakerU1": v, "kobraS1": v}}
+    for k, axis, v in (("wipe_tower_x", "X", "15"), ("wipe_tower_y", "Y", "220"))]
+
+
 def main() -> None:
-    opts = options()
+    opts = options() + [o for o in EXTRA]
     det = details()
     for o in opts:
         if o["key"] in det:
