@@ -77,7 +77,7 @@ class Runtime:
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
-            "startPrefs": {**PrinterHub.START_PREFS, **self.hub.start_prefs.get(self.conn.id, {})},
+            "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], **self.hub.start_prefs.get(self.conn.id, {})},
         }
 
     def emit(self) -> None:
@@ -220,8 +220,11 @@ class PrinterHub:
         self.start_prefs_path = store.path.parent / "start_prefs.json"
         try:
             raw = json.loads(self.start_prefs_path.read_text())
-            self.start_prefs: dict[str, dict] = {k: {n: v[n] for n in self.START_PREFS if isinstance(v.get(n), bool)}
-                                                 for k, v in raw.items() if isinstance(v, dict)}
+            self.start_prefs: dict[str, dict] = {
+                k: {**{n: v[n] for n in self.START_PREFS if isinstance(v.get(n), bool)},
+                    **({"hardened": [h for h in v["hardened"] if isinstance(h, int) and 0 <= h <= 3]}
+                       if isinstance(v.get("hardened"), list) else {})}
+                for k, v in raw.items() if isinstance(v, dict)}
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
         self.allow_loopback = allow_loopback
@@ -365,6 +368,8 @@ class PrinterHub:
 
     def set_start_prefs(self, pid: str, prefs: dict) -> None:
         self.start_prefs[pid] = {k: bool(prefs.get(k, v)) for k, v in self.START_PREFS.items()}
+        # heads with a hardened nozzle (for abrasive filament: glow, CF/GF) – only MakerSlice and the slicer need it
+        self.start_prefs[pid]["hardened"] = sorted({h for h in prefs.get("hardened") or [] if isinstance(h, int) and 0 <= h <= 3})
         with contextlib.suppress(OSError):
             tmp = self.start_prefs_path.with_name(".start_prefs.json.tmp")
             tmp.write_text(json.dumps(self.start_prefs))
@@ -519,11 +524,16 @@ class PrinterHub:
             if rt.conn.model != "snapmakerU1":
                 raise ApiError(409, "unsupported", "Startoptionen gibt es nur für den Snapmaker U1.")
             prefs = body.get("prefs")
-            if not isinstance(prefs, dict) or any(k not in self.START_PREFS or not isinstance(v, bool) for k, v in prefs.items()):
+            if not isinstance(prefs, dict) or any(
+                    (k not in self.START_PREFS or not isinstance(v, bool)) and not (
+                        k == "hardened" and isinstance(v, list) and all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 3 for h in v))
+                    for k, v in prefs.items()):
                 raise invalid("Ungültiger Wert.", "prefs")
             merged = {**self.START_PREFS, **self.start_prefs.get(rt.conn.id, {}), **prefs}
             names = {"flow": "Fluss kalibrieren", "shaper": "Schwingungsausgleich messen", "timelapse": "Zeitraffer"}
-            on = [names[k] for k, v in merged.items() if v]
+            on = [names[k] for k, v in merged.items() if k in names and v]
+            if merged.get("hardened"):
+                on.append("gehärtete Düse an Kopf " + ", ".join(str(h + 1) for h in merged["hardened"]))
 
             async def save(d: Driver) -> None:
                 self.set_start_prefs(rt.conn.id, merged)

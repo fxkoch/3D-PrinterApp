@@ -38,7 +38,8 @@ function loadedOf(printerId) {
   const s = printerId ? store.states[printerId]?.status : null;
   const out = [null, null, null, null];
   (s?.filaments ?? []).slice(0, 4).forEach((f, i) => {
-    if (f?.present) out[i] = { type: normalizeType(f.type), color: safeColor(f.color) ?? DEFAULT_COLOR };
+    // sub-type "Glow" (Snapmaker PLA Glow) → its own material with the glow preset
+    if (f?.present) out[i] = { type: normalizeType(/glow/i.test(f.subType ?? '') ? `${f.type}-Glow` : f.type), color: safeColor(f.color) ?? DEFAULT_COLOR };
   });
   return out;
 }
@@ -181,6 +182,8 @@ export function openSlice(itemId, { onClose }) {
       },
       unlay() { if (PL) { PL.reset(); PL.P.autoLaid = false; } },
       types: used(item).map((i) => F.filaments[i]?.type).filter(Boolean),
+      headTypes: used(item).filter((i) => F.filaments[i]).map((i) => [i, F.filaments[i].type]),
+      hardened: (F.printerId && store.states[F.printerId]?.startPrefs?.hardened) || [],
       split: is3mf(item) ? null : () => splitModel(item),
     };
   }

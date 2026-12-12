@@ -105,9 +105,14 @@ export function tipsFor(r, F, ctx = null) {
   }
   // Materials (app: PrintAdvisor): abrasive fibres wear brass nozzles; PLA and PETG do not bond to each other.
   const types = (ctx?.types ?? [part]).filter(Boolean);
-  if (types.some((t) => /CF|GF|GLOW/i.test(t))) {
-    out.push({ id: 'abrasive', title: 'Schleifendes Filament', info: true,
-      detail: 'CF/GF- und Glow-Filament (Leuchtpigment) schleifen Messingdüsen schnell aus – am besten mit gehärteter Düse drucken.' });
+  const abrasive = (ctx?.headTypes ?? []).filter(([, t]) => /CF|GF|GLOW/i.test(t));
+  const soft = abrasive.filter(([i]) => !(ctx?.hardened ?? []).includes(i));
+  if (soft.length) {
+    out.push({ id: 'abrasive', title: 'Schleifendes Filament auf normaler Düse', info: true,
+      detail: `${soft.map(([i, t]) => `Kopf ${i + 1} (${t})`).join(', ')}: CF/GF- und Glow-Filament schleifen Messing- und Edelstahldüsen schnell aus – auf einen Kopf mit gehärteter Düse legen (auf der Druckerseite unter „Vor jedem Druck → Gehärtete Düse“ hinterlegt).` });
+  } else if (abrasive.length) {
+    out.push({ id: 'abrasive-ok', title: 'Gehärtete Düse für schleifendes Filament', info: true,
+      detail: `${abrasive.map(([i, t]) => `${t} auf Kopf ${i + 1}`).join(', ')} – die Düse ist gehärtet.` });
   }
   if (types.some((t) => t.startsWith('PLA')) && types.some((t) => t.startsWith('PETG'))) {
     out.push({ id: 'pla-petg', title: 'PLA und PETG zusammen', info: true,

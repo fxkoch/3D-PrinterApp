@@ -291,6 +291,12 @@ function devicePanel(printer, st) {
         h('label', { class: 'row-toggle' }, h('span', null, l),
           ui.toggle({ checked: !!sp[k], disabled: act.isBusy(printer.id), label: l,
             onChange: (v) => act.command(printer, { command: 'startPrefs', prefs: { [k]: v } }, 'Startoptionen') }))),
+      h('div', { class: 'prow tight' }, h('span', { class: 't-body grow' }, 'Gehärtete Düse'),
+        h('div', { class: 'pm-row' }, [0, 1, 2, 3].map((i) => {
+          const on = (sp.hardened ?? []).includes(i);
+          return ui.button(`${i + 1}`, { size: 'small', prominent: on, ariaLabel: `Kopf ${i + 1}: gehärtete Düse ${on ? 'an' : 'aus'}`, disabled: act.isBusy(printer.id),
+            onClick: () => act.command(printer, { command: 'startPrefs', prefs: { hardened: on ? sp.hardened.filter((x) => x !== i) : [...(sp.hardened ?? []), i] } }, 'Startoptionen') });
+        }))),
       h('p', { class: 't-caption secondary' }, 'Das Bett wird immer vermessen. „Fluss kalibrieren“ misst den Druckvorschub (Pressure Advance) jedes '
         + 'benutzten Kopfs, etwa 1–2 Minuten pro Kopf; hat die Spule schon einen gespeicherten Wert (multiACE), wird übersprungen.'));
   }

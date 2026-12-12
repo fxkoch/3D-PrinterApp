@@ -396,6 +396,15 @@ class SliceManager:
                     if not moved:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
+            if len(used) > 1:
+                # Snapmaker U1 forum: prints with several hundred head changes stalled half way (~600 changes).
+                changes = await asyncio.to_thread(count_tool_changes, gcode)
+                if changes > 400:
+                    hints.append(f"{changes} Kopfwechsel in diesem Druck – sehr viele. Bei mehreren hundert Wechseln ist der "
+                                 "U1 schon stehen geblieben: Farben möglichst auf wenige Schichten legen (z. B. Schrift nur "
+                                 "unten) oder die Platte in zwei Drucke teilen.")
+                elif changes:
+                    tips.append(f"{changes} Kopfwechsel")
             mats = sorted({f["type"] for f in s["filaments"]}) if it["format"] not in ("stl", "obj") else \
                 sorted({s["filaments"][h]["type"] for h in used}) if s.get("placement") else [s["filaments"][s["head"]]["type"]]
             name, file_name = orcajob.result_name(it["name"], s["quality"], "+".join(mats))
@@ -524,3 +533,17 @@ def remap_extruders(src: Path, out: Path, fmap: list[int]) -> None:
             if info.filename == "Metadata/model_settings.config":
                 data = re.sub(rb'(key="extruder" value=")(\d+)(")', sub, data)
             zout.writestr(info, data)
+
+
+def count_tool_changes(path: Path) -> int:
+    """Tool changes in a G-code (lines T0…T3 that switch to another head than the one before)."""
+    count, cur = 0, None
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if len(line) >= 2 and line[0] == "T" and line[1].isdigit():
+                t = line.split()[0]
+                if t[1:].isdigit():
+                    if cur is not None and t != cur:
+                        count += 1
+                    cur = t
+    return count
