@@ -355,14 +355,21 @@ class GitHub:
     async def raw_to_file(self, job_id: str, name: str, target: Path) -> bool:
         """Streams jobs/<id>/<name> from the jobs branch; False when GitHub cannot hand it out (404, too large)."""
         path = self._contents(job_id, name)
-        try:
-            status, _, headers = await self.ob.download_to(self._url(path), target, limit=RAW_LIMIT, kind="api",
-                                                           headers=self._headers("application/vnd.github.raw"),
-                                                           accept_status=(200,))
-        except TooLarge:
-            return False
-        except OutboundError as e:
-            raise cloud_failed(f"GitHub ist nicht erreichbar: {e}") from None
+        # Large G-codes (20–40 MB, multi-colour plates) sometimes break off mid-download ("Antwort unvollständig",
+        # 2026-12-12): three tries, then False – the caller fetches the zipped run artifact instead.
+        for attempt in range(3):
+            try:
+                status, _, headers = await self.ob.download_to(self._url(path), target, limit=RAW_LIMIT, kind="api",
+                                                               headers=self._headers("application/vnd.github.raw"),
+                                                               accept_status=(200,))
+                break
+            except TooLarge:
+                return False
+            except OutboundError as e:
+                log.info("G-Code-Download Versuch %d fehlgeschlagen: %s", attempt + 1, e)
+                if attempt == 2:
+                    return False
+                await asyncio.sleep(3 * (attempt + 1))
         if status == 200:
             self.settings.note_expiry(headers.get("github-authentication-token-expiration"))
             return True
