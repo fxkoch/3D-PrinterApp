@@ -16,6 +16,15 @@ log = logging.getLogger("makerslice.spools")
 HEADS = 4
 MAX_GRAMS = 5000          # largest spool that makes sense (5 kg)
 SIZES = (250, 500, 1000, 1100)   # usual net weights of a roll; 1 kg is the common one
+# Euro per kg when the user set no price for a head (typical German online prices 2026).
+PRICE_PER_KG = {"PLA": 20.0, "PETG": 20.0, "ASA": 25.0, "ABS": 22.0, "TPU": 30.0, "PA": 45.0, "PC": 40.0}
+
+
+def default_price(material: str | None) -> float:
+    t = (material or "").upper()
+    if "GLOW" in t:
+        return 35.0
+    return next((v for k, v in PRICE_PER_KG.items() if t.startswith(k)), 25.0)
 LOW_GRAMS = 50            # below this a head is shown as "fast leer"
 SAFETY = 1.1              # a print needs 10 % more than the slicer says before it counts as "reicht"
 
@@ -63,7 +72,13 @@ class SpoolStore:
     def get(self, pid: str) -> list[dict | None]:
         """Per head: {"grams": left, "setAt": when the spool was set, "used": taken off since} or None (unknown)."""
         heads = self.data.get(pid, {})
-        return [heads.get(str(h)) for h in range(HEADS)]
+        prices = heads.get("prices") or {}
+        out = []
+        for h in range(HEADS):
+            sp = heads.get(str(h))
+            out.append({**sp, "price": prices.get(str(h))} if sp else ({"price": prices[str(h)], "grams": None}
+                                                                         if str(h) in prices else None))
+        return out
 
     def set(self, pid: str, head: int, grams: float | None, size: float | None = None) -> None:
         """grams = what is on the roll now; size = what a full roll of this kind holds (250 / 500 / 1000 / 1100 g),
@@ -75,6 +90,28 @@ class SpoolStore:
             full = size or next((z for z in SIZES if z >= grams), max(grams, 1.0))
             heads[str(head)] = {"grams": round(float(grams), 1), "size": float(full), "setAt": time.time(), "used": 0.0}
         self._save()
+
+    def set_price(self, pid: str, head: int, price: float | None) -> None:
+        """Euro per kg of the roll on a head (kept with the head, also when the fill level is not counted)."""
+        prices = self.data.setdefault(pid, {}).setdefault("prices", {})
+        if price is None:
+            prices.pop(str(head), None)
+        else:
+            prices[str(head)] = round(float(price), 2)
+        self._save()
+
+    def price(self, pid: str, head: int, material: str | None) -> float:
+        p = (self.data.get(pid, {}).get("prices") or {}).get(str(head))
+        return float(p) if p else default_price(material)
+
+    def cost(self, pid: str | None, grams: list[float] | None, materials: list[str | None]) -> float | None:
+        """Material cost of a print in euro (grams per head × price per kg of that head)."""
+        if not grams or not any(g > 0 for g in grams):
+            return None
+        total = sum(g / 1000 * (self.price(pid, h, materials[h] if h < len(materials) else None) if pid
+                                else default_price(materials[h] if h < len(materials) else None))
+                    for h, g in enumerate(grams) if g > 0)
+        return round(total, 2)
 
     def take(self, pid: str, key: str, grams: list[float], fraction: float) -> list[tuple[int, float, float]]:
         """Takes a finished print off the spools it used: [(head, used, left)]. The same print (key) only once."""
@@ -103,7 +140,7 @@ class SpoolStore:
         spools = self.get(pid)
         for h, need in enumerate(needs[:HEADS]):
             spool = spools[h]
-            if need <= 0 or spool is None:
+            if need <= 0 or spool is None or spool.get("grams") is None:
                 continue
             left = spool["grams"]
             if left < need * SAFETY:

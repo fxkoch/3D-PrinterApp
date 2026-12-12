@@ -407,7 +407,7 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
       mode = await ui.alertDialog({
         title: `„${item.name}“ senden?`,
         message: canPrint
-          ? `${fmt.size(item.size ?? 0)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
+          ? `${fmt.size(item.size ?? 0)} an ${printer.name}.${check?.cost != null ? ` Material ≈ ${check.cost.toFixed(2).replace('.', ',')} €.` : ''} Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
           : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
         buttons,
       });

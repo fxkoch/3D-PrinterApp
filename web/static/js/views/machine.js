@@ -140,21 +140,34 @@ export function spoolPanel(printer, st) {
     if (!(grams >= 0 && grams <= 5000)) { ui.showError('Ungültige Menge', 'Bitte 0 bis 5000 g.'); return; }
     act.command(printer, { command: 'spool', head, grams, size: cur?.size ?? null }, 'Rolle');
   };
+  // Price of the roll in euro per kg → cost of every print (without: a typical price for the material).
+  const setPrice = async (head) => {
+    const v = await ui.promptDialog({ title: `Preis Kopf ${head + 1}`, message: 'Was hat die Rolle pro Kilogramm gekostet (€)? „-“ = Richtwert fürs Material (PLA/PETG 20 €, Glow 35 €).',
+      value: st.spools[head]?.price ? String(st.spools[head].price).replace('.', ',') : '', placeholder: '€ pro kg', maxLength: 6, okLabel: 'Übernehmen' });
+    if (v == null) return;
+    const t = String(v).trim().replace(',', '.');
+    const price = t === '-' ? null : Number(t);
+    if (price != null && !(price > 0 && price <= 500)) { ui.showError('Ungültiger Preis', 'Bitte 0,01 bis 500 €.'); return; }
+    act.command(printer, { command: 'spool', head, price }, 'Rolle');
+  };
   const rows = Array.from({ length: n }, (_, k) => {
     const f = s.filaments?.[k];
     const sp = st.spools[k];
     const mat = f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
-    const pct = sp ? Math.max(0, Math.min(1, sp.grams / (sp.size || 1000))) : 0;
-    const low = sp && sp.grams < LOW;
+    const counted = sp && sp.grams != null;
+    const pct = counted ? Math.max(0, Math.min(1, sp.grams / (sp.size || 1000))) : 0;
+    const low = counted && sp.grams < LOW;
     return h('div', { class: 'spool-row' },
       ui.swatch(null, { color: f?.present ? f.color : null, small: true }),
       h('div', { class: 'grow' },
         h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
-        sp ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
+        counted ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
         h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
-          sp ? `≈ ${Math.round(sp.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
+          counted ? `≈ ${Math.round(sp.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
             : 'Füllstand unbekannt')),
-      owner && ui.plain(sp ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }));
+      owner && h('div', { class: 'spool-actions' },
+        ui.plain(counted ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }),
+        ui.plain(sp?.price ? `${String(sp.price).replace('.', ',')} €/kg` : 'Preis', { cls: 't-caption', disabled: busy, onClick: () => setPrice(k) })));
   });
   const notes = [];
   if (s.replenish != null) {

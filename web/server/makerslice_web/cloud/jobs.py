@@ -459,10 +459,14 @@ class SliceManager:
             with contextlib.suppress(TypeError, ValueError):
                 layers = int(info.get("layers")) if info.get("layers") is not None else None
             estimate = {"seconds": int(seconds) if seconds else None, "grams": grams, "layers": layers}
+            from ..spools import needs_from_header
+            spools = getattr(self, "spools", None)
+            per_head = await asyncio.to_thread(needs_from_header, gcode) if spools else None
+            cost = spools.cost(s.get("printerId"), per_head, [f["type"] for f in s["filaments"]]) if spools else None
             item = await self.library.add_file(gcode, name=name, file_name=file_name, source="cloud", parent_id=it["id"],
                                                estimate=estimate if any(estimate.values()) else None)
             warnings = [str(w)[:300] for w in info.get("warnings") or [] if isinstance(w, str)][:20]
-            job.result = {"itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
+            job.result = {"cost": cost, "itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
                           "grams": grams, "layers": layers, "bytes": item["size"], "warnings": warnings,
                           "tips": tips, "hints": hints}
         except asyncio.CancelledError:

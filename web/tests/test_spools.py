@@ -46,3 +46,16 @@ class SpoolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CostTests(unittest.TestCase):
+    def test_cost_from_grams_and_prices(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = SpoolStore(Path(d) / "spools.json")
+            mats = ["PETG", None, None, "PLA-Glow"]
+            self.assertEqual(st.cost("p", [100.0, 0, 0, 10.0], mats), 2.35, "100 g PETG à 20 € + 10 g Glow à 35 €")
+            st.set_price("p", 0, 30.0)
+            self.assertEqual(st.cost("p", [100.0, 0, 0, 10.0], mats), 3.35)
+            self.assertEqual(st.get("p")[0], {"price": 30.0, "grams": None}, "price without counted fill level")
+            self.assertEqual(st.warnings("p", [5000.0, 0, 0, 0]), [], "no fill level → no warning")
+            self.assertIsNone(st.cost("p", [0, 0, 0, 0], mats))

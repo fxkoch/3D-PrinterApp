@@ -41,6 +41,8 @@ async def service(app: web.Application):
     slices = SliceManager(app[LIBRARY], settings, app[OUTBOUND], app[EVENTLOG], app[EVENTS].broadcast,
                           cfg.cache_dir / "cloud", cfg.state_dir)
     slices.restore()
+    from ..hub import HUB
+    slices.spools = app[HUB].spools if HUB in app else None     # prices per head → cost of each result
     app[CLOUD], app[SLICES] = settings, slices
     tasks = [asyncio.create_task(slices.tick()), asyncio.create_task(_warn_loop(settings))]
     yield

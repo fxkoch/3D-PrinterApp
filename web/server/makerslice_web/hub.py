@@ -613,6 +613,16 @@ class PrinterHub:
             head, grams, size = body.get("head"), body.get("grams"), body.get("size")
             if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
                 raise invalid("Ungültiger Kopf.", "head")
+            if "price" in body and "grams" not in body:
+                # only the price of the roll (euro per kg), for the cost of each print
+                price = body["price"]
+                if price is not None and (not isinstance(price, (int, float)) or isinstance(price, bool) or not 0 < price <= 500):
+                    raise invalid("Bitte 0,01 bis 500 € pro kg.", "price")
+
+                async def put_price(d: Driver) -> None:
+                    self.spools.set_price(rt.conn.id, head, price)
+                return "Rolle", (f"Preis Kopf {head + 1}: {price:.2f} €/kg" if price is not None
+                                 else f"Preis Kopf {head + 1}: Richtwert"), put_price
             if grams is not None and (not isinstance(grams, (int, float)) or isinstance(grams, bool) or not 0 <= grams <= MAX_GRAMS):
                 raise invalid(f"Bitte 0 bis {MAX_GRAMS} g.", "grams")
             if size is not None and (not isinstance(size, (int, float)) or isinstance(size, bool) or not 0 < size <= MAX_GRAMS):
