@@ -301,6 +301,13 @@ function devicePanel(printer, st) {
           return ui.button(`${i + 1}`, { size: 'small', prominent: on, ariaLabel: `Kopf ${i + 1}: gehärtete Düse ${on ? 'an' : 'aus'}`, disabled: act.isBusy(printer.id),
             onClick: () => act.command(printer, { command: 'startPrefs', prefs: { hardened: on ? sp.hardened.filter((x) => x !== i) : [...(sp.hardened ?? []), i] } }, 'Startoptionen') });
         }))),
+      h('div', { class: 'prow tight' }, h('span', { class: 't-body grow' }, 'Düse getauscht, Versatz ungemessen'),
+        h('div', { class: 'pm-row' }, [0, 1, 2, 3].map((i) => {
+          const on = (sp.uncalibrated ?? []).includes(i);
+          return ui.button(`${i + 1}`, { size: 'small', prominent: on, tone: on ? 'orange' : undefined, ariaLabel: `Kopf ${i + 1}: Versatz ${on ? 'ungemessen' : 'gemessen'}`, disabled: act.isBusy(printer.id),
+            onClick: () => act.command(printer, { command: 'startPrefs', prefs: { uncalibrated: on ? sp.uncalibrated.filter((x) => x !== i) : [...(sp.uncalibrated ?? []), i] } }, 'Startoptionen') });
+        }))),
+      (sp.uncalibrated ?? []).length > 0 && h('p', { class: 't-caption c-orange' }, `Kopf ${sp.uncalibrated.map((x) => x + 1).join(', ')}: vor Mehrfarb-Drucken den Düsenversatz messen (Filament & Kalibrierung → Automatisch kalibrieren, ohne Druckplatte). Danach verschwindet der Hinweis von selbst.`),
       h('p', { class: 't-caption secondary' }, 'Das Bett wird immer vermessen. „Fluss kalibrieren“ misst den Druckvorschub (Pressure Advance) jedes '
         + 'benutzten Kopfs, etwa 1–2 Minuten pro Kopf; hat die Spule schon einen gespeicherten Wert (multiACE), wird übersprungen.'));
   }

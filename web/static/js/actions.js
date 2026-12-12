@@ -55,12 +55,16 @@ export async function confirmHeatersOff(printer) {
 
 export async function confirmStartFile(printer, file) {
   // Objects on top of each other (glow lettering arranged onto one spot, 2026-12-12): stop before heating up.
-  let warn = [];
-  try { warn = (await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`)).objectWarnings ?? []; } catch { /* no check */ }
-  if (warn.length) {
+  let warn = [], cal = [];
+  try {
+    const r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
+    warn = r.objectWarnings ?? []; cal = r.calibrationWarnings ?? [];
+  } catch { /* no check */ }
+  if (warn.length || cal.length) {
     const go = await ui.alertDialog({
-      title: 'Objekte liegen übereinander',
-      build: () => h('div', { class: 'stack-s' }, warn.map((w) => h('p', { class: 't-footnote c-red' }, w))),
+      title: warn.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
+      build: () => h('div', { class: 'stack-s' }, warn.map((w) => h('p', { class: 't-footnote c-red' }, w)),
+        cal.map((w) => h('p', { class: 't-footnote c-orange' }, w))),
       buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
     });
     if (!go) return;

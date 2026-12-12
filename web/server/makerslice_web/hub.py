@@ -81,7 +81,7 @@ class Runtime:
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
-            "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], **self.hub.start_prefs.get(self.conn.id, {})},
+            "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
         }
@@ -243,8 +243,8 @@ class PrinterHub:
             raw = json.loads(self.start_prefs_path.read_text())
             self.start_prefs: dict[str, dict] = {
                 k: {**{n: v[n] for n in self.START_PREFS if isinstance(v.get(n), bool)},
-                    **({"hardened": [h for h in v["hardened"] if isinstance(h, int) and 0 <= h <= 3]}
-                       if isinstance(v.get("hardened"), list) else {})}
+                    **{k: [h for h in v[k] if isinstance(h, int) and 0 <= h <= 3]
+                       for k in ("hardened", "uncalibrated") if isinstance(v.get(k), list)}}
                 for k, v in raw.items() if isinstance(v, dict)}
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
@@ -417,6 +417,8 @@ class PrinterHub:
         self.start_prefs[pid] = {k: bool(prefs.get(k, v)) for k, v in self.START_PREFS.items()}
         # heads with a hardened nozzle (for abrasive filament: glow, CF/GF) – only MakerSlice and the slicer need it
         self.start_prefs[pid]["hardened"] = sorted({h for h in prefs.get("hardened") or [] if isinstance(h, int) and 0 <= h <= 3})
+        # heads whose nozzle was swapped and whose offset was not measured since (two-colour prints shift)
+        self.start_prefs[pid]["uncalibrated"] = sorted({h for h in prefs.get("uncalibrated") or [] if isinstance(h, int) and 0 <= h <= 3})
         with contextlib.suppress(OSError):
             tmp = self.start_prefs_path.with_name(".start_prefs.json.tmp")
             tmp.write_text(json.dumps(self.start_prefs))
@@ -468,6 +470,21 @@ class PrinterHub:
             # busy printer: the command may still be queued there – wait 2 minutes instead of sending it again
             self._quiet_applied[rt.conn.id] = time.monotonic() + 100
             log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+
+    def offsets_measured(self, pid: str) -> None:
+        """After a successful nozzle offset calibration: no head is unmeasured any more."""
+        prefs = self.start_prefs.get(pid)
+        if prefs and prefs.get("uncalibrated"):
+            self.set_start_prefs(pid, {**prefs, "uncalibrated": []})
+
+    def offset_warnings(self, pid: str, heads: set[int]) -> list[str]:
+        """Two or more heads in one print and one of them has an unmeasured new nozzle → the colours shift."""
+        bad = sorted(set(self.start_prefs.get(pid, {}).get("uncalibrated") or []) & heads)
+        if len(heads) < 2 or not bad:
+            return []
+        return [f"Kopf {', '.join(str(h + 1) for h in bad)}: neue Düse, Versatz noch nicht gemessen – im Mehrfarb-Druck "
+                "liegen die Farben versetzt. Vorher unter „Filament & Kalibrierung → Automatisch kalibrieren“ den "
+                "Düsenversatz messen (Druckplatte dafür abnehmen)."]
 
     async def enforce_replenish(self, rt: Runtime) -> None:
         """"Nachladen nur bei gleicher Farbe" stays on: the printer's touchscreen dialog can switch "ignore colour"
@@ -611,15 +628,21 @@ class PrinterHub:
             prefs = body.get("prefs")
             if not isinstance(prefs, dict) or any(
                     (k not in self.START_PREFS or not isinstance(v, bool)) and not (
-                        k == "hardened" and isinstance(v, list) and all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 3 for h in v))
+                        k in ("hardened", "uncalibrated") and isinstance(v, list) and all(isinstance(h, int) and not isinstance(h, bool) and 0 <= h <= 3 for h in v))
                     for k, v in prefs.items()):
                 raise invalid("Ungültiger Wert.", "prefs")
             merged = {**self.START_PREFS, **self.start_prefs.get(rt.conn.id, {}), **prefs}
+            if "hardened" in prefs:
+                # a head newly marked as hardened got a new nozzle: its offset is unmeasured until calibrated
+                new = set(prefs["hardened"]) - set(self.start_prefs.get(rt.conn.id, {}).get("hardened", []))
+                merged["uncalibrated"] = sorted(set(merged.get("uncalibrated") or []) | new)
             names = {"flow": "Fluss kalibrieren", "shaper": "Schwingungsausgleich messen", "timelapse": "Zeitraffer",
                      "sameColor": "Nachladen nur bei gleicher Farbe"}
             on = [names[k] for k, v in merged.items() if k in names and v]
             if merged.get("hardened"):
                 on.append("gehärtete Düse an Kopf " + ", ".join(str(h + 1) for h in merged["hardened"]))
+            if merged.get("uncalibrated"):
+                on.append("Versatz ungemessen an Kopf " + ", ".join(str(h + 1) for h in merged["uncalibrated"]))
 
             async def save(d: Driver) -> None:
                 if "sameColor" in prefs and hasattr(d, "run_gcode"):
@@ -788,8 +811,14 @@ class PrinterHub:
         try:
             lines = await asyncio.wait_for(rt.driver.object_lines(path), 60)
         except (PrinterError, asyncio.TimeoutError):
-            return {"objectWarnings": []}        # not readable: no warning, the start dialog still asks
-        return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines))}
+            lines = []                            # not readable: no warning, the start dialog still asks
+        heads: set[int] = set()
+        if hasattr(rt.driver, "file_grams"):
+            with contextlib.suppress(PrinterError, asyncio.TimeoutError):
+                grams = await asyncio.wait_for(rt.driver.file_grams(path), 15) or []
+                heads = {i for i, g in enumerate(grams) if g > 0}
+        return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines)),
+                "calibrationWarnings": self.offset_warnings(pid, heads)}
 
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)

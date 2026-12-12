@@ -381,10 +381,12 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
     let mode = wanted;
     // Counted spools (Filament & Kalibrierung → Füllstand): warn before a print that would run a spool dry.
     // Objects lying on top of each other (inlays arranged away from their bodies): stop and say why.
-    if (wanted !== 'upload' && check?.objectWarnings?.length) {
+    if (wanted !== 'upload' && (check?.objectWarnings?.length || check?.calibrationWarnings?.length)) {
       const go = await ui.alertDialog({
-        title: 'Objekte liegen übereinander',
-        build: () => h('div', { class: 'stack-s' }, check.objectWarnings.map((w) => h('p', { class: 't-footnote c-red' }, w))),
+        title: check.objectWarnings?.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
+        build: () => h('div', { class: 'stack-s' },
+          (check.objectWarnings ?? []).map((w) => h('p', { class: 't-footnote c-red' }, w)),
+          (check.calibrationWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w))),
         buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
       });
       if (!go) return clearLib(item.id);

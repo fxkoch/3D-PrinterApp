@@ -176,6 +176,9 @@ async def _calibrate(rt, d, steps: list[str], bed: int, heads: list[int], tools:
             rt.busy = f"Kalibrieren {i}/{len(script)}: {label}"
             rt.emit()
             await d.run_gcode(gcode, timeout=timeout)
+        measured = getattr(getattr(rt, "hub", None), "offsets_measured", None)
+        if "offsets" in steps and measured:
+            measured(rt.conn.id)
     finally:
         rt.busy = "Kalibrieren: Heizungen aus"
         rt.emit()

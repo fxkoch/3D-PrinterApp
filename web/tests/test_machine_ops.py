@@ -210,3 +210,22 @@ class ReplenishTests(unittest.IsolatedAsyncioTestCase):
         await drv._before_print()
         self.assertIn("REPLENISH_IGNORE_COLOR=0", sent[0])
         self.assertIn("BED_LEVEL=1", sent[0])
+
+
+class OffsetWarningTests(unittest.TestCase):
+    def test_new_nozzle_warns_only_for_multi_head_prints(self):
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        with tempfile.TemporaryDirectory() as d:
+            hub = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                             allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            hub.set_start_prefs("p1", {"uncalibrated": [3]})
+            self.assertEqual(hub.offset_warnings("p1", {3}), [], "one head: nothing shifts")
+            self.assertEqual(hub.offset_warnings("p1", {0, 2}), [], "the swapped head is not used")
+            self.assertTrue(hub.offset_warnings("p1", {0, 3})[0].startswith("Kopf 4: neue Düse"))
+            hub.offsets_measured("p1")
+            self.assertEqual(hub.offset_warnings("p1", {0, 3}), [])
+            again = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                               allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            self.assertEqual(again.start_prefs["p1"]["uncalibrated"], [], "kept on disk")

@@ -627,3 +627,4 @@ a.row { color: var(--label); }
 .fc-row { display: flex; gap: 10px; align-items: flex-start; padding: 4px 0; }
 .fc-row .icon { margin-top: 2px; flex: none; }
 .fc-steps { margin: 4px 0 6px 1.2em; padding: 0; display: grid; gap: 4px; }
+.btn.prominent.orange { background: var(--orange); color: #fff; }
