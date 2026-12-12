@@ -208,8 +208,30 @@ class ReplenishTests(unittest.IsolatedAsyncioTestCase):
             sent.append(script)
         drv.run_gcode = gcode
         await drv._before_print()
-        self.assertIn("REPLENISH_IGNORE_COLOR=0", sent[0])
-        self.assertIn("BED_LEVEL=1", sent[0])
+        prefs = next(x for x in sent if x.startswith("SET_PRINT_PREFERENCES"))
+        self.assertIn("REPLENISH_IGNORE_COLOR=0", prefs)
+        self.assertIn("BED_LEVEL=1", prefs)
+        self.assertIn("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=0", sent[0], "identity when nothing chosen")
+
+    async def test_head_map_before_start(self):
+        from makerslice_web.drivers.moonraker import MoonrakerDriver
+        from makerslice_web.spools import check_head_map
+        drv = MoonrakerDriver.__new__(MoonrakerDriver)
+        drv.conn = NS(model="snapmakerU1")
+        drv.start_prefs = lambda: {}
+        drv.head_map = lambda: [2, 1, 0, 3]
+        sent = []
+
+        async def gcode(script, timeout=10):
+            sent.append(script)
+        drv.run_gcode = gcode
+        await drv._before_print()
+        self.assertIn("CONFIG_EXTRUDER=0 MAP_EXTRUDER=2", sent[0])
+        self.assertIn("CONFIG_EXTRUDER=2 MAP_EXTRUDER=0", sent[0])
+        self.assertEqual(check_head_map([2], {0}), [2, 1, 2, 3], "PETG of file head 1 from spool 3")
+        self.assertIsNone(check_head_map([0, 1, 2, 3]))
+        with self.assertRaises(ValueError):
+            check_head_map([2, 2], {0, 1})
 
 
 class OffsetWarningTests(unittest.TestCase):

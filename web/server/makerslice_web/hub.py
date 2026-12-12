@@ -18,7 +18,7 @@ from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, in
 from .eventlog import EventLog
 from .models import PrinterConnection, check_host, parse_input, require_id
 from .maintenance import Maintenance
-from .spools import MAX_GRAMS, SpoolStore
+from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
 
@@ -47,6 +47,7 @@ class Runtime:
         self.conn = conn
         self.driver: Driver = drivers.make(conn)
         self.driver.start_prefs = lambda: hub.start_prefs.get(conn.id, {})
+        self.driver.head_map = lambda: hub.take_next_map(conn.id)
         self.status: PrinterStatus | None = None
         self.online = False
         self.error: str | None = None
@@ -251,6 +252,10 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
         self.spools = SpoolStore(store.path.parent / "spools.json")
+        # Head map for the next start (file head → physical head, U1 SET_PRINT_EXTRUDER_MAP) and the one of the
+        # running print (spool counting / wear go to the heads that really print).
+        self.next_map: dict[str, list[int]] = {}
+        self.print_map: dict[str, list[int]] = {}
         self.maintenance = Maintenance(store.path.parent / "maintenance.json")
         self.allow_loopback = allow_loopback
         self.broadcast = broadcast
@@ -406,6 +411,14 @@ class PrinterHub:
             return
         if not grams:
             return
+        m = self.print_map.get(rt.conn.id)
+        if m:                                                    # file heads → the heads that really printed
+            phys = [0.0] * len(grams)
+            for i, g in enumerate(grams):
+                j = m[i] if i < len(m) else i
+                if j < len(phys):
+                    phys[j] += g
+            grams = phys
         if self.spools.counted.get(rt.conn.id) != key:          # same print only once (spools.take marks it)
             fil = rt.status.filaments if rt.status else []
             mats = [f"{f.type or ''}-{f.subType or ''}" if f.present else None for f in fil]
@@ -478,6 +491,15 @@ class PrinterHub:
             # busy printer: the command may still be queued there – wait 2 minutes instead of sending it again
             self._quiet_applied[rt.conn.id] = time.monotonic() + 100
             log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+
+    def take_next_map(self, pid: str) -> list[int] | None:
+        """Used once by the driver right before a start; remembered for the running print."""
+        m = self.next_map.pop(pid, None)
+        if m:
+            self.print_map[pid] = m
+        else:
+            self.print_map.pop(pid, None)
+        return m
 
     def offsets_measured(self, pid: str) -> None:
         """After a successful nozzle offset calibration: no head is unmeasured any more."""
@@ -827,7 +849,18 @@ class PrinterHub:
             raise ApiError(409, "unsupported", "Dieser Drucker startet keine gespeicherten Dateien über MakerSlice.")
         if s.is_active:
             raise not_now(WHILE_PRINTING)
-        return "Drucken", f"Druck gestartet: {path.rsplit('/', 1)[-1]}", lambda d: d.start_file(path)
+        try:
+            head_map = check_head_map(body.get("headMap"))
+        except ValueError as e:
+            raise invalid(str(e), "headMap") from None
+
+        async def start(d: Driver) -> None:
+            if head_map:
+                self.next_map[rt.conn.id] = head_map
+            await d.start_file(path)
+        text = f"Druck gestartet: {path.rsplit('/', 1)[-1]}" + (
+            " (" + ", ".join(f"Kopf {i + 1} → Spule {j + 1}" for i, j in enumerate(head_map) if i != j) + ")" if head_map else "")
+        return "Drucken", text, start
 
     async def history(self, pid: str) -> dict:
         """The printer's last jobs with what MakerSlice knows about their end (API.md 5.4): warnings, errors and alerts
@@ -866,12 +899,17 @@ class PrinterHub:
         except (PrinterError, asyncio.TimeoutError):
             lines = []                            # not readable: no warning, the start dialog still asks
         heads: set[int] = set()
+        grams: list[float] = []
+        types: list[str] | None = None
         if hasattr(rt.driver, "file_grams"):
             with contextlib.suppress(PrinterError, asyncio.TimeoutError):
                 grams = await asyncio.wait_for(rt.driver.file_grams(path), 15) or []
                 heads = {i for i, g in enumerate(grams) if g > 0}
+            with contextlib.suppress(PrinterError, asyncio.TimeoutError, AttributeError):
+                types = await asyncio.wait_for(rt.driver.file_types(path), 15)
         return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines)),
-                "calibrationWarnings": self.offset_warnings(pid, heads) + self.dry_warnings(pid, heads)}
+                "calibrationWarnings": self.offset_warnings(pid, heads) + self.dry_warnings(pid, heads),
+                "filamentNeeds": grams or None, "fileMaterials": types}
 
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)

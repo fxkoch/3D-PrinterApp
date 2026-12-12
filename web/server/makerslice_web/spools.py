@@ -52,6 +52,39 @@ def needs_from_header(path: Path) -> list[float] | None:
     return None
 
 
+def materials_from_header(path: Path) -> list[str] | None:
+    """Filament type per extruder of a sliced G-code ("; filament_type = PETG;PETG;PETG;PLA")."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 262144))
+            tail = f.read()
+    except OSError:
+        return None
+    for chunk in (head, tail):
+        m = re.search(rb"^; filament_type = ([^\n]+)$", chunk, re.M)
+        if m:
+            return [t.strip() for t in m.group(1).decode("utf-8", "replace").split(";")][:HEADS]
+    return None
+
+
+def check_head_map(raw, used: set[int] | None = None) -> list[int] | None:
+    """A head map from the page: [physical head for file head 0, 1, 2, 3] – identity when None. Two file heads that
+    print must not land on the same physical head. Raises ValueError with a German message."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not 1 <= len(raw) <= HEADS or any(
+            not isinstance(h, int) or isinstance(h, bool) or not 0 <= h < HEADS for h in raw):
+        raise ValueError("Ungültige Zuordnung der Köpfe.")
+    full = list(raw) + list(range(len(raw), HEADS))
+    active = sorted(used) if used else list(range(HEADS))
+    targets = [full[i] for i in active if i < HEADS]
+    if len(set(targets)) != len(targets):
+        raise ValueError("Zwei Köpfe der Datei können nicht auf dieselbe Spule.")
+    return None if full == list(range(HEADS)) else full
+
+
 class SpoolStore:
     def __init__(self, path: Path) -> None:
         self.path = path

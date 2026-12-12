@@ -160,6 +160,16 @@ class MoonrakerDriver(Driver):
         # The other start options of the printer's print dialog (hub.START_PREFS), set together with the bed mesh.
         flags = (f"BED_LEVEL=1 FLOW_CALIBRATE={int(bool(prefs.get('flow')))} "
                  f"SHAPER_CALIBRATE={int(bool(prefs.get('shaper')))} TIME_LAPSE_CAMERA={int(bool(prefs.get('timelapse')))}")
+        # Which spool prints which head of the file (chosen on the page) – always the whole table, so nothing of an
+        # aborted earlier start stays behind. Only allowed before the print (firmware), like the preferences.
+        m = self.head_map() if callable(getattr(self, "head_map", None)) else None
+        table = (m or []) + list(range(len(m or []), 4))
+        try:
+            await self.run_gcode("\n".join(f"SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER={i} MAP_EXTRUDER={table[i]}"
+                                           for i in range(4)), timeout=15)
+        except PrinterError as e:
+            if m:
+                raise PrinterError(f"Spulen-Zuordnung nicht gesetzt: {e}") from e
         if prefs.get("sameColor"):
             # an empty spool only switches to a head with the same material AND colour, otherwise the print pauses
             flags += " AUTO_REPLENISH_FILAMENT=1 REPLENISH_IGNORE_COLOR=0"
@@ -274,6 +284,13 @@ class MoonrakerDriver(Driver):
         except Exception as e:  # noqa: BLE001
             raise wrap_network(e) from e
         return out
+
+    async def file_types(self, name: str) -> list[str] | None:
+        """Filament type per extruder of a printer file (metadata "filament_type" = "PETG;PETG;PETG;PLA")."""
+        from urllib.parse import quote as q
+        data = await self._get(f"/server/files/metadata?filename={q(name)}")
+        t = (data.get("result") or {}).get("filament_type")
+        return [x.strip() for x in t.split(";")][:4] if isinstance(t, str) and t else None
 
     async def file_grams(self, name: str) -> list[float] | None:
         """Filament per extruder in grams of a printer file (Moonraker metadata "filament_weight")."""

@@ -231,6 +231,8 @@ async def check_item(request: web.Request) -> web.Response:
         types = [f"{f.type or ''}-{f.subType or ''}".upper() if f.present else None
                  for f in (rt.status.filaments if rt and rt.status else [])]
         result["filamentNeeds"] = needs
+        from ..spools import materials_from_header
+        result["fileMaterials"] = await asyncio.to_thread(materials_from_header, Path(lib.path_of(it)))
         result["cost"] = hub.spools.cost(pid, needs, [f.type if f.present else None
                                                       for f in (rt.status.filaments if rt and rt.status else [])])
         result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
@@ -248,6 +250,17 @@ async def send_item(request: web.Request) -> web.Response:
     pid, mode, plate, typ = _send_args(it, body)
     if mode == "print" and body.get("confirm") is not True:
         raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+    if body.get("headMap") is not None and mode == "print" and typ == "gcode":
+        # which spool prints which head of the file (U1: set right before the start)
+        from ..hub import HUB
+        from ..spools import check_head_map, needs_from_header
+        needs = await asyncio.to_thread(needs_from_header, Path(lib.path_of(it))) or []
+        try:
+            head_map = check_head_map(body["headMap"], {i for i, g in enumerate(needs) if g > 0} or None)
+        except ValueError as e:
+            raise invalid(str(e), "headMap") from None
+        if head_map:
+            request.app[HUB].next_map[pid] = head_map
     with lib.using(it["id"], "Senden"):
         job = await request.app[UPLOADS].submit_local(pid, Path(lib.path_of(it)), name=it["fileName"], type=typ,
                                                       mode=mode, plate=plate, source_label="Bibliothek")

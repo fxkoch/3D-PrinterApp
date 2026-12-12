@@ -55,11 +55,22 @@ export async function confirmHeatersOff(printer) {
 
 export async function confirmStartFile(printer, file) {
   // Objects on top of each other (glow lettering arranged onto one spot, 2026-12-12): stop before heating up.
-  let warn = [], cal = [];
+  let warn = [], cal = [], r = null;
   try {
-    const r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
+    r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
     warn = r.objectWarnings ?? []; cal = r.calibrationWarnings ?? [];
   } catch { /* no check */ }
+  // Spool per head of the file (U1): same material, the file's own head preselected.
+  const headMap = [0, 1, 2, 3];
+  const loaded = store.states[printer.id]?.status?.filaments ?? [];
+  const fam = (t) => (/^(PETG|PLA|ASA|ABS|TPU|PA|PC)/i.exec(String(t ?? '').trim())?.[1] ?? String(t ?? '')).toUpperCase();
+  const choices = printer.model === 'snapmakerU1' && r?.filamentNeeds && r?.fileMaterials
+    ? r.filamentNeeds.map((g, i) => ({ i, g, mat: r.fileMaterials[i],
+      opts: loaded.map((f, k) => (f?.present && fam(f.type) === fam(r.fileMaterials[i]) ? k : null)).filter((k) => k != null) }))
+      .filter((c) => c.g > 0 && c.opts.length > 0)
+    : [];
+  for (const c of choices) if (!c.opts.includes(c.i)) headMap[c.i] = c.opts[0];
+  const pickable = choices.some((c) => c.opts.length > 1);
   if (warn.length || cal.length) {
     const go = await ui.alertDialog({
       title: warn.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
@@ -72,9 +83,15 @@ export async function confirmStartFile(printer, file) {
   const ok = await ui.alertDialog({
     title: `„${file.name}“ drucken?`,
     message: 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?',
+    build: pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
+      choices.map((c) => h('div', { class: 'prow tight' },
+        h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),
+        h('select', { 'aria-label': `Spule für Kopf ${c.i + 1}`, onchange: (e) => { headMap[c.i] = Number(e.target.value); } },
+          c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`)))))) : undefined,
     buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Drucken', value: true, primary: true }],
   });
-  if (ok) await command(printer, { command: 'startFile', path: file.path, confirm: true });
+  const changedMap = headMap.some((k, i) => k !== i);
+  if (ok) await command(printer, { command: 'startFile', path: file.path, confirm: true, ...(changedMap ? { headMap } : {}) });
 }
 
 const toolLabel = (i, count) => (count > 1 ? `Düse T${i + 1}` : 'Düse');

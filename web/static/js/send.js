@@ -399,6 +399,22 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
       });
       if (!go) return clearLib(item.id);
     }
+    // Which spool prints which head of the file (U1, e.g. PETG from spool 3 to empty it first): heads with the same
+    // material are offered, the file's own head is preselected. Sent as headMap, set right before the start.
+    const headMap = [0, 1, 2, 3];
+    const loaded = st?.status?.filaments ?? [];
+    const fam = (t) => (/^(PETG|PLA|ASA|ABS|TPU|PA|PC)/i.exec(String(t ?? '').trim())?.[1] ?? String(t ?? '')).toUpperCase();
+    const choices = printer.model === 'snapmakerU1' && check?.filamentNeeds && check?.fileMaterials
+      ? check.filamentNeeds.map((g, i) => ({ i, g, mat: check.fileMaterials[i],
+        opts: loaded.map((f, k) => (f?.present && fam(f.type) === fam(check.fileMaterials[i]) ? k : null)).filter((k) => k != null) }))
+        .filter((c) => c.g > 0 && c.opts.length > 0)
+      : [];
+    for (const c of choices) if (!c.opts.includes(c.i)) headMap[c.i] = c.opts[0];
+    const pickable = choices.some((c) => c.opts.length > 1);
+    const spoolRows = () => choices.map((c) => h('div', { class: 'prow tight' },
+      h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),
+      h('select', { 'aria-label': `Spule für Kopf ${c.i + 1}`, onchange: (e) => { headMap[c.i] = Number(e.target.value); } },
+        c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`)))));
     if (wanted !== 'upload') {
       const buttons = [];
       if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });
@@ -409,12 +425,14 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
         message: canPrint
           ? `${fmt.size(item.size ?? 0)} an ${printer.name}.${check?.cost != null ? ` Material ≈ ${check.cost.toFixed(2).replace('.', ',')} €.` : ''} Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
           : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
+        build: canPrint && pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows()) : undefined,
         buttons,
       });
       if (!mode) return clearLib(item.id);
     }
     setLib(item.id, { phase: 'starting', text: 'Wird an den Pi-Auftrag übergeben …' });
-    const res = await post(`/api/library/${item.id}/send`, { printerId: printer.id, mode, plate, confirm: true });
+    const changedMap = headMap.some((k, i) => k !== i);
+    const res = await post(`/api/library/${item.id}/send`, { printerId: printer.id, mode, plate, confirm: true, ...(mode === 'print' && changedMap ? { headMap } : {}) });
     const job = res.job;
     putUpload(job);
     setLib(item.id, { phase: 'job', jobId: job.id });
