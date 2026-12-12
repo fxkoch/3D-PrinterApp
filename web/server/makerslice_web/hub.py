@@ -141,6 +141,7 @@ class Runtime:
             else:
                 self._received(new)
                 await self.hub.enforce_quiet(self)
+                await self.hub.enforce_replenish(self)
             await self._collect_events()
             self.emit()
             self.hub.notify(self, "status" if self.online else "failed")
@@ -234,6 +235,7 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.quiet = {}
         self._quiet_applied: dict[str, float] = {}
+        self._replenish_set: dict[str, float] = {}
         # Start options per printer (Snapmaker U1, like the printer's own print dialog): calibrate the flow (pressure
         # advance) and the vibration compensation before the print, timelapse. start_prefs.json in the state dir.
         self.start_prefs_path = store.path.parent / "start_prefs.json"
@@ -407,7 +409,9 @@ class PrinterHub:
             rt.emit()
 
     # --- Startoptionen ----------------------------------------------------------------------------------------------
-    START_PREFS = {"flow": False, "shaper": False, "timelapse": False}
+    # sameColor: the U1 refills from another head only with identical material and colour (else it pauses and asks)
+    START_PREFS = {"flow": False, "shaper": False, "timelapse": False, "sameColor": False}
+    REPLENISH_GCODE = "SET_PRINT_PREFERENCES AUTO_REPLENISH_FILAMENT=1 REPLENISH_IGNORE_COLOR={}"
 
     def set_start_prefs(self, pid: str, prefs: dict) -> None:
         self.start_prefs[pid] = {k: bool(prefs.get(k, v)) for k, v in self.START_PREFS.items()}
@@ -464,6 +468,23 @@ class PrinterHub:
             # busy printer: the command may still be queued there – wait 2 minutes instead of sending it again
             self._quiet_applied[rt.conn.id] = time.monotonic() + 100
             log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+
+    async def enforce_replenish(self, rt: Runtime) -> None:
+        """"Nachladen nur bei gleicher Farbe" stays on: the printer's touchscreen dialog can switch "ignore colour"
+        back on – set it again (at most every 2 minutes)."""
+        s = rt.status
+        if not self.start_prefs.get(rt.conn.id, {}).get("sameColor") or s is None or rt.command_lock.locked():
+            return
+        if getattr(s, "replenishIgnoresColor", None) is not True or not hasattr(rt.driver, "run_gcode"):
+            return
+        if time.monotonic() - self._replenish_set.get(rt.conn.id, -1e9) < 120:
+            return
+        self._replenish_set[rt.conn.id] = time.monotonic()
+        try:
+            await rt.driver.run_gcode(self.REPLENISH_GCODE.format(0), timeout=15)
+            self.eventlog.add("info", "Nachladen nur bei gleicher Farbe – am Drucker wieder eingestellt", rt.conn.name, rt.conn.id)
+        except PrinterError as e:
+            log.warning("Nachladen %s: %s", rt.conn.name, e)
 
     QUIET_HOOD = 0.3
 
@@ -594,12 +615,16 @@ class PrinterHub:
                     for k, v in prefs.items()):
                 raise invalid("Ungültiger Wert.", "prefs")
             merged = {**self.START_PREFS, **self.start_prefs.get(rt.conn.id, {}), **prefs}
-            names = {"flow": "Fluss kalibrieren", "shaper": "Schwingungsausgleich messen", "timelapse": "Zeitraffer"}
+            names = {"flow": "Fluss kalibrieren", "shaper": "Schwingungsausgleich messen", "timelapse": "Zeitraffer",
+                     "sameColor": "Nachladen nur bei gleicher Farbe"}
             on = [names[k] for k, v in merged.items() if k in names and v]
             if merged.get("hardened"):
                 on.append("gehärtete Düse an Kopf " + ", ".join(str(h + 1) for h in merged["hardened"]))
 
             async def save(d: Driver) -> None:
+                if "sameColor" in prefs and hasattr(d, "run_gcode"):
+                    # the printer's own setting, right away (allowed while printing) – not only at the next start
+                    await d.run_gcode(self.REPLENISH_GCODE.format(0 if prefs["sameColor"] else 1), timeout=15)
                 self.set_start_prefs(rt.conn.id, merged)
             return "Startoptionen", "Vor jedem Druck: " + (", ".join(on) if on else "nur Bett vermessen"), save
         if cmd == "quiet":

@@ -157,15 +157,17 @@ export function spoolPanel(printer, st) {
       owner && ui.plain(sp ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }));
   });
   const notes = [];
-  if (s.replenish === true) {
-    notes.push(h('p', { class: 't-caption secondary' }, icon('reload'),
-      ' Automatisches Nachladen ist an: läuft eine Rolle leer, druckt der U1 mit einem anderen Kopf mit gleichem Filament weiter. So lässt sich endlos drucken – leere Rolle im ACE tauschen, während der andere Kopf druckt.'));
-    if (s.replenishIgnoresColor === true) {
-      notes.push(h('p', { class: 't-caption c-orange' }, icon('warn'),
-        ' „Farbe ignorieren“ ist am Drucker an: er nimmt auch einen Kopf mit gleichem Material, aber anderer Farbe. Bei Mehrfarb-Drucken am Drucker unter Druckeinstellungen ausschalten.'));
-    }
-  } else if (s.replenish === false) {
-    notes.push(h('p', { class: 't-caption secondary' }, icon('info'), ' Automatisches Nachladen ist am Drucker aus – bei leerer Rolle pausiert der Druck.'));
+  if (s.replenish != null) {
+    // Same colour only: the U1 switches to another head only with identical material and colour (vendor, type,
+    // sub type, colour); otherwise the print pauses and waits for "Fortsetzen" (server: hub.enforce_replenish).
+    const same = s.replenishIgnoresColor === false;
+    notes.push(h('label', { class: 'row-toggle' }, h('span', null, 'Automatisch nachladen nur bei gleicher Farbe'),
+      ui.toggle({ checked: same, disabled: !owner || busy, label: 'Nur bei gleicher Farbe nachladen',
+        onChange: (v) => act.command(printer, { command: 'startPrefs', prefs: { sameColor: v } }, 'Nachladen') })),
+      h('p', { class: ['t-caption', same ? 'secondary' : 'c-orange'] }, icon(same ? 'reload' : 'warn'), ' ', same
+        ? 'Läuft eine Rolle leer, wechselt der U1 nur auf einen Kopf mit gleichem Material und gleicher Farbe. Gibt es keinen, pausiert der Druck – du bekommst eine Meldung, legst eine Rolle nach und tippst „Fortsetzen“. So lässt sich endlos drucken: leere Rolle im ACE tauschen, während der andere Kopf druckt.'
+        : 'Aus: der U1 nimmt beim Leerlaufen auch einen Kopf mit gleichem Material, aber anderer Farbe – bei Mehrfarb-Drucken falsche Farben.'));
+    if (s.replenish === false) notes.push(h('p', { class: 't-caption secondary' }, icon('info'), ' Automatisches Nachladen ist am Drucker ganz aus – bei leerer Rolle pausiert der Druck immer.'));
   }
   return ui.panel('Füllstand der Rollen', 'gauge', [...rows, ...notes,
     h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);

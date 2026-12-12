@@ -214,7 +214,10 @@ class PrinterWatch:
             # the printer's console error that came with the pause (hub: Runtime.pause_reason) when it set no message
             message = message if message.strip() else (pause_reason or "")
             if is_filament_message(message):
-                out.append(self._alert("filament", "Filamentproblem", f"{message.strip()} Der Druck wurde angehalten.", s))
+                hint = (" Kein anderer Kopf hat dasselbe Material in derselben Farbe – neue Rolle einlegen und in MakerSlice "
+                        "„Fortsetzen“ tippen." if getattr(s, "replenish", None) and getattr(s, "replenishIgnoresColor", None) is False
+                        else "")
+                out.append(self._alert("filament", "Filamentproblem", f"{message.strip()} Der Druck wurde angehalten.{hint}", s))
             else:
                 own = last_command is not None and last_command[0] == "pause" and now - last_command[1] <= OWN_COMMAND_WINDOW
                 if not own:

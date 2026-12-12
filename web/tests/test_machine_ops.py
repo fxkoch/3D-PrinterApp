@@ -169,3 +169,44 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             rt.status.purifier.exhaustBase = 0.6
             await again.enforce_quiet(rt)
             self.assertEqual(sent, [], "hood mode keeps the speed")
+
+
+class ReplenishTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_colour_refill_is_kept_on(self):
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        with tempfile.TemporaryDirectory() as d:
+            hub = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                             allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            sent = []
+
+            async def gcode(script, timeout=10):
+                sent.append(script)
+            rt = NS(conn=NS(id="p1", name="U1"), command_lock=asyncio.Lock(), driver=NS(run_gcode=gcode),
+                    status=NS(state="printing", replenishIgnoresColor=True))
+            await hub.enforce_replenish(rt)
+            self.assertEqual(sent, [], "only when switched on")
+            hub.set_start_prefs("p1", {"sameColor": True})
+            await hub.enforce_replenish(rt)
+            self.assertEqual(sent, ["SET_PRINT_PREFERENCES AUTO_REPLENISH_FILAMENT=1 REPLENISH_IGNORE_COLOR=0"])
+            await hub.enforce_replenish(rt)
+            self.assertEqual(len(sent), 1, "not again within 2 minutes")
+            hub._replenish_set.clear()
+            rt.status.replenishIgnoresColor = False
+            await hub.enforce_replenish(rt)
+            self.assertEqual(len(sent), 1, "already right")
+
+    async def test_print_start_sets_same_colour(self):
+        from makerslice_web.drivers.moonraker import MoonrakerDriver
+        drv = MoonrakerDriver.__new__(MoonrakerDriver)
+        drv.conn = NS(model="snapmakerU1")
+        drv.start_prefs = lambda: {"sameColor": True}
+        sent = []
+
+        async def gcode(script, timeout=10):
+            sent.append(script)
+        drv.run_gcode = gcode
+        await drv._before_print()
+        self.assertIn("REPLENISH_IGNORE_COLOR=0", sent[0])
+        self.assertIn("BED_LEVEL=1", sent[0])
