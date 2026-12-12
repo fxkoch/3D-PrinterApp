@@ -62,6 +62,9 @@ class Runtime:
         self.last_command: tuple[str, float] | None = None
         self.offline_since: float | None = None
         self.was_active = False
+        # Why the printer paused (its console error, e.g. multiACE "Filament wird zermahlen") – shown on the page.
+        self.paused_at: float | None = None
+        self.pause_reason: str | None = None
         self._last_emitted: str | None = None
         self._last_emit_time = 0.0
         self._emit_handle: asyncio.TimerHandle | None = None
@@ -79,7 +82,8 @@ class Runtime:
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], **self.hub.start_prefs.get(self.conn.id, {})},
-            "spools": self.hub.spools.get(self.conn.id),     # per head {grams, setAt, used} | None
+            "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
+            "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
         }
 
     def emit(self) -> None:
@@ -171,6 +175,11 @@ class Runtime:
             }.get(new.state)
             if msg:
                 self.hub.log(msg[0], msg[1], self.conn, dedupe=True)
+            if new.state == "paused":
+                self.paused_at, self.pause_reason = time.time(), None
+                self.last_console = 0.0          # read the console right away: it says why
+            else:
+                self.paused_at = self.pause_reason = None
             if old.is_active and new.state in ("complete", "cancelled", "error") and old.fileName:
                 # a print ended: take what it used off the spools (complete: all of it, else up to its progress)
                 self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
@@ -188,6 +197,10 @@ class Runtime:
                 return
             for e in events:
                 self.hub.eventlog.add(e.level, e.message, f"{self.conn.name} · Konsole", self.conn.id, e.time, merge=True)
+                if (self.paused_at is not None and e.level in ("error", "warning") and e.time
+                        and self.paused_at - 60 <= e.time <= self.paused_at + 30
+                        and (e.level == "error" or self.pause_reason is None)):
+                    self.pause_reason = e.message.removeprefix("!! ")[:400]
         else:
             for e in self.driver.take_events():
                 self.hub.eventlog.add(e.level, e.message, self.conn.name, self.conn.id, e.time)

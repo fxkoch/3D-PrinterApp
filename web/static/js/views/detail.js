@@ -129,7 +129,9 @@ function jobPanel(printer, st) {
     s.fileName && h('div', { class: 't-subheadline clamp2' }, s.fileName),
     s.totalLayers > 0 && h('div', { class: 'line t-caption secondary' }, icon('layers'), h('span', { class: 'num' }, `Schicht ${s.currentLayer ?? 0} / ${s.totalLayers}`)),
     s.remainingSeconds != null && h('div', { class: 'line t-caption secondary' }, icon('clock'), h('span', { class: 'num' }, `noch ${fmt.duration(s.remainingSeconds)}`)),
-    s.stateMessage && h('div', { class: 't-caption c-orange' }, s.stateMessage));
+    s.stateMessage && h('div', { class: 't-caption c-orange' }, s.stateMessage),
+    // why it paused – the printer's own console message (e.g. multiACE: filament is being ground)
+    st.pauseReason && st.pauseReason !== s.stateMessage && h('div', { class: 't-caption c-orange' }, icon('warn'), ' ', st.pauseReason));
   const idleAfter = s.isIdle && (s.state === 'error' || s.state === 'cancelled');
   return ui.panel('Auftrag', 'printer',
     h('div', { class: 'job' }, ui.ring(s.progress, tone), text),
