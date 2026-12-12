@@ -405,12 +405,22 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         # Scarf seam on outer walls (OrcaSlicer 2.x), only where the wall is smooth enough – the seam nearly vanishes.
         process.setdefault("seam_slope_type", "external")
         process.setdefault("seam_slope_conditional", "1")
+        process.setdefault("staggered_inner_seams", "1")        # inner seams offset: no bulge behind the outer seam
         top = min(TOP_SPEED.get(f, 150) for f in fams.values())
         if purpose == "fine":
             top = round(top * 0.7)
         process["top_surface_speed"] = _slower(process.get("top_surface_speed"), top)
         applied.append(f"Glatte Oberflächen: versteckte Naht (Scarf), Oberseite max. {top} mm/s "
                        f"({' + '.join(sorted(set(fams.values())))})")
+    if purpose in ("fine", "robust", "strong", "fastStrong"):
+        # inner / outer / inner: the outer wall is laid between two inner ones – cleaner surface (no fine vertical
+        # artefacts) and walls that bond better (OrcaSlicer wiki, Polyfab3D strength guide)
+        process.setdefault("wall_sequence", "inner-outer-inner wall")
+    if purpose in ("robust", "strong", "fastStrong"):
+        # strength comes from the walls: slightly wider inner walls and infill lines bond better
+        process.setdefault("inner_wall_line_width", "0.5")
+        process.setdefault("sparse_infill_line_width", "0.5")
+        applied.append("Fest: Wände innen/außen/innen, innere Wände und Füllung 0,5 mm breit")
     if purpose == "fine":
         process["outer_wall_speed"] = _slower(process.get("outer_wall_speed"), 100)
         process.setdefault("outer_wall_acceleration", "2500")
