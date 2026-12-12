@@ -318,6 +318,7 @@ fehlgeschlagen: ‹Meldung›“).
 | `speedMode` | `mode: 1…3` | aktiv, `speed == "modes"` | „Tempo ändern“ | „Tempo Leise“ |
 | `speedPercent` | `percent: 30…150` | aktiv, `speed == "percent"` | „Tempo ändern“ | „Tempo 50 %“ |
 | `startFile` | `path`, `confirm: true` | `capabilities.files`, nicht aktiv | „Drucken“ | „Druck gestartet: ‹Datei›“ |
+| `excludeObject` | `name` (aus `status.objects`), `confirm: true` | Druck läuft/pausiert, Klipper `exclude_object`, nicht das letzte Objekt | „Objekt abbrechen“ | „Objekt nicht weiter gedruckt: ‹Name›“ |
 | `startPrefs` | `prefs: {flow?, shaper?, timelapse?: bool}` | nur Snapmaker U1 | „Startoptionen“ | „Vor jedem Druck: Fluss kalibrieren, …“ |
 
 Temperaturgrenzen (wie Android `TemperatureDialog`): Bett 0–110 °C, Düse 0–300 °C; **während eines Drucks**

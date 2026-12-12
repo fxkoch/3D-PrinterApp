@@ -9,6 +9,7 @@ import { store, prefs, modelById, loadFiles, changed } from '../store.js';
 import * as act from '../actions.js';
 import { pickAndSend, sendCard, isSending } from '../send.js';
 import { previewPanel } from './preview.js';
+import { objectsPanel } from './objects.js';
 import { sharePanel } from './share.js';
 import { hasCare } from './machine.js';
 
@@ -29,6 +30,7 @@ export function detailBody(printer) {
     parts.push(jobPanel(printer, st));
     parts.push(ui.button('Live-Ansicht mit Kamera', { iconName: 'video', prominent: true, wide: true, onClick: () => { location.hash = `#/drucker/${printer.id}/live`; } }));
     parts.push(slot(previewPanel, printer, st));
+    parts.push(slot(objectsPanel, printer, st));
     parts.push(slot(sharePanel, printer, st));
     parts.push(temperaturePanel(printer, st));
     parts.push(materialPanel(printer, st));

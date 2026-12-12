@@ -488,10 +488,10 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", "quiet", "startPrefs", *machine_ops.COMMANDS}
+                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
-        if cmd in ("cancel", "heatersOff", "startFile") and body.get("confirm") is not True:
+        if cmd in ("cancel", "heatersOff", "startFile", "excludeObject") and body.get("confirm") is not True:
             raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
         if not rt.online or rt.status is None:
             raise ApiError(502, "unreachable", rt.error or f"{UNREACHABLE_PREFIX}noch keine Verbindung")
@@ -499,6 +499,22 @@ class PrinterHub:
         caps = rt.driver.capabilities(s)
         if cmd in machine_ops.COMMANDS:
             return machine_ops.plan(rt, body)
+        if cmd == "excludeObject":
+            # One object of the running print stops, the others go on (Klipper EXCLUDE_OBJECT). Only names the printer
+            # itself reported for this print, nothing that is already excluded.
+            name = body.get("name")
+            names = {o["name"] for o in s.objects}
+            if s.state not in ("printing", "paused"):
+                raise ApiError(409, "not_allowed_now", "Es läuft gerade kein Druck.")
+            if not isinstance(name, str) or name not in names or any(ch.isspace() or ch in ";=" for ch in name):
+                raise invalid("Dieses Objekt gibt es im laufenden Druck nicht.", "name")
+            if name in s.excludedObjects:
+                raise ApiError(409, "not_allowed_now", "Dieses Objekt wird schon nicht mehr gedruckt.")
+            if len(names - set(s.excludedObjects)) <= 1:
+                raise ApiError(409, "not_allowed_now", "Das ist das letzte Objekt – dafür den ganzen Druck abbrechen.")
+            if not hasattr(rt.driver, "run_gcode"):
+                raise ApiError(409, "unsupported", "Dieser Drucker kann einzelne Objekte nicht abbrechen.")
+            return "Objekt abbrechen", f"Objekt nicht weiter gedruckt: {name}", lambda d: d.run_gcode(f"EXCLUDE_OBJECT NAME={name}", timeout=30)
         if cmd == "startPrefs":
             if rt.conn.model != "snapmakerU1":
                 raise ApiError(409, "unsupported", "Startoptionen gibt es nur für den Snapmaker U1.")

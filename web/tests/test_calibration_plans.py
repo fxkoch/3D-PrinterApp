@@ -247,3 +247,17 @@ class SplitTests(unittest.TestCase):
                 for x in ((a, b), (b, c), (c, a)):
                     e[tuple(sorted(x))] += 1
             self.assertTrue(all(k == 2 for k in e.values()), f"object {om.group(1)} must be closed")
+
+
+class ExcludeObjectTests(unittest.TestCase):
+    def test_objects_of_the_running_print(self):
+        from makerslice_web.status import PrinterStatus
+        s = PrinterStatus().apply_moonraker({"exclude_object": {
+            "objects": [{"name": "Teil_id_0_copy_0", "center": [50, 60], "polygon": [[40, 50], [60, 50], [60, 70], [40, 70]]},
+                        {"name": "Teil_id_1_copy_0", "center": [150, 60], "polygon": [[140, 50], [160, 50], [160, 70]]}],
+            "excluded_objects": ["Teil_id_1_copy_0"], "current_object": "Teil_id_0_copy_0"}})
+        j = s.to_json()
+        self.assertEqual([o["name"] for o in j["objects"]], ["Teil_id_0_copy_0", "Teil_id_1_copy_0"])
+        self.assertEqual(j["excludedObjects"], ["Teil_id_1_copy_0"])
+        self.assertEqual(j["currentObject"], "Teil_id_0_copy_0")
+        self.assertEqual(j["objects"][0]["center"], [50.0, 60.0])

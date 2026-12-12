@@ -168,7 +168,7 @@ PURIFIER_MODES = {0: "Leerlauf", 1: "Abluft (kühlt die Kammer)", 2: "Vorheizen 
 # Objects requested from Klipper (PrinterStatus.swift queryObjects + the U1's cavity LED for the light switch).
 QUERY_OBJECTS = ["print_stats", "virtual_sdcard", "display_status", "heater_bed", "extruder", "extruder1", "extruder2",
                  "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led",
-                 "webhooks"]
+                 "webhooks", "exclude_object"]
 
 
 @dataclass
@@ -203,6 +203,10 @@ class PrinterStatus:
     z: float | None = None
     klippyState: str | None = None  # noqa: N815
     klippyMessage: str | None = None  # noqa: N815
+    # Objects of the running print (Klipper exclude_object): each can be stopped alone, the rest goes on.
+    objects: list[dict] = field(default_factory=list)
+    excludedObjects: list[str] = field(default_factory=list)  # noqa: N815
+    currentObject: str | None = None  # noqa: N815
 
     def clone(self) -> PrinterStatus:
         return copy.deepcopy(self)
@@ -235,6 +239,7 @@ class PrinterStatus:
             "fanPercent": self.fanPercent, "auxFanPercent": self.auxFanPercent,
             "speedMode": self.speedMode, "speedPercent": self.speedPercent, "lightOn": self.lightOn,
             "filaments": [f.to_json() for f in self.filaments],
+            "objects": self.objects, "excludedObjects": self.excludedObjects, "currentObject": self.currentObject,
             "filamentBox": self.filamentBox.to_json() if self.filamentBox else None,
             "ace": self.ace.to_json() if self.ace else None,
             "purifier": self.purifier.to_json() if self.purifier else None,
@@ -285,6 +290,24 @@ class PrinterStatus:
             pos = arr(gm, "gcode_position")
             if len(pos) >= 3 and (z := num(pos[2])) is not None:
                 self.z = z
+        if (eo := obj(status, "exclude_object")) is not None:
+            if isinstance(eo.get("objects"), list):
+                out = []
+                for o in eo["objects"][:200]:
+                    if not isinstance(o, dict) or not isinstance(o.get("name"), str):
+                        continue
+                    poly = [[round(float(p[0]), 1), round(float(p[1]), 1)] for p in (o.get("polygon") or [])
+                            if isinstance(p, (list, tuple)) and len(p) >= 2 and num(p[0]) is not None and num(p[1]) is not None]
+                    step = max(1, len(poly) // 48)          # outlines thinned: the page only draws them small
+                    c = o.get("center")
+                    out.append({"name": o["name"][:120], "polygon": poly[::step],
+                                "center": [round(float(c[0]), 1), round(float(c[1]), 1)]
+                                if isinstance(c, (list, tuple)) and len(c) >= 2 and num(c[0]) is not None and num(c[1]) is not None else None})
+                self.objects = out
+            if isinstance(eo.get("excluded_objects"), list):
+                self.excludedObjects = [str(x)[:120] for x in eo["excluded_objects"][:200]]
+            if "current_object" in eo:
+                self.currentObject = eo["current_object"] if isinstance(eo["current_object"], str) else None
         if (wh := obj(status, "webhooks")) is not None:
             if (st := sval(wh, "state")) is not None:
                 self.klippyState = st if st in ("ready", "shutdown", "error", "startup") else None
