@@ -86,7 +86,8 @@ def _estimate(seconds, grams, layers) -> dict | None:
 def inspect(path: Path, fmt: str) -> dict:
     """kind, printerModel, estimate, plates, projectFilaments of a file; BadContent if it is not what it claims."""
     size = path.stat().st_size
-    out = {"kind": "model", "printerModel": None, "estimate": None, "plates": None, "projectFilaments": None}
+    out = {"kind": "model", "printerModel": None, "estimate": None, "plates": None, "projectFilaments": None,
+           "projectProcess": None}
     if size == 0:
         raise BadContent("leer")
     with open(path, "rb") as f:
@@ -131,9 +132,11 @@ def inspect(path: Path, fmt: str) -> dict:
     except threemf.ThreeMFError as e:
         raise BadContent(str(e)) from None
     filaments = None
+    project = None
     if settings:
         with contextlib.suppress(ValueError, AttributeError, TypeError):
             cfg = json.loads(settings)
+            project = project_process(cfg)
             types = cfg.get("filament_type") or []
             colors = cfg.get("filament_colour") or []
             if isinstance(types, list) and types:
@@ -156,12 +159,73 @@ def inspect(path: Path, fmt: str) -> dict:
                    "modelId": None, "hasThumbnail": f"Metadata/plate_{i + 1}.png" in names} for i in range(count)]
     out["plates"] = plates or None
     out["projectFilaments"] = filaments
+    out["projectProcess"] = project
     if sliced:
         out["kind"] = "slicedProject"
         out["printerModel"] = sliced[0].get("printerModel")
         out["estimate"] = _estimate(sliced[0].get("seconds"), None, None)
     else:
         out["kind"] = "project"
+    return out
+
+
+# Print settings a Bambu Studio / OrcaSlicer project brings along (MakerWorld profiles: fine layers, more walls,
+# ironing …) – offered on the slice page to take over (app: ProjectProfileView). Page fields + expert options.
+PROJECT_OPTIONS = ("ironing_type", "top_shell_layers", "bottom_shell_layers", "seam_position", "fuzzy_skin",
+                   "only_one_wall_top", "top_surface_pattern", "wall_generator", "support_type", "support_threshold_angle")
+_PATTERN = {"grid": "grid", "gyroid": "gyroid", "cubic": "cubic", "triangles": "triangles", "line": "lines",
+            "lines": "lines", "rectilinear": "lines", "zig-zag": "lines", "alignedrectilinear": "lines"}
+
+
+def project_process(cfg: dict) -> dict | None:
+    """{layerHeight, wallLoops, infillDensity, infillPattern, support, options} from project_settings.config; None when
+    the file brings no process settings."""
+    def one(k):
+        v = cfg.get(k)
+        if isinstance(v, list):
+            v = v[0] if v else None
+        return str(v).strip() if v is not None else None
+    if one("layer_height") is None and one("wall_loops") is None:
+        return None
+    out: dict = {"options": {}}
+    with contextlib.suppress(ValueError, TypeError):
+        lh = float(one("layer_height"))
+        if 0.04 <= lh <= 0.6:
+            out["layerHeight"] = round(lh, 3)
+    with contextlib.suppress(ValueError, TypeError):
+        w = int(float(one("wall_loops")))
+        if 1 <= w <= 10:
+            out["wallLoops"] = w
+    with contextlib.suppress(ValueError, TypeError, AttributeError):
+        d = float(one("sparse_infill_density").rstrip("%"))
+        if 0 <= d <= 100:
+            out["infillDensity"] = int(round(d / 5) * 5)
+    pat = _PATTERN.get((one("sparse_infill_pattern") or "").lower())
+    if pat:
+        out["infillPattern"] = pat
+    if one("enable_support") is not None:
+        out["support"] = "off" if one("enable_support") in ("0", "false") else \
+            "buildPlateOnly" if one("support_on_build_plate_only") in ("1", "true") else "everywhere"
+    # only values the slicer accepts and that differ from the Snapmaker U1 profile (else nothing to take over)
+    from ..cloud.orcajob import catalog
+    cat = catalog()
+    for k in PROJECT_OPTIONS:
+        v, o = one(k), cat.get(k)
+        if v in (None, "", "nil") or o is None:
+            continue
+        if o["kind"] == "choice" and v not in [c[0] for c in o["choices"]]:
+            continue
+        if o["kind"] in ("int", "float"):
+            try:
+                if (o["min"] is not None and float(v) < o["min"]) or (o["max"] is not None and float(v) > o["max"]):
+                    continue
+            except ValueError:
+                continue
+        default = (o.get("vendor") or {}).get("snapmakerU1")
+        if (default is not None and str(default).strip() == v) or v in ("none", "no ironing") \
+                or (k.startswith("support_") and out.get("support") == "off"):
+            continue
+        out["options"][k] = v[:40]
     return out
 
 
@@ -309,7 +373,8 @@ class Library:
                 "pageUrl": it.get("pageUrl"), "author": it.get("author"), "license": it.get("license"),
                 "cover": f"/api/library/{iid}/cover" if it.get("coverSize") else None,
                 "printerModel": it.get("printerModel"), "estimate": it.get("estimate"), "plates": plates,
-                "projectFilaments": it.get("projectFilaments"), "parentId": it.get("parentId"),
+                "projectFilaments": it.get("projectFilaments"), "projectProcess": it.get("projectProcess"),
+                "parentId": it.get("parentId"),
                 "busy": self.busy.get(iid)}
 
     def list_json(self) -> dict:
@@ -381,7 +446,8 @@ class Library:
                   "added": round(time.time(), 3), "source": source, "sourceId": source_id, "pageUrl": page_url,
                   "author": clean_name(author, 80) or None, "license": clean_name(license, 120) or None,
                   "printerModel": meta["printerModel"], "estimate": estimate or meta["estimate"],
-                  "plates": meta["plates"], "projectFilaments": meta["projectFilaments"], "parentId": parent_id,
+                  "plates": meta["plates"], "projectFilaments": meta["projectFilaments"],
+                  "projectProcess": meta.get("projectProcess"), "parentId": parent_id,
                   "coverSize": 0}
             target = self.path_of(it)
             os.chmod(tmp, 0o600)

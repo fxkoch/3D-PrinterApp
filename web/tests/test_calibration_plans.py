@@ -320,3 +320,16 @@ class OnBedTests(unittest.TestCase):
         self.assertFalse(on_bed(mk("b.3mf", [(-14, -15), (14, 15)]), (270.0, 270.0)), "OpenSCAD: around 0/0")
         self.assertFalse(on_bed(mk("c.3mf", [(10, 10)], {"Metadata/project_settings.config": "{}"}), (270.0, 270.0)),
                          "projects are left to Orca")
+
+
+class ProjectProcessTests(unittest.TestCase):
+    def test_project_settings_offered_only_when_different(self):
+        from makerslice_web.library.store import project_process
+        pp = project_process({"layer_height": "0.08", "wall_loops": "4", "sparse_infill_density": "25%",
+                              "sparse_infill_pattern": "gyroid", "enable_support": "1", "support_on_build_plate_only": "0",
+                              "ironing_type": "top", "fuzzy_skin": "none", "seam_position": "aligned", "top_shell_layers": "9"})
+        self.assertEqual((pp["layerHeight"], pp["wallLoops"], pp["infillDensity"], pp["infillPattern"], pp["support"]),
+                         (0.08, 4, 25, "gyroid", "everywhere"))
+        self.assertEqual(pp["options"], {"ironing_type": "top", "top_shell_layers": "9"},
+                         "U1 defaults (aligned seam) and off values (no fuzzy skin) are not offered")
+        self.assertIsNone(project_process({"filament_type": ["PLA"]}))

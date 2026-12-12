@@ -320,6 +320,48 @@ export function openSlice(itemId, { onClose }) {
       h('div', { class: 'grow' }, h('div', { class: 't-headline clamp2 break' }, item.name), h('div', { class: 't-caption secondary num' }, formatLine(item))));
   }
 
+  // Print settings the 3MF brings along (MakerWorld / Bambu Studio project): take over or keep our own (app:
+  // ProjectProfileView). Asked once per sheet; nothing changes before a tap.
+  const OPT_NAMES = { ironing_type: 'Bügeln', top_shell_layers: 'Deckschichten', bottom_shell_layers: 'Bodenschichten',
+    seam_position: 'Naht', fuzzy_skin: 'Fuzzy Skin', only_one_wall_top: 'Eine Wand oben', top_surface_pattern: 'Muster oben',
+    wall_generator: 'Wandgenerator', support_type: 'Stützentyp', support_threshold_angle: 'Stützen ab Winkel' };
+  function projectSummary(pp) {
+    const c = cloud();
+    const out = [];
+    if (pp.layerHeight) out.push(`${String(pp.layerHeight).replace('.', ',')} mm Schichten`);
+    if (pp.wallLoops) out.push(`${pp.wallLoops} Wände`);
+    if (pp.infillDensity != null) out.push(`${pp.infillDensity} % ${c?.infillPatterns?.find((x) => x.id === pp.infillPattern)?.name ?? ''}`.trim());
+    if (pp.support) out.push({ off: 'ohne Stützen', buildPlateOnly: 'Stützen vom Bett', everywhere: 'Stützen überall' }[pp.support]);
+    for (const [k, v] of Object.entries(pp.options ?? {})) out.push(`${OPT_NAMES[k] ?? k}: ${v}`);
+    return out.join(' · ');
+  }
+  function applyProject(pp) {
+    const c = cloud();
+    if (pp.layerHeight && c?.qualities?.length) {
+      F.quality = c.qualities.reduce((best, q) => (Math.abs(q.layerHeight - pp.layerHeight) < Math.abs(best.layerHeight - pp.layerHeight) ? q : best)).id;
+    }
+    if (pp.wallLoops) F.wallLoops = pp.wallLoops;
+    if (pp.infillDensity != null) F.infillDensity = pp.infillDensity;
+    if (pp.infillPattern && c?.infillPatterns?.some((x) => x.id === pp.infillPattern)) F.infillPattern = pp.infillPattern;
+    if (pp.support) F.support = pp.support;
+    F.options = { ...F.options, ...(pp.options ?? {}) };
+    F.project = 'applied';
+    render();
+  }
+  function projectPanel(item) {
+    const pp = item.projectProcess;
+    if (!is3mf(item) || !pp || F.project === 'kept') return null;
+    if (F.project === 'applied') {
+      return h('p', { class: 'note-line' }, icon('check-circle-fill', 'c-green'), h('span', null, 'Druckeinstellungen der Datei übernommen – unten änderbar.'));
+    }
+    return ui.panel('Einstellungen der Datei', 'doc', [
+      h('p', { class: 't-footnote' }, 'Das Projekt bringt eigene Druckeinstellungen mit: ', h('span', { class: 'w600' }, projectSummary(pp)), '.'),
+      h('p', { class: 't-caption secondary' }, 'Sinnvoll bei Testmodellen und Profilen von MakerWorld/Printables. Schichthöhe wird auf die nächste Stufe gerundet; Drucker, Material und Temperaturen bleiben die des U1.'),
+      h('div', { class: 'btn-row' },
+        ui.button('Übernehmen', { prominent: true, size: 'sub', onClick: () => applyProject(pp) }),
+        ui.button('Eigene behalten', { size: 'sub', tone: 'gray', onClick: () => { F.project = 'kept'; render(); } }))]);
+  }
+
   function printerPanel(item) {
     const c = cloud();
     const opts = c.printers.map((id) => ({ value: id, label: modelInfo(id)?.shortName ?? id }));
@@ -631,7 +673,7 @@ export function openSlice(itemId, { onClose }) {
     }
     if (!F) initForm(item);
     node = morph(node, h('div', { class: 'stack slice' },
-      head(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render, tipCtx(item)), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
+      head(item), projectPanel(item), printerPanel(item), materialPanel(item), tipsPanel(A, F, render, tipCtx(item)), platePanel(item), printPanel(item), expertPanel(item), hints(cfg)));
     barNode = morph(barNode, bar(item, cfg));
   }
   render();
