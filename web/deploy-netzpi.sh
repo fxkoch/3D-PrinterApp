@@ -2,6 +2,7 @@
 # Spielt MakerSlice Web vom Mac auf netzpi ein (README.md, „Einspielen“).
 #
 #   web/deploy-netzpi.sh            # kopieren, installieren, Dienst (neu) starten, tailscale serve einrichten
+#   web/deploy-netzpi.sh --force    # Neustart sofort, auch wenn gerade ein Cloud-Slice läuft
 #   web/deploy-netzpi.sh --check    # nur zeigen, was auf dem Pi läuft (ändert nichts)
 #
 # Fasst nur Folgendes an: /opt/makerslice-web, /etc/systemd/system/makerslice-web.service und (ab 0.2) die beiden
@@ -19,6 +20,7 @@ FUNNEL_UNITS="makerslice-funnel.path makerslice-funnel.service makerslice-guest-
 TARGET=http://127.0.0.1:8095
 HERE=$(cd "$(dirname "$0")" && pwd)
 STAGE='.makerslice-web-stage'
+FORCE=0; [[ "${1:-}" == "--force" ]] && FORCE=1   # restart even while a cloud slice runs
 
 ssh_pi() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI" "$@"; }
 
@@ -60,6 +62,14 @@ systemctl daemon-reload
 systemctl enable makerslice-funnel.path makerslice-guest-funnel.path >/dev/null 2>&1
 systemctl restart makerslice-funnel.path makerslice-guest-funnel.path
 systemctl enable $UNIT >/dev/null 2>&1
+# a restart kills a running cloud slice ("Der Dienst wurde neu gestartet"): wait until it is done (max. 45 min)
+if [ "$FORCE" != 1 ]; then
+  for i in \$(seq 1 270); do
+    [ -f /var/lib/private/makerslice-web/slice-running.json ] || break
+    [ \$i = 1 ] && echo "  Slice-Job läuft – Neustart wartet, bis er fertig ist (--force: sofort)"
+    sleep 10
+  done
+fi
 systemctl restart $UNIT
 [ -d /var/spool/netzpi-meldungen ] || echo "  Hinweis: /var/spool/netzpi-meldungen fehlt – Meldungen nur im Journal"
 EOF
