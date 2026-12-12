@@ -8,6 +8,9 @@ import { changed } from '../store.js';
 
 const BED = { snapmakerU1: 270, kobraS1: 250 };
 const picked = new Map();   // printerId → selected object name
+// Folded by default (a full giveaway plate is a list of 60); the choice stays in this browser.
+const isOpen = () => { try { return localStorage.getItem('ms.objects.open') === '1'; } catch { return false; } };
+const setOpen = (v) => { try { localStorage.setItem('ms.objects.open', v ? '1' : '0'); } catch { /* private mode */ } changed(); };
 
 // "Plaetzchen_Stanze_1_id_3_copy_0" → "Plaetzchen Stanze 1 (3)"
 export function objectLabel(name) {
@@ -53,8 +56,12 @@ export function objectsPanel(printer, st) {
         off && h('span', { class: 't-caption secondary' }, ' · abgebrochen')),
       !off && live.length > 1 && ui.button('Abbrechen', { size: 'small', tone: 'red', disabled: act.isBusy(printer.id), onClick: () => stop(o) }));
   });
-  return ui.panel('Teile auf dem Bett', 'grid',
+  const summary = h('div', { class: 'prow tight' },
+    h('span', { class: 't-footnote secondary grow' }, `${live.length} von ${objs.length} Teilen werden gedruckt${s.currentObject ? ` · gerade: ${objectLabel(s.currentObject)}` : ''}.`),
+    ui.plain(isOpen() ? 'Ausblenden' : 'Anzeigen', { cls: 't-footnote', onClick: () => setOpen(!isOpen()) }));
+  if (!isOpen()) return ui.panel('Teile auf dem Bett', 'grid', summary);
+  return ui.panel('Teile auf dem Bett', 'grid', summary,
     h('div', { class: 'po-wrap' }, map),
-    h('p', { class: 't-caption secondary' }, `${live.length} von ${objs.length} Teilen werden gedruckt. Geht ein Teil schief (abgelöst, Spaghetti), nur dieses abbrechen – der Rest druckt weiter.`),
+    h('p', { class: 't-caption secondary' }, 'Geht ein Teil schief (abgelöst, Spaghetti), nur dieses abbrechen – der Rest druckt weiter. Teil auf der Karte antippen oder in der Liste.'),
     rows);
 }

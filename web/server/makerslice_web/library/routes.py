@@ -55,8 +55,8 @@ async def item_file(request: web.Request) -> web.StreamResponse:
     return resp
 
 
-# usable area: the U1 measures its bed only from 3 to 267 mm and purges along the front → 260 × 260
-BEDS = {"snapmakerU1": [260, 260, 265], "kobraS1": [244, 244, 245]}
+# usable area: the U1 measures its bed from 3 to 267 mm, purge line at y = 1 mm → 264 × 264
+BEDS = {"snapmakerU1": [264, 264, 265], "kobraS1": [244, 244, 245]}
 
 
 async def split_item(request: web.Request) -> web.Response:

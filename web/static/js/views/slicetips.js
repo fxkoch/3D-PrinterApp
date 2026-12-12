@@ -5,8 +5,9 @@ import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 
 export const BED = { snapmakerU1: [270, 270, 270], kobraS1: [250, 250, 250] };
-// Safe edge per printer: the U1 measures its bed only from 3 to 267 mm and purges along the front – 5 mm stay free.
-export const MARGIN = { snapmakerU1: 5, kobraS1: 3 };
+// Safe edge per printer: the U1 measures its bed from 3 to 267 mm and draws its purge line at y = 1 mm – 3 mm stay
+// free (264 × 264 mm usable; 5 mm refused a 262 mm wide giveaway plate).
+export const MARGIN = { snapmakerU1: 3, kobraS1: 3 };
 const LINE = 0.42;
 
 export function canAnalyze(item) {
