@@ -64,6 +64,11 @@ class Runtime:
         self.last_command: tuple[str, float] | None = None
         self.offline_since: float | None = None
         self.was_active = False
+        # Remaining time (eta()): the slicer's estimate of the file, the print time before the first layer (bed mesh,
+        # flow calibration, heating) left out, corrected by the real pace as the print goes on.
+        self.est_file: str | None = None
+        self.est_total: float | None = None
+        self.start_offset: float | None = None
         # Why the printer paused (its console error, e.g. multiACE "Filament wird zermahlen") – shown on the page.
         self.paused_at: float | None = None
         self.pause_reason: str | None = None
@@ -167,6 +172,7 @@ class Runtime:
         self.had_success = True
         self.offline_since = None
         self.was_active = new.is_active
+        self._track_eta(new)
         self.status = new
         self.updated_at = time.time()
         if old is not None and old.state != new.state:
@@ -188,6 +194,36 @@ class Runtime:
                 # a print ended: take what it used off the spools (complete: all of it, else up to its progress)
                 self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
                                                     f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}"))
+
+    def _track_eta(self, s: PrinterStatus) -> None:
+        if not s.is_active or not s.fileName:
+            self.est_file = self.est_total = self.start_offset = None
+            return
+        if s.fileName != self.est_file:
+            self.est_file, self.est_total, self.start_offset = s.fileName, None, None
+            if hasattr(self.driver, "file_estimate"):
+                async def fetch(name: str) -> None:
+                    with contextlib.suppress(Exception):
+                        t = await asyncio.wait_for(self.driver.file_estimate(name), 15)
+                        if self.est_file == name:
+                            self.est_total = t
+                self.hub.spawn(fetch(s.fileName))
+        if self.start_offset is None and (s.currentLayer or 0) >= 1 and s.progress > 0:
+            self.start_offset = s.printDuration          # print time spent before the first layer
+        eta = self.eta(s)
+        if eta is not None:
+            s.reportedRemainingSeconds = eta
+
+    def eta(self, s: PrinterStatus) -> float | None:
+        est, p = self.est_total, max(0.0, min(1.0, s.progress))
+        if not est or p <= 0:
+            return None
+        rem = est * (1 - p)
+        if self.start_offset is not None and p >= 0.02:
+            done = s.printDuration - self.start_offset
+            pace = max(0.6, min(1.6, done / (est * p))) if est * p > 0 else 1.0
+            rem *= 1 + (pace - 1) * min(1.0, p / 0.3)     # trust the real pace more the further the print is
+        return rem
 
     async def _collect_events(self) -> None:
         """Moonraker console (every 30 s) and the MQTT drivers' own notes."""

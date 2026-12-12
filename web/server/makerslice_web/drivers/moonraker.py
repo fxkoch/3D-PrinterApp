@@ -285,6 +285,13 @@ class MoonrakerDriver(Driver):
             raise wrap_network(e) from e
         return out
 
+    async def file_estimate(self, name: str) -> float | None:
+        """The slicer's estimated print time of a printer file in seconds (metadata "estimated_time")."""
+        from urllib.parse import quote as q
+        data = await self._get(f"/server/files/metadata?filename={q(name)}")
+        t = (data.get("result") or {}).get("estimated_time")
+        return float(t) if isinstance(t, (int, float)) and t > 0 else None
+
     async def file_types(self, name: str) -> list[str] | None:
         """Filament type per extruder of a printer file (metadata "filament_type" = "PETG;PETG;PETG;PLA")."""
         from urllib.parse import quote as q

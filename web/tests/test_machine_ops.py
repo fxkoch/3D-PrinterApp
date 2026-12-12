@@ -267,3 +267,16 @@ class DryWarningTests(unittest.TestCase):
             self.assertEqual(len(w), 1)
             self.assertTrue(w[0].startswith("Kopf 1 (PETG): 46 % Feuchte"))
             self.assertEqual(hub.dry_warnings("p1", {3}), [], "PLA tolerates 46 %")
+
+
+class EtaTests(unittest.TestCase):
+    def test_remaining_time_ignores_start_up_and_follows_the_pace(self):
+        from makerslice_web.hub import Runtime
+        rt = NS(est_total=8 * 3600.0, start_offset=900.0)      # 15 min bed mesh / flow calibration before layer 1
+        # 5 % done after 15 min start-up + 20 min printing: the old formula said 35 min / 0.05 → 11 h 05 min left
+        early = Runtime.eta(rt, NS(progress=0.05, printDuration=900 + 1200))
+        self.assertAlmostEqual(early / 3600, 7.5, delta=0.2, msg="≈ the slicer's 7 h 36 min, barely pace-corrected yet")
+        # half way, printing 10 % faster than the slicer said: 3 h 36 min of printing for 4 h of slicer time
+        mid = Runtime.eta(rt, NS(progress=0.5, printDuration=900 + 0.9 * 4 * 3600))
+        self.assertAlmostEqual(mid / 3600, 3.6, delta=0.05)
+        self.assertIsNone(Runtime.eta(NS(est_total=None, start_offset=None), NS(progress=0.5, printDuration=100)))
