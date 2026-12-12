@@ -22,9 +22,9 @@ TOLERANCE = 0.05
 MAX_ARC_PIECES = 64
 MAX_SEGMENTS = 300_000
 MAX_RUN_POINTS = 65_535
-MAX_POINTS_WHILE_PARSING = 1_500_000  # beyond this the layers are thinned while parsing (bounded memory)
+MAX_POINTS_WHILE_PARSING = 700_000  # beyond this the layers are thinned while parsing (bounded memory; 1,5 Mio. sprengte 64 MB)
 MAX_DROPPED = 32
-RSS_LIMIT_MB = 64
+RSS_LIMIT_MB = 80   # service 46 MB + child 80 MB stays under the 150 MB of netzpi
 BLOCK = 1 << 20
 FLAG_FALLBACK, FLAG_THINNED = 1, 2
 

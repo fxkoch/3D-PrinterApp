@@ -12,3 +12,6 @@
 .pv-wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   color: var(--label-2); text-align: center; padding: 0 24px; pointer-events: none; }
 .pv-wrap.waiting .pv-host { opacity: .25; }
+.pv-scrub { display: grid; gap: 8px; margin-top: 10px; }
+.pv-scrub-row { display: flex; gap: 6px; align-items: center; }
+.pv-scrub-row .row-toggle { justify-content: flex-end; gap: 8px; }

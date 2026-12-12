@@ -213,16 +213,27 @@ class SliceManager:
         if arrange is not None and not isinstance(arrange, bool):
             raise invalid("Ungültiger Wert.", "arrange")
         s["arrange"] = True if is_mesh else bool(arrange)
+        # Objects placed on the page (with a head each) – parsed before the filaments: they decide which heads print.
+        placement = self._placement(body.get("placement"), printer, is_mesh)
         fils = body.get("filaments")
         if not isinstance(fils, list) or len(fils) > 4:
             raise invalid("Bitte die Filamente wählen.", "filaments")
         if is_mesh:
-            used = max(head, s["supportHead"] if s["supportHead"] is not None else 0) + 1
+            used = max([head, s["supportHead"] if s["supportHead"] is not None else 0]
+                       + [o["head"] for o in placement or []]) + 1
         else:
-            used = max(1, len(it.get("projectFilaments") or []))
-            if used > 4:
-                raise ApiError(422, "too_many_filaments", f"Das Projekt nutzt {used} Filamente, der "
-                                                          f"{PRINTER_NAMES[printer]} hat 4 Druckköpfe.")
+            colours = len(it.get("projectFilaments") or [])
+            fmap = body.get("filamentMap")
+            if fmap is None:
+                fmap = list(range(colours))
+                if colours > 4:
+                    raise ApiError(422, "too_many_filaments", f"Das Projekt nutzt {colours} Filamente, der "
+                                                              f"{PRINTER_NAMES[printer]} hat 4 Druckköpfe – bitte Farben Köpfen zuordnen.")
+            if not isinstance(fmap, list) or len(fmap) != colours or any(
+                    not isinstance(k, int) or isinstance(k, bool) or not 0 <= k <= 3 for k in fmap):
+                raise invalid("Ungültige Zuordnung der Farben zu den Köpfen.", "filamentMap")
+            s["filamentMap"] = fmap if fmap != list(range(colours)) else None
+            used = max([0] + fmap) + 1
         chosen = []
         for k in range(used):
             f = fils[k] if k < len(fils) else None
@@ -239,7 +250,7 @@ class SliceManager:
             s["options"] = orcajob.expert_options(body.get("options"), printer)
         except ValueError as e:
             raise invalid(e.args[1], f"options.{e.args[0]}") from None
-        s["placement"] = self._placement(body.get("placement"), printer, is_mesh)
+        s["placement"] = placement
         if s["placement"]:
             s["arrange"] = False
         return s
@@ -265,7 +276,9 @@ class SliceManager:
                 raise invalid("Ein Modell der Anordnung ist nicht mehr in der Bibliothek.", "placement") from None
             if item["kind"] != "model" or item["format"] not in ("stl", "obj"):
                 raise invalid(f"„{item['name']}“ lässt sich nicht auf die Platte legen (nur STL/OBJ).", "placement")
-            m, x, y = o.get("matrix"), o.get("x"), o.get("y")
+            m, x, y, oh = o.get("matrix"), o.get("x"), o.get("y"), o.get("head", 0)
+            if not isinstance(oh, int) or isinstance(oh, bool) or not 0 <= oh <= 3:
+                raise invalid("Ungültiger Druckkopf in der Anordnung.", "placement")
             nums = (m if isinstance(m, list) else []) + [x, y]
             if not isinstance(m, list) or len(m) != 9 or any(isinstance(v, bool) or not isinstance(v, (int, float))
                                                              or not math.isfinite(v) for v in nums) \
@@ -275,7 +288,7 @@ class SliceManager:
             if not 1e-3 <= abs(det) <= 1000 or not 0 <= x <= bx or not 0 <= y <= by:
                 raise invalid("Ungültige Anordnung (Größe oder Position).", "placement")
             total += item["size"]
-            out.append({"itemId": item["id"], "matrix": [float(v) for v in m], "x": float(x), "y": float(y)})
+            out.append({"itemId": item["id"], "matrix": [float(v) for v in m], "x": float(x), "y": float(y), "head": oh})
         if total > orcajob.MAX_MODEL_BYTES:
             raise ApiError(413, "too_large", "Zusammen sind die Modelle auf der Platte zu groß für das Cloud-Slicing (höchstens 75 MB).")
         return out
@@ -325,7 +338,8 @@ class SliceManager:
             gh = GitHub(self.ob, self.settings)
             model_path, model_name = await self._model_file(it, s, work)
             calib = s.get("calibration")
-            used = [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
+            used = sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
+                [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
             tip_process, tip_fil, tips, hints = orcajob.material_tips(s, s["filaments"], used) if not calib \
                 else ({}, [{} for _ in s["filaments"]], [], [])
             extra = []
@@ -383,7 +397,7 @@ class SliceManager:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
             mats = sorted({f["type"] for f in s["filaments"]}) if it["format"] not in ("stl", "obj") else \
-                [s["filaments"][s["head"]]["type"]]
+                sorted({s["filaments"][h]["type"] for h in used}) if s.get("placement") else [s["filaments"][s["head"]]["type"]]
             name, file_name = orcajob.result_name(it["name"], s["quality"], "+".join(mats))
             grams = None
             if isinstance(info.get("filament_g"), str):
@@ -443,12 +457,17 @@ class SliceManager:
             objs = []
             for o in s["placement"]:
                 item = self.library.get(o["itemId"])
-                objs.append({"input": str(self.library.path_of(item)), "format": item["format"], "head": s["head"],
+                objs.append({"input": str(self.library.path_of(item)), "format": item["format"], "head": o["head"],
                              "center": [o["x"], o["y"]], "name": item["name"], "matrix": o["matrix"]})
             params.write_text(json.dumps({"output": str(out), "objects": objs}, ensure_ascii=False))
             await childproc.run("mesh3mf", "cloud.mesh3mf", [str(params)], timeout=900)
             return out, "model.3mf"
         if it["format"] == "3mf":
+            if s.get("filamentMap"):
+                # Colours moved to other heads: the parts' extruder numbers in model_settings.config are rewritten.
+                out = work / "model.3mf"
+                await asyncio.to_thread(remap_extruders, src, out, s["filamentMap"])
+                return out, "model.3mf"
             return src, "model.3mf"
         if s["head"] == 0 and it["size"] <= RAW_MESH_MAX:
             return src, f"model.{it['format']}"
@@ -490,3 +509,18 @@ class SliceManager:
 
 
 __all__ = ["JOBS_BRANCH", "SliceManager"]
+
+
+def remap_extruders(src: Path, out: Path, fmap: list[int]) -> None:
+    """Copies a 3MF with every `key="extruder" value="N"` of model_settings.config set to fmap[N-1] + 1."""
+    import zipfile
+
+    def sub(m: re.Match) -> bytes:
+        n = int(m.group(2))
+        return m.group(1) + str(fmap[n - 1] + 1 if 0 < n <= len(fmap) else n).encode() + m.group(3)
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == "Metadata/model_settings.config":
+                data = re.sub(rb'(key="extruder" value=")(\d+)(")', sub, data)
+            zout.writestr(info, data)

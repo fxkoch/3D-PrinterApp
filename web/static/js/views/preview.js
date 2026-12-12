@@ -110,10 +110,15 @@ export function previewPanel(printer, st) {
   let layerText = null;
   if (shown) {
     v.viewer.setColors(primary, heads);
-    const cur = v.viewer.setProgress({ layer: s.currentLayer, z: s.z, progress: s.progress });
-    const total = s.totalLayers > 0 ? s.totalLayers : v.viewer.layerCount;
-    const now = s.currentLayer > 0 ? s.currentLayer : cur + 1;
-    layerText = `Schicht ${Math.max(0, now)} / ${total}`;
+    const total = v.viewer.layerCount || (s.totalLayers > 0 ? s.totalLayers : 0);
+    const liveNow = s.currentLayer > 0 ? s.currentLayer : null;
+    let cur;
+    if (v.scrub != null) cur = v.viewer.setProgress({ layer: Math.min(v.scrub, total) });
+    else cur = v.viewer.setProgress({ layer: s.currentLayer, z: s.z, progress: s.progress });
+    v.viewer.setOnly?.(!!v.only);
+    v.now = v.scrub ?? liveNow ?? cur + 1;
+    v.total = total;
+    layerText = `Schicht ${Math.max(0, v.now)} / ${total}${v.scrub != null ? '' : ' · live'}`;
   }
   queueMicrotask(() => mount(printer.id));
   const waitText = !p ? 'Vorschau wird vorbereitet …' : p.state === 'loading' ? p.text : ready ? 'Vorschau wird gezeichnet …' : p.text;
@@ -123,6 +128,16 @@ export function previewPanel(printer, st) {
       shown && h('button', { type: 'button', class: 'pv-reset glass', 'aria-label': 'Ansicht zurücksetzen', title: 'Ansicht zurücksetzen', onclick: () => v.viewer?.home() }, icon('rotate3d')),
       shown && layerText && h('span', { class: 'pv-layer glass num' }, layerText),
       !shown && h('div', { class: 'pv-wait' }, ui.spinnerIcon(), waitText && h('span', { class: 't-footnote' }, waitText))),
+    shown && v.total > 1 && h('div', { class: 'pv-scrub' },
+      h('input', { type: 'range', class: 'slider', min: '1', max: String(v.total), step: '1', value: String(Math.max(1, v.now)),
+        'aria-label': 'Schicht wählen', style: { '--p': ((Math.max(1, v.now) - 1) / Math.max(1, v.total - 1)).toFixed(3) },
+        oninput: (e) => { v.scrub = Number(e.target.value); changed(); } }),
+      h('div', { class: 'pv-scrub-row' },
+        ui.button('‹', { size: 'small', ariaLabel: 'Vorherige Schicht', onClick: () => { v.scrub = Math.max(1, (v.scrub ?? v.now) - 1); changed(); } }),
+        ui.button('›', { size: 'small', ariaLabel: 'Nächste Schicht', onClick: () => { v.scrub = Math.min(v.total, (v.scrub ?? v.now) + 1); changed(); } }),
+        ui.button('Live', { size: 'small', prominent: v.scrub == null, onClick: () => { v.scrub = null; changed(); } }),
+        h('label', { class: 'row-toggle grow' }, h('span', null, 'Nur diese Schicht'),
+          ui.toggle({ checked: !!v.only, label: 'Nur diese Schicht', onChange: (on) => { v.only = on; changed(); } })))),
     v.error && h('p', { class: 't-footnote c-orange' }, v.error),
     h('p', { class: 't-caption secondary' }, 'Farbig: schon gedruckt · durchsichtig: kommt noch. Ziehen zum Drehen, mit zwei Fingern zoomen.',
       shown && (v.flags & 1) ? ' Vereinfacht: alle Bahnen, ausgedünnt.' : shown && (v.flags & 2) ? ' Vereinfacht: nur ein Teil der Schichten.' : ''));

@@ -107,12 +107,44 @@ export function openSlice(itemId, { onClose }) {
     return Object.fromEntries(Object.entries(loadOptions(model)).filter(([k]) => !native.includes(k)));
   }
 
+  // Colours of a multi-colour project → heads. Default: the loaded filament closest in colour (same material first).
+  function fmapOf(item) {
+    const pf = item.projectFilaments ?? [];
+    if (!pf.length) return [0];
+    if (!F.fmap || F.fmap.length !== pf.length) F.fmap = suggestMap(pf, loadedOf(F.printerId));
+    return F.fmap;
+  }
+  function suggestMap(pf, loaded) {
+    const rgb = (c) => { const m = /^#?([0-9a-f]{6})/i.exec(c ?? ''); if (!m) return null; const n = parseInt(m[1], 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+    const map = pf.map((x, i) => (i < 4 ? i : 0));
+    if (!loaded.some(Boolean) || pf.length > 4) return map;
+    const taken = new Set();
+    pf.forEach((x, i) => {
+      const c = rgb(x.color);
+      if (!c) return;
+      let best = null, bestD = Infinity;
+      loaded.forEach((f, k) => {
+        if (!f || taken.has(k)) return;
+        const d = rgb(f.color); if (!d) return;
+        const dist = Math.hypot(c[0] - d[0], c[1] - d[1], c[2] - d[2]) + (x.type && normalizeType(x.type) !== f.type ? 120 : 0);
+        if (dist < bestD) { bestD = dist; best = k; }
+      });
+      if (best != null && bestD < 200) { map[i] = best; taken.add(best); }
+    });
+    return map;
+  }
+
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
   function needed(item) {
-    const n = is3mf(item) ? projectCount(item) : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0) + 1;
+    const placed = !is3mf(item) && PL?.P.custom ? PL.heads() : [];
+    const n = is3mf(item) ? Math.max(...fmapOf(item)) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
     return [0, 1, 2, 3].filter((i) => i < n);
   }
-  function used(item) { return is3mf(item) ? needed(item) : [F.head, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])]; }
+  function used(item) {
+    if (is3mf(item)) return [...new Set(fmapOf(item))].sort();
+    const heads = PL?.P.custom ? PL.heads() : [F.head];
+    return [...new Set([...heads, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
+  }
 
   // Take what the printer reports; heads that must be set but are empty get PLA.
   function applyLoaded(item, chooseHead = false) {
@@ -167,7 +199,7 @@ export function openSlice(itemId, { onClose }) {
   }
 
   const sig = () => JSON.stringify([F.printerModel, F.quality, F.wallLoops, F.infillDensity, F.infillPattern, F.support,
-    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, PL?.signature() ?? '']);
+    F.brim, F.plateType, F.plate, F.arrange, F.head, F.supportHead, F.filaments, F.options, F.fmap, PL?.signature() ?? '']);
   const matText = (item) => used(item).map((i) => `${F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${i + 1}: ${F.filaments[i]?.type ?? '–'}`).join(' · ');
 
   async function submit(item) {
@@ -182,6 +214,7 @@ export function openSlice(itemId, { onClose }) {
       head: is3mf(item) ? 0 : F.head,
       supportHead: !is3mf(item) && F.support !== 'off' ? F.supportHead ?? null : null,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
+      filamentMap: is3mf(item) && (item.projectFilaments?.length ?? 0) > 0 ? fmapOf(item) : undefined,
       options: Object.keys(F.options).length ? { ...F.options } : undefined,
       placement: !is3mf(item) ? PL?.body() ?? undefined : undefined,
     };
@@ -249,11 +282,17 @@ export function openSlice(itemId, { onClose }) {
     if (is3mf(item)) {
       const pf = item.projectFilaments ?? [];
       const max = 4;
-      if (pf.length > max) {
+      if (pf.length > 16) {
         parts.push(h('p', { class: 't-footnote c-red' }, `Das Projekt nutzt ${pf.length} Filamente, der ${modelInfo(F.printerModel)?.name ?? F.printerModel} hat ${max} Druckköpfe.`));
       } else {
-        parts.push(h('div', { class: 'proj-fils' }, pf.map((x, i) => h('div', { class: 't-caption proj-fil' },
-          ui.swatch(null, { color: x.color, small: true }), h('span', null, `Filament ${i + 1} (${x.type ?? '?'}) → ${word} ${i + 1}`)))));
+        const map = fmapOf(item);
+        parts.push(h('div', { class: 'pgroup' }, h('div', { class: 't-subheadline' }, 'Farben der Datei → Druckkopf'),
+          pf.map((x, i) => h('div', { class: 'prow tight' },
+            ui.swatch(null, { color: x.color, small: true }),
+            h('span', { class: 't-body grow' }, `Farbe ${i + 1}${x.type ? ` (${x.type})` : ''}`),
+            ui.segmented([0, 1, 2, 3].map((k) => ({ value: k, label: `${k + 1}${F.filaments[k] ? ` ${F.filaments[k].type}` : ''}` })), map[i],
+              (v) => { F.fmap = map.map((m, j) => (j === i ? v : m)); fillNeeded(item); render(); }, { label: `Kopf für Farbe ${i + 1}` }))),
+          h('p', { class: 't-caption secondary' }, 'Vorgeschlagen nach Farbe und Material der eingelegten Filamente. Mehrere Farben dürfen sich einen Kopf teilen.')));
       }
     } else {
       parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
@@ -341,15 +380,16 @@ export function openSlice(itemId, { onClose }) {
 
   // Objects on the plate (the app's ObjectPlacementView): STL/OBJ only – a 3MF project brings its own layout.
   const bedOf = () => BED[F.printerModel] ?? [250, 250, 250];
-  const placeColor = () => F.filaments[F.head]?.color ?? '#8E8E93';
+  const placeColor = (o) => F.filaments[o?.head ?? F.head]?.color ?? '#8E8E93';
   function placementOf(item) {
-    PL ??= createPlacement({ item, bed: bedOf, onChange: () => { render(); plSheet?.render(); } });
+    PL ??= createPlacement({ item, bed: bedOf, head: () => F.head, onChange: () => { fillNeeded(item); render(); plSheet?.render(); } });
     return PL;
   }
   function openPlate(item) {
     const pl = placementOf(item);
     plSheet = openPlacement(pl, {
       bed: bedOf, color: placeColor,
+      heads: [0, 1, 2, 3].map((i) => ({ index: i, label: `${i + 1}${F.filaments[i] ? ` ${F.filaments[i].type}` : ''}` })),
       models: () => (library()?.items ?? []).filter((x) => x.kind === 'model' && ['stl', 'obj'].includes(x.format)),
       onDone: () => { plSheet = null; render(); },
     });
@@ -360,7 +400,7 @@ export function openSlice(itemId, { onClose }) {
     const n = PL?.P.objects.length ?? 1;
     const bad = custom ? PL.problems() : new Set();
     return ui.panel('Auf der Platte', 'grid',
-      custom && h('div', { class: 'pm-mini' }, bedMap(PL, { bed: bedOf(), color: placeColor() })),
+      custom && h('div', { class: 'pm-mini' }, bedMap(PL, { bed: bedOf(), color: placeColor })),
       h('button', { type: 'button', class: 'prow x-open', onclick: () => openPlate(item) },
         h('span', { class: 't-body grow' }, custom ? 'Anordnung bearbeiten' : 'Verschieben, drehen, hinlegen …'),
         h('span', { class: 't-body secondary' }, custom ? `${n} ${n === 1 ? 'Objekt' : 'Objekte'}` : ''),
@@ -452,7 +492,7 @@ export function openSlice(itemId, { onClose }) {
           : ui.button('Zur Bibliothek', { prominent: true, size: 'large', wide: true, onClick: () => { location.hash = '#/bibliothek'; } }));
     }
     const other = Object.values(store.features.sliceJobs).some((j) => ACTIVE.includes(j.state) && j.id !== jobId);
-    const tooMany = is3mf(item) && (item.projectFilaments?.length ?? 0) > 4;
+    const tooMany = false;   // more colours than heads: several colours share a head (filament map)
     return h('div', { class: 'bar-content' },
       other && h('p', { class: 'note-line' }, icon('info'), h('span', null, 'Es wird schon ein Modell in der Cloud geslict. Bitte warten, bis es fertig ist.')),
       h('p', { class: 't-caption secondary' }, `Druckt mit ${matText(item)}`),

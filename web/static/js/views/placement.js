@@ -42,7 +42,7 @@ function inside(pt, P) {
 }
 
 /** Placement state of one slice sheet. `bed()` → [x, y], `item` the model of the sheet, `onChange()` after changes. */
-export function createPlacement({ item, bed, supportAngle = 30, onChange }) {
+export function createPlacement({ item, bed, supportAngle = 30, head = () => 0, onChange }) {
   let worker = null;
   let seq = 0;
   let nextKey = 1;
@@ -89,7 +89,7 @@ export function createPlacement({ item, bed, supportAngle = 30, onChange }) {
   function add(it, at = null) {
     load(it);
     const [bx, by] = bed();
-    const o = { key: nextKey++, itemId: it.id, name: it.name, M: [...IDENTITY], x: at?.[0] ?? bx / 2, y: at?.[1] ?? by / 2, hull: null, size: null, req: 0 };
+    const o = { key: nextKey++, itemId: it.id, name: it.name, head: head(), M: [...IDENTITY], x: at?.[0] ?? bx / 2, y: at?.[1] ?? by / 2, hull: null, size: null, req: 0 };
     P.objects.push(o);
     P.selected = o.key;
     requestHull(o);
@@ -105,6 +105,8 @@ export function createPlacement({ item, bed, supportAngle = 30, onChange }) {
     selected: sel,
     select(key) { P.selected = key; onChange(); },
     move(o, dx, dy) { o.x += dx; o.y += dy; changed(o); },
+    setHead(o, hd) { o.head = hd; P.custom = true; onChange(); },
+    heads() { return [...new Set(P.objects.map((o) => o.head ?? 0))]; },
     moveTo(o, x, y) { o.x = x; o.y = y; changed(o); },
     center(o) { const [bx, by] = bed(); o.x = bx / 2; o.y = by / 2; changed(o); },
     rotate(o, deg) { o.M = clean(mul(rotZ(deg), o.M)); changed(o, true); },
@@ -148,9 +150,9 @@ export function createPlacement({ item, bed, supportAngle = 30, onChange }) {
     ready() { return P.objects.every((o) => o.hull); },
     body() {
       if (!P.custom) return null;
-      return { objects: P.objects.map((o) => ({ itemId: o.itemId, matrix: o.M, x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100 })) };
+      return { objects: P.objects.map((o) => ({ itemId: o.itemId, matrix: o.M, x: Math.round(o.x * 100) / 100, y: Math.round(o.y * 100) / 100, head: o.head ?? 0 })) };
     },
-    signature() { return P.custom ? JSON.stringify(P.objects.map((o) => [o.itemId, o.M, Math.round(o.x * 10), Math.round(o.y * 10)])) : ''; },
+    signature() { return P.custom ? JSON.stringify(P.objects.map((o) => [o.itemId, o.M, Math.round(o.x * 10), Math.round(o.y * 10), o.head ?? 0])) : ''; },
     hit(pt) { for (let i = P.objects.length - 1; i >= 0; i--) { const poly = abs(P.objects[i]); if (poly.length >= 3 && inside(pt, poly)) return P.objects[i]; } return null; },
     close() { worker?.terminate(); worker = null; },
   };
@@ -216,7 +218,7 @@ export function bedMap(pl, { bed, color, interactive = false, onSelect, onDrop, 
     return svg('polygon', {
       points: pts.map(([x, y]) => `${x.toFixed(2)},${(by - y).toFixed(2)}`).join(' '),
       class: ['pm-obj', selected ? 'selected' : '', bad.has(o.key) ? 'bad' : ''].join(' ').trim(), 'data-obj': String(o.key),
-      fill: color,
+      fill: typeof color === 'function' ? color(o) : color,
     });
   });
   const map = svg('svg', { class: `pm-map${interactive ? ' interactive' : ''}${cls ? ` ${cls}` : ''}`, viewBox: `-2 -2 ${bx + 4} ${by + 4}`,
@@ -269,7 +271,7 @@ function attachDrag(svg, pl, { by, onSelect, onDrop }) {
 
 // ---------- sheet ----------
 
-export function openPlacement(pl, { bed, color, models, onDone }) {
+export function openPlacement(pl, { bed, color, models, heads = [], onDone }) {
   let closed = false;
   let step = 10;
   const sheet = ui.presentSheet({ label: 'Auf der Platte', onDismiss: () => close() });
@@ -287,6 +289,9 @@ export function openPlacement(pl, { bed, color, models, onDone }) {
     const parts = [
       h('div', { class: 'prow' }, h('span', { class: 't-headline grow ellipsis' }, o.name),
         h('span', { class: 't-caption secondary num' }, o.size ? `${o.size.map((v) => String(v).replace('.', ',')).join(' × ')} mm` : '…')),
+      heads.length > 1 && h('div', { class: 'prow' }, h('span', { class: 't-body grow' }, 'Druckt mit'),
+        ui.segmented(heads.map((x) => ({ value: x.index, label: x.label })), o.head ?? 0, (v) => pl.setHead(o, v), { label: 'Druckkopf' })),
+      heads.length > 1 && h('p', { class: 't-caption secondary' }, 'Zweifarbig: z. B. Schrift-Einleger auf Kopf 3 (Glow), Körper auf Kopf 1 – an dieselbe Stelle legen.'),
       h('div', { class: 'pm-sub' }, 'Position'),
       h('div', { class: 'prow' }, h('span', { class: 't-body num grow' }, `X ${o.x.toFixed(1).replace('.', ',')} · Y ${o.y.toFixed(1).replace('.', ',')} mm`),
         ui.segmented([{ value: 1, label: '1 mm' }, { value: 10, label: '10 mm' }], step, (v) => { step = v; render(); }, { label: 'Schrittweite' })),

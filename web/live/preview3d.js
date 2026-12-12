@@ -281,13 +281,20 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     return -1;
   }
 
+  let only = false;   // show just the chosen layer (layer slider "Nur diese Schicht")
   function applyLayer(c) {
     cur = c;
     if (!data) return;
     const total = data.segmentCount * 2;
     const printed = c < 0 ? 0 : (c + 1 < data.layerCount ? data.layerSeg[c + 1] * 2 : total);
-    gPrinted.setDrawRange(0, printed);
-    gGhost.setDrawRange(printed, total - printed);
+    if (only && c >= 0) {
+      const start = data.layerSeg[c] * 2;
+      gPrinted.setDrawRange(start, printed - start);
+      gGhost.setDrawRange(0, 0);
+    } else {
+      gPrinted.setDrawRange(0, printed);
+      gGhost.setDrawRange(printed, total - printed);
+    }
     requestRender();
   }
 
@@ -362,6 +369,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     get layer() { return cur; },
     // {layer (1-based), z, progress} → highlights everything up to the current layer.
     setProgress(state) { const c = layerFor(state); if (c !== cur || !data) applyLayer(c); return c; },
+    setOnly(v) { if (only !== !!v) { only = !!v; applyLayer(cur); } },
     setColors(primary, heads = null) { applyColors(primary, heads); },
     setTheme({ ghost, ghostOpacity, plate, plateOpacity, grid, gridOpacity } = {}) {
       if (ghost) ghostMat.color.set(ghost);

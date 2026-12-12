@@ -69,6 +69,18 @@ def running(s) -> bool:
     return s is not None and s.state in ("printing", "paused") and not s.isIdle
 
 
+def where(s) -> str:
+    """Where a print stopped: layer, progress and print time, as far as the printer tells."""
+    parts = []
+    if getattr(s, "currentLayer", None) and getattr(s, "totalLayers", None):
+        parts.append(f"bei Schicht {s.currentLayer} von {s.totalLayers}")
+    if getattr(s, "progress", None) is not None:
+        parts.append(f"{round(s.progress * 100)} %")
+    if getattr(s, "printDuration", None):
+        parts.append(f"nach {fmt_duration(s.printDuration)} Druckzeit")
+    return ", ".join(parts) or "Zeitpunkt unbekannt"
+
+
 class HeaterWatch:
     """One heater: armed once it was within ±10 °C of the target since the last target change."""
 
@@ -184,11 +196,15 @@ class PrinterWatch:
                     out.append(self._alert("filament", "Filamentproblem",
                                            f"{message.strip()} Der Druck wurde angehalten.", prev))
                 else:
-                    out.append(self._alert("error", "Druckfehler", message.strip() or "Der Drucker meldet einen Fehler.",
-                                           prev))
+                    out.append(self._alert("error", "Druckfehler", (message.strip() or "Der Drucker meldet einen Fehler.")
+                                           + f" ({where(prev)})", prev))
             elif s.state == "cancelled":
+                own = last_command is not None and last_command[0] == "cancel" and now - last_command[1] <= OWN_COMMAND_WINDOW
+                who = "über MakerSlice" if own else "am Drucker, über die Snapmaker-App oder durch die Firmware"
                 out.append(self._alert("cancelled", "Druck abgebrochen",
-                                       f"Der Druck „{self._file(prev)}“ wurde abgebrochen.", prev))
+                                       f"Der Druck „{self._file(prev)}“ wurde {who} abgebrochen – {where(prev)}."
+                                       + (f" Meldung des Druckers: {message.strip()[:300]}" if message and message.strip() else "")
+                                       + ("" if own else " Gründe im Protokoll („Protokoll & Fehler“) direkt davor."), prev))
             elif s.state == "complete":
                 out.append(self._alert("finished", "Druck fertig",
                                        f"Der Druck „{self._file(prev)}“ ist fertig ({fmt_duration(prev.printDuration)}). "
