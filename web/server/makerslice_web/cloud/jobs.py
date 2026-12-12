@@ -202,7 +202,8 @@ class SliceManager:
         sh = body.get("supportHead")
         if sh is not None and (not isinstance(sh, int) or isinstance(sh, bool) or not 0 <= sh <= 3):
             raise invalid("Ungültiger Kopf für die Stützen.", "supportHead")
-        s["supportHead"] = sh if sh is not None and s.get("support", "off") != "off" and sh != head else None
+        # contact layer of the supports from another head; a multi-colour 3MF may use one of its own heads for it
+        s["supportHead"] = sh if sh is not None and s.get("support", "off") != "off" and (sh != head or not is_mesh) else None
         plate = body.get("plate", 1) if not is_mesh else 1
         if plate is None:
             plate = 1
@@ -237,7 +238,7 @@ class SliceManager:
             pf = it.get("projectFilaments") or []
             # colours no part of the file uses (marked at import) need no head
             live = [h for i, h in enumerate(fmap) if not (i < len(pf) and isinstance(pf[i], dict) and pf[i].get("unused"))]
-            printing = set(live or fmap) or {0}
+            printing = (set(live or fmap) or {0}) | ({s["supportHead"]} if s["supportHead"] is not None else set())
             used = max(printing) + 1
 
         def valid(f) -> bool:

@@ -200,7 +200,8 @@ export function openSlice(itemId, { onClose }) {
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
   function needed(item) {
     const placed = !is3mf(item) && PL?.P.custom ? PL.heads() : [];
-    const n = is3mf(item) ? Math.max(...liveMap(item)) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
+    const sh = F.support !== 'off' && F.supportHead != null ? F.supportHead : 0;
+    const n = is3mf(item) ? Math.max(...liveMap(item), sh) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
     return [0, 1, 2, 3].filter((i) => i < n);
   }
   // Heads the file's colours print with – colour slots no part uses (marked by the server) do not count.
@@ -210,7 +211,7 @@ export function openSlice(itemId, { onClose }) {
     return m.length ? m : fmapOf(item);
   }
   function used(item) {
-    if (is3mf(item)) return [...new Set(liveMap(item))].sort();
+    if (is3mf(item)) return [...new Set([...liveMap(item), ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
     const heads = PL?.P.custom ? PL.heads() : [F.head];
     return [...new Set([...heads, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
   }
@@ -288,7 +289,7 @@ export function openSlice(itemId, { onClose }) {
       quality: F.quality, wallLoops: F.wallLoops, infillDensity: F.infillDensity, infillPattern: F.infillPattern,
       support: F.support, brim: F.brim, plateType: F.plateType, arrange: is3mf(item) ? F.arrange : null,
       head: is3mf(item) ? 0 : F.head,
-      supportHead: !is3mf(item) && F.support !== 'off' ? F.supportHead ?? null : null,
+      supportHead: F.support !== 'off' ? F.supportHead ?? null : null,
       filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
       filamentMap: is3mf(item) && (item.projectFilaments?.length ?? 0) > 0 ? fmapOf(item) : undefined,
       options: Object.keys(F.options).length ? { ...F.options } : undefined,
@@ -379,10 +380,11 @@ export function openSlice(itemId, { onClose }) {
 
   // Contact layer of the supports from another head (e.g. PLA under PETG): only with supports and another loaded head.
   function supportMaterial(item) {
-    if (F.support === 'off' || is3mf(item)) return null;
-    const others = [0, 1, 2, 3].filter((i) => i !== F.head && F.filaments[i]);
+    if (F.support === 'off') return null;
+    // multi-colour 3MF: any loaded head (also one that prints a colour); single model: the other heads
+    const others = [0, 1, 2, 3].filter((i) => (is3mf(item) || i !== F.head) && F.filaments[i]);
     if (!others.length) return null;
-    const opts = [{ id: 'same', name: `Gleiches Material (${F.filaments[F.head]?.type ?? '–'})` },
+    const opts = [{ id: 'same', name: is3mf(item) ? 'Wie das jeweilige Teil' : `Gleiches Material (${F.filaments[F.head]?.type ?? '–'})` },
       ...others.map((i) => ({ id: String(i), name: `Kontaktschicht aus Kopf ${i + 1}: ${F.filaments[i].type}` }))];
     return picker('supportHead', 'Stütz-Material', F.supportHead == null ? 'same' : String(F.supportHead), opts,
       (v) => { F.supportHead = v === 'same' ? null : Number(v); render(); });
