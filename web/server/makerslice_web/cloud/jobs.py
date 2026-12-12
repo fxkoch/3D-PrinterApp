@@ -219,8 +219,9 @@ class SliceManager:
         if not isinstance(fils, list) or len(fils) > 4:
             raise invalid("Bitte die Filamente wählen.", "filaments")
         if is_mesh:
-            used = max([head, s["supportHead"] if s["supportHead"] is not None else 0]
-                       + [o["head"] for o in placement or []]) + 1
+            printing = {head, *([s["supportHead"]] if s["supportHead"] is not None else []),
+                        *(o["head"] for o in placement or [])}
+            used = max(printing) + 1
         else:
             colours = len(it.get("projectFilaments") or [])
             fmap = body.get("filamentMap")
@@ -234,14 +235,22 @@ class SliceManager:
                 raise invalid("Ungültige Zuordnung der Farben zu den Köpfen.", "filamentMap")
             s["filamentMap"] = fmap if fmap != list(range(colours)) else None
             used = max([0] + fmap) + 1
+            printing = set(fmap) or {0}
+
+        def valid(f) -> bool:
+            return isinstance(f, dict) and f.get("type") in orcajob.MATERIALS and isinstance(f.get("color"), str) \
+                and bool(orcajob.COLOR_RE.match(f["color"]))
         chosen = []
         for k in range(used):
             f = fils[k] if k < len(fils) else None
-            if not isinstance(f, dict) or f.get("type") not in orcajob.MATERIALS or not isinstance(f.get("color"), str) \
-                    or not orcajob.COLOR_RE.match(f["color"]):
+            if k in printing and not valid(f):
                 raise invalid("Bitte für jeden genutzten Kopf ein Material wählen.", "filaments")
-            chosen.append({"type": f["type"], "color": f["color"]})
-        s["filaments"] = chosen
+            chosen.append({"type": f["type"], "color": f["color"]} if k in printing else None)
+        # Heads that print nothing still need a filament slot for the slicer: a copy of a printing head's material, never
+        # whatever happens to be loaded there (ASA in an unused head must not show up in temperatures or the name).
+        first = next(c for c in chosen if c)
+        s["filaments"] = [c or dict(first) for c in chosen]
+        s["printingHeads"] = sorted(printing)
         pid = body.get("printerId")
         if pid is not None and not (isinstance(pid, str) and re.match(r"^[0-9A-F-]{36}$", pid)):
             raise invalid("Ungültiger Drucker.", "printerId")
@@ -405,7 +414,7 @@ class SliceManager:
                                  "unten) oder die Platte in zwei Drucke teilen.")
                 elif changes:
                     tips.append(f"{changes} Kopfwechsel")
-            mats = sorted({f["type"] for f in s["filaments"]}) if it["format"] not in ("stl", "obj") else \
+            mats = sorted({s["filaments"][h]["type"] for h in s["printingHeads"]}) if it["format"] not in ("stl", "obj") else \
                 sorted({s["filaments"][h]["type"] for h in used}) if s.get("placement") else [s["filaments"][s["head"]]["type"]]
             name, file_name = orcajob.result_name(it["name"], s["quality"], "+".join(mats))
             grams = None
