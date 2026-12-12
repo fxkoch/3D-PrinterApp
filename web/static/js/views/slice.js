@@ -23,6 +23,9 @@ const printersOf = (model) => store.printers.filter((p) => p.model === model);
 const isOnline = (p) => !!(store.states[p.id]?.online && store.states[p.id]?.status);
 
 // Printer types are free text ("PLA+", "PETG-HF") – map them onto the cloud materials.
+// In the narrow head buttons: "PLA-Glow" → "Glow" (wrapped and overlapped the hint below on phones).
+const shortType = (t) => String(t ?? '').replace(/^PLA-Glow$/i, 'Glow');
+
 function normalizeType(t) {
   const mats = cloud()?.materials ?? ['PLA'];
   const u = String(t ?? '').trim().toUpperCase();
@@ -114,9 +117,15 @@ export function openSlice(itemId, { onClose }) {
     const map = pf.map((x, i) => (i < 4 ? i : 0));
     if (!loaded.some(Boolean) || pf.length > 4) return map;
     const taken = new Set();
+    // Material only (part named "Glow PLA", no colour): the first free head with that material.
+    pf.forEach((x, i) => {
+      if (x.unused || rgb(x.color) || !x.type) return;
+      const k = loaded.findIndex((f, j) => f && !taken.has(j) && f.type === normalizeType(x.type));
+      if (k >= 0) { map[i] = k; taken.add(k); }
+    });
     pf.forEach((x, i) => {
       const c = rgb(x.color);
-      if (!c) return;
+      if (!c || x.unused) return;
       let best = null, bestD = Infinity;
       loaded.forEach((f, k) => {
         if (!f || taken.has(k)) return;
@@ -357,13 +366,13 @@ export function openSlice(itemId, { onClose }) {
           pf.map((x, i) => x.unused ? null : h('div', { class: 'prow tight' },
             ui.swatch(null, { color: x.color, small: true }),
             h('span', { class: 't-body grow' }, `Farbe ${i + 1}${x.type ? ` (${x.type})` : ''}`),
-            ui.segmented([0, 1, 2, 3].map((k) => ({ value: k, label: `${k + 1}${F.filaments[k] ? ` ${F.filaments[k].type}` : ''}` })), map[i],
+            ui.segmented([0, 1, 2, 3].map((k) => ({ value: k, label: `${k + 1}${F.filaments[k] ? ` ${shortType(F.filaments[k].type)}` : ''}` })), map[i],
               (v) => { F.fmap = map.map((m, j) => (j === i ? v : m)); fillNeeded(item); render(); }, { label: `Kopf für Farbe ${i + 1}` }))),
           h('p', { class: 't-caption secondary' }, 'Vorgeschlagen nach Farbe und Material der eingelegten Filamente. Mehrere Farben dürfen sich einen Kopf teilen.')));
       }
     } else {
       parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
-        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: `${i + 1}${F.filaments[i] ? ` ${F.filaments[i].type}` : ''}` })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
+        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: `${i + 1}${F.filaments[i] ? ` ${shortType(F.filaments[i].type)}` : ''}` })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
     }
     return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);
   }
@@ -456,7 +465,7 @@ export function openSlice(itemId, { onClose }) {
     const pl = placementOf(item);
     plSheet = openPlacement(pl, {
       bed: bedOf, color: placeColor,
-      heads: [0, 1, 2, 3].map((i) => ({ index: i, label: `${i + 1}${F.filaments[i] ? ` ${F.filaments[i].type}` : ''}` })),
+      heads: [0, 1, 2, 3].map((i) => ({ index: i, label: `${i + 1}${F.filaments[i] ? ` ${shortType(F.filaments[i].type)}` : ''}` })),
       models: () => (library()?.items ?? []).filter((x) => x.kind === 'model' && ['stl', 'obj'].includes(x.format)),
       onDone: () => { plSheet = null; render(); },
     });

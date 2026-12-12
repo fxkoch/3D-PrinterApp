@@ -144,8 +144,10 @@ def inspect(path: Path, fmt: str) -> dict:
         # filaments, so a two-colour model is sliced with two heads instead of one.
         nums = [int(n) for n in re.findall(rb'key="extruder" value="(\d+)"', model_settings) if 0 < int(n) <= 16]
         if nums and max(nums) > 1:
-            # slots no part uses (extruders 1 and 3 → slot 2 empty) are marked: they need no head and no material
-            filaments = [{"type": None, "color": None, **({} if k + 1 in nums else {"unused": True})}
+            # slots no part uses (extruders 1 and 3 → slot 2 empty) are marked: they need no head and no material;
+            # part names like "Schwarz PETG" / "Glow PLA" give material and colour for the head suggestion
+            hints = part_hints(model_settings)
+            filaments = [{**hints.get(k + 1, {"type": None, "color": None}), **({} if k + 1 in nums else {"unused": True})}
                          for k in range(max(nums))]
     sliced = [p for p in plates if p["hasGcode"]]
     if not sliced and not plates and model_settings:
@@ -160,6 +162,36 @@ def inspect(path: Path, fmt: str) -> dict:
         out["estimate"] = _estimate(sliced[0].get("seconds"), None, None)
     else:
         out["kind"] = "project"
+    return out
+
+
+_COLOR_WORDS = {"schwarz": "#1A1A1A", "black": "#1A1A1A", "weiß": "#F5F5F5", "weiss": "#F5F5F5", "white": "#F5F5F5",
+                "rot": "#D32F2F", "red": "#D32F2F", "grün": "#2E7D32", "gruen": "#2E7D32", "green": "#2E7D32",
+                "blau": "#1565C0", "blue": "#1565C0", "gelb": "#FBC02D", "yellow": "#FBC02D", "orange": "#EF6C00",
+                "grau": "#808080", "grey": "#808080", "gray": "#808080", "silber": "#C0C0C0", "silver": "#C0C0C0",
+                "gold": "#C9A227", "lila": "#7B1FA2", "violett": "#7B1FA2", "purple": "#7B1FA2", "pink": "#E91E63",
+                "braun": "#6D4C41", "brown": "#6D4C41", "transparent": "#E0F7FA", "natur": "#EFE6D2"}
+
+
+def part_hints(model_settings: bytes) -> dict[int, dict]:
+    """Material and colour per extruder from the part names of a 3MF (OpenSCAD and similar tools name parts after
+    their filament): {extruder: {"type": "PETG" | None, "color": "#…" | None}} – only where a name says something."""
+    out: dict[int, dict] = {}
+    text = model_settings.decode("utf-8", "replace")
+    for m in re.finditer(r'<part\b[^>]*>(.*?)</part>', text, re.S):
+        body = m.group(1)
+        name = re.search(r'key="name" value="([^"]*)"', body)
+        ext = re.search(r'key="extruder" value="(\d+)"', body)
+        if not name or not ext:
+            continue
+        words = re.findall(r"[a-zäöüß]+", name.group(1).lower())
+        typ = "PLA-Glow" if "glow" in words else next(
+            (t for t in ("PETG", "PLA", "ASA", "ABS", "TPU", "PC", "PA") if t.lower() in words), None)
+        color = next((_COLOR_WORDS[w] for w in words if w in _COLOR_WORDS), None)
+        if typ or color:
+            cur = out.setdefault(int(ext.group(1)), {"type": None, "color": None})
+            cur["type"] = cur["type"] or typ
+            cur["color"] = cur["color"] or color
     return out
 
 

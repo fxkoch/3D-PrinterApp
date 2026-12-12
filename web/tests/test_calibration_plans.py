@@ -286,3 +286,16 @@ class RemapExtruderTests(unittest.TestCase):
         with zipfile.ZipFile(out) as z:
             self.assertEqual(z.getinfo("3D/3dmodel.model").compress_type, zipfile.ZIP_DEFLATED)
             self.assertIn(b'value="4"', z.read("Metadata/model_settings.config"))
+
+
+class PartHintTests(unittest.TestCase):
+    def test_material_and_colour_from_part_names(self):
+        from makerslice_web.library.store import part_hints
+        cfg = b'''<config><object id="3"><part id="1" subtype="normal_part"><metadata key="name" value="Schwarz PETG"/>
+<metadata key="extruder" value="1"/></part><part id="2" subtype="normal_part"><metadata key="name" value="Glow PLA"/>
+<metadata key="extruder" value="3"/></part><part id="4"><metadata key="name" value="Teil 7"/>
+<metadata key="extruder" value="2"/></part></object></config>'''
+        h = part_hints(cfg)
+        self.assertEqual(h[1], {"type": "PETG", "color": "#1A1A1A"})
+        self.assertEqual(h[3], {"type": "PLA-Glow", "color": None})
+        self.assertNotIn(2, h, "a name without material or colour gives no hint")
