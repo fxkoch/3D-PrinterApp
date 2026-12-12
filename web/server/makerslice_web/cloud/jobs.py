@@ -359,6 +359,9 @@ class SliceManager:
             await gh.ensure_jobs_branch(branch)
             await gh.dispatch(job.id, branch)
             (model_path, model_name), touching = await prep[0], await prep[1]
+            if it["format"] == "3mf" and not s.get("arrange") and not s.get("placement"):
+                # keep a 3MF's own layout only if it is on this bed (OpenSCAD exports lie around 0/0)
+                s["keepPositions"] = await asyncio.to_thread(on_bed, model_path, orcajob.BED[s["printerModel"]])
             calib = s.get("calibration")
             used = sorted({o["head"] for o in s["placement"]}) if s.get("placement") else \
                 [s["head"]] if it["format"] in ("stl", "obj") else list(range(len(s["filaments"])))
@@ -622,3 +625,31 @@ def touching_extruders(path: Path) -> set[int] | None:
         return None
     low = min(mins.values())
     return {part_ext[o] for o, zmin in mins.items() if o in part_ext and zmin <= low + 0.05} or None
+
+
+def on_bed(path: Path, bed: tuple[float, float]) -> bool:
+    """True when every mesh vertex of a plain 3MF lies on the bed (0…width, 0…depth) – then OrcaSlicer may keep the
+    layout. Projects with their own settings (Bambu Studio / Orca) and build transforms are left to Orca (False).
+    Read line by line: plates of 100+ MB stay within the service's memory."""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "Metadata/project_settings.config" in names or any(n.startswith("3D/Objects/") for n in names):
+                return False
+            x0 = y0 = float("inf")
+            x1 = y1 = float("-inf")
+            with z.open("3D/3dmodel.model") as raw:
+                for line in io.TextIOWrapper(raw, encoding="utf-8", errors="replace"):
+                    if "<vertex " in line:
+                        mx = re.search(r' x="([-0-9.eE+]+)"', line)
+                        my = re.search(r' y="([-0-9.eE+]+)"', line)
+                        if mx and my:
+                            x, y = float(mx.group(1)), float(my.group(1))
+                            x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), max(y1, y)
+                    elif "<item " in line and "transform=" in line:
+                        return False
+    except (OSError, zipfile.BadZipFile, KeyError, ValueError):
+        return False
+    return x0 >= 0 and y0 >= 0 and x1 <= bed[0] and y1 <= bed[1]

@@ -299,3 +299,24 @@ class PartHintTests(unittest.TestCase):
         self.assertEqual(h[1], {"type": "PETG", "color": "#1A1A1A"})
         self.assertEqual(h[3], {"type": "PLA-Glow", "color": None})
         self.assertNotIn(2, h, "a name without material or colour gives no hint")
+
+
+class OnBedTests(unittest.TestCase):
+    def test_keep_layout_only_when_on_the_bed(self):
+        import tempfile
+        import zipfile
+        from pathlib import Path
+        from makerslice_web.cloud.jobs import on_bed
+        d = Path(tempfile.mkdtemp())
+
+        def mk(name, pts, extra=None):
+            p = d / name
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("3D/3dmodel.model", "".join(f'<vertex x="{x}" y="{y}" z="0"/>\n' for x, y in pts))
+                for k, v in (extra or {}).items():
+                    z.writestr(k, v)
+            return p
+        self.assertTrue(on_bed(mk("a.3mf", [(10, 10), (260, 250)]), (270.0, 270.0)))
+        self.assertFalse(on_bed(mk("b.3mf", [(-14, -15), (14, 15)]), (270.0, 270.0)), "OpenSCAD: around 0/0")
+        self.assertFalse(on_bed(mk("c.3mf", [(10, 10)], {"Metadata/project_settings.config": "{}"}), (270.0, 270.0)),
+                         "projects are left to Orca")

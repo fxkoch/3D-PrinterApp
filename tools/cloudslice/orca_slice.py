@@ -304,9 +304,15 @@ def main() -> int:
     produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)
     # Projects from MakerWorld / Bambu Studio are placed for another bed (or another plate of a multi-plate
     # project): Orca then finds nothing inside the U1's print volume. Arrange them on this bed and try once more.
-    if not produced and "fully inside the print volume" in proc.stdout and not job.get("arrange"):
+    # "return -50" = no object on the plate at all (a 3MF from OpenSCAD lies around 0/0 when kept in place).
+    outside = "fully inside the print volume" in proc.stdout or "return -50" in proc.stdout
+    if not produced and outside and not job.get("arrange"):
         print("Objekte liegen außerhalb der Druckplatte – ordne sie neu an und versuche es erneut.", flush=True)
-        retry = cmd[:1] + ["--arrange", "1", "--allow-rotations"] + cmd[1:]
+        base = cmd[:]
+        if "--arrange" in base:                       # drop "--arrange 0" – the later flag would win
+            i = base.index("--arrange")
+            del base[i:i + 2]
+        retry = base[:1] + ["--arrange", "1", "--allow-rotations"] + base[1:]
         proc = run(retry)
         log += "\n--- retry with --arrange 1 --allow-rotations ---\n" + proc.stdout
         produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)

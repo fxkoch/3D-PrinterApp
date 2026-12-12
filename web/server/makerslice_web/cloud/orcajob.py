@@ -195,7 +195,7 @@ def manifest(s: dict, *, name: str, model: str, plate: int, arrange: bool, filam
         "printer": s["printerModel"], "name": name, "model": model, "plate": plate, "arrange": arrange,
         # placed on the page, or a 3MF sliced without "anordnen": Orca must not rearrange it (it does for 3MF files
         # from other programs unless --arrange 0 is given – dense giveaway plates came out rearranged)
-        "keepPositions": bool(s.get("placement")) or not arrange,
+        "keepPositions": bool(s.get("placement")) or bool(s.get("keepPositions")),
         "process": {**process, **(process_extra or {})},
         # U1: Auto Lift trips the XY travel limit (error 0003-0522-000x-0013) – community and Snapmaker advice.
         # Snapmaker Orca (start G-code 2026-01-28) measures the bed with 11 × 11 points, the OrcaSlicer profile with 6 × 6.
