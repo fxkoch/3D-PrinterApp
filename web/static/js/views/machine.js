@@ -394,6 +394,62 @@ function choice(options, value, onPick) {
 
 export const hasCare = (printer, st) => !!(st?.capabilities?.filament || st?.capabilities?.autoCalibrate || CLOUD_PRINTERS.includes(printer.model));
 
+// ---------- "Zu tun": what is needed or recommended now, with a jump to the place where it is done ----------
+const ABRASIVE = /glow|cf|gf|marble/i;
+export function todoPanel(printer, st) {
+  const s = st.status;
+  if (!s) return null;
+  const items = [];   // {level: 'problem' | 'warning' | 'tip', title, detail, go}
+  const go = (id) => () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const sp = st.startPrefs ?? {};
+  for (const h_ of sp.uncalibrated ?? []) {
+    items.push({ level: 'problem', title: `Kopf ${h_ + 1}: Düsenversatz messen`, go: go('care-auto'),
+      detail: 'Neue Düse – ohne Messung liegen bei Mehrfarb-Drucken die Farben versetzt. Druckplatte abnehmen, dann „Automatisch kalibrieren → Düsenversatz“.' });
+  }
+  const fil = s.filaments ?? [];
+  fil.forEach((f, k) => {
+    const type = `${f?.type ?? ''} ${f?.subType ?? ''}`;
+    if (f?.present && ABRASIVE.test(type) && !(sp.hardened ?? []).includes(k)) {
+      items.push({ level: 'warning', title: `Kopf ${k + 1}: abrasives Filament in normaler Düse`, go: null,
+        detail: `${f.displayName || type.trim()} schleift Messing/Edelstahl schnell aus. Gehärtete Düse einsetzen und auf der Druckerseite unter „Vor jedem Druck → Gehärtete Düse“ markieren.` });
+    }
+  });
+  const d = calData();
+  const pend = (d?.pending ?? []).filter((x) => x.printerModel === printer.model);
+  for (const t of pend) items.push({ level: 'warning', title: `Testdruck auswerten: ${t.material}`, go: go('care-filcal'), detail: 'Beste Stufe wählen und speichern – dann gilt der Wert bei jedem Slicen.' });
+  if (d) {
+    const saved = d.results?.[printer.model] ?? {};
+    const mats = [...new Set(fil.filter((f) => f?.present && f.type).map((f) => f.type.toUpperCase()))];
+    const raw = mats.filter((m) => !Object.keys(saved).some((x) => x.toUpperCase() === m && Object.keys(saved[x] ?? {}).length));
+    if (raw.length) items.push({ level: 'tip', title: `${raw.join(', ')}: noch nicht kalibriert`, go: go('care-filcal'),
+      detail: 'Für die besten Ergebnisse je Material einmal Temperatur- und Flusstest drucken (je ca. 15–25 min). Danach stimmt jeder Druck mit diesem Filament.' });
+  }
+  const hum = Math.max(-1, ...(s.ace?.units ?? []).filter((u) => u.connected && u.humidity != null).map((u) => u.humidity));
+  if (hum > 40 && fil.some((f) => f?.present && /^(PETG|TPU|PA|PC)/i.test(f.type ?? ''))) {
+    items.push({ level: 'warning', title: `${Math.round(hum)} % Feuchte im ACE`, go: go('care-fil'), detail: 'PETG nimmt Wasser auf (Fäden, Bläschen, spröde). 4 h bei 65 °C trocknen.' });
+  }
+  for (const m of (st.maintenance ?? []).filter((x) => x.due)) items.push({ level: 'warning', title: m.title, detail: m.detail, go: go('care-maint') });
+  const unknown = fil.map((f, k) => (f?.present && !(st.spools?.[k]?.grams != null) ? k + 1 : null)).filter(Boolean);
+  if (unknown.length && st.spools) items.push({ level: 'tip', title: `Füllstand eintragen: Kopf ${unknown.join(', ')}`, go: go('care-spool'), detail: 'Dann warnt MakerSlice vor einem Druck, der eine Rolle leer laufen ließe.' });
+  if (s.defect && !s.defect.main) items.push({ level: 'tip', title: 'Kamera-KI ist aus', go: go('care-ai'), detail: 'Sie erkennt Spaghetti und eine nicht leere Platte und pausiert rechtzeitig.' });
+  const LV = { problem: ['c-red', 'xmark-circle-fill'], warning: ['c-orange', 'warn-fill'], tip: ['c-accent', 'info'] };
+  const order = { problem: 0, warning: 1, tip: 2 };
+  items.sort((a, b) => order[a.level] - order[b.level]);
+  return ui.panel('Zu tun', 'list-rect', items.length
+    ? items.map((x) => h('div', { class: 'fc-row' }, icon(LV[x.level][1], LV[x.level][0]),
+      h('div', { class: 'grow' }, h('div', { class: 't-subheadline w600' }, x.title), h('div', { class: 't-footnote secondary' }, x.detail)),
+      x.go && ui.plain('Hin', { cls: 't-footnote', onClick: x.go })))
+    : [h('p', { class: 't-footnote c-green' }, icon('check-circle-fill'), ' Alles erledigt – Drucker kalibriert, Rollen erfasst, nichts fällig.')]);
+}
+
+// Number of problems and warnings of "Zu tun" (tips not counted) – shown on the printer page.
+export function careTodo(printer, st) {
+  try {
+    const el = todoPanel(printer, st);
+    return el ? el.querySelectorAll('.icon.c-red, .icon.c-orange').length : 0;
+  } catch { return 0; }
+}
+
 export function careView(printer, back) {
   const st = store.states[printer.id];
   const nav = ui.navBar({ title: 'Filament & Kalibrierung', left: back });
@@ -402,5 +458,8 @@ export function careView(printer, back) {
   }
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
   return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
-    safe(spoolPanel), safe(maintenancePanel), safe(defectPanel), safe(filamentPanel), safe(filamentCalibrationPanel), safe(calibrationPanel)) };
+    safe(todoPanel),
+    h('div', { id: 'care-spool' }, safe(spoolPanel)), h('div', { id: 'care-fil' }, safe(filamentPanel)),
+    h('div', { id: 'care-auto' }, safe(calibrationPanel)), h('div', { id: 'care-filcal' }, safe(filamentCalibrationPanel)),
+    h('div', { id: 'care-maint' }, safe(maintenancePanel)), h('div', { id: 'care-ai' }, safe(defectPanel))) };
 }

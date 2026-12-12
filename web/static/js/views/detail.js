@@ -14,7 +14,7 @@ import { historyPanel } from './history.js';
 import { troubleshootPanel } from './troubleshoot.js';
 import { filamentCheckPanel } from './filamentcheck.js';
 import { sharePanel } from './share.js';
-import { hasCare } from './machine.js';
+import { hasCare, careTodo } from './machine.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
 const expandedFiles = new Set();
@@ -48,7 +48,8 @@ export function detailBody(printer) {
       'Dieser Drucker nimmt Befehle von MakerSlice erst an, wenn am Drucker der Entwicklermodus eingeschaltet ist (Einstellungen → WLAN → LAN-Modus, dann „Entwicklermodus“). Bis dahin zeigt die Seite den Status und schaltet das Licht.')));
   }
   parts.push(h('div', { class: 'linkblock' },
-    hasCare(printer, st) && h('a', { class: 'linkrow', href: `#/drucker/${printer.id}/wartung` }, icon('gauge'), h('span', null, 'Filament & Kalibrierung'), icon('chev-r', 'chev')),
+    hasCare(printer, st) && h('a', { class: 'linkrow', href: `#/drucker/${printer.id}/wartung` }, icon('gauge'), h('span', { class: 'grow' }, 'Filament & Kalibrierung'),
+      careTodo(printer, st) > 0 && h('span', { class: 'badge-count' }, `${careTodo(printer, st)} zu tun`), icon('chev-r', 'chev')),
     h('a', { class: 'linkrow', href: `#/drucker/${printer.id}/protokoll` }, icon('list-rect'), h('span', null, 'Protokoll & Fehler'), icon('chev-r', 'chev'))));
   return h('div', { class: 'stack' }, parts);
 }

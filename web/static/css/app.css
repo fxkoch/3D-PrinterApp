@@ -629,3 +629,4 @@ a.row { color: var(--label); }
 .fc-steps { margin: 4px 0 6px 1.2em; padding: 0; display: grid; gap: 4px; }
 .btn.prominent.orange { background: var(--orange); color: #fff; }
 .spool-row .spool-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.badge-count { font-size: 12px; font-weight: 600; color: #fff; background: var(--orange); border-radius: 9999px; padding: 2px 8px; margin-right: 6px; white-space: nowrap; }
