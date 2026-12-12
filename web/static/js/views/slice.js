@@ -191,11 +191,17 @@ export function openSlice(itemId, { onClose }) {
   function projectCount(item) { return Math.max(1, item.projectFilaments?.length ?? 1); }
   function needed(item) {
     const placed = !is3mf(item) && PL?.P.custom ? PL.heads() : [];
-    const n = is3mf(item) ? Math.max(...fmapOf(item)) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
+    const n = is3mf(item) ? Math.max(...liveMap(item)) + 1 : Math.max(F.head, F.support !== 'off' && F.supportHead != null ? F.supportHead : 0, ...placed) + 1;
     return [0, 1, 2, 3].filter((i) => i < n);
   }
+  // Heads the file's colours print with – colour slots no part uses (marked by the server) do not count.
+  function liveMap(item) {
+    const pf = item.projectFilaments ?? [];
+    const m = fmapOf(item).filter((_, i) => !pf[i]?.unused);
+    return m.length ? m : fmapOf(item);
+  }
   function used(item) {
-    if (is3mf(item)) return [...new Set(fmapOf(item))].sort();
+    if (is3mf(item)) return [...new Set(liveMap(item))].sort();
     const heads = PL?.P.custom ? PL.heads() : [F.head];
     return [...new Set([...heads, ...(F.support !== 'off' && F.supportHead != null ? [F.supportHead] : [])])].sort();
   }
@@ -348,7 +354,7 @@ export function openSlice(itemId, { onClose }) {
       } else {
         const map = fmapOf(item);
         parts.push(h('div', { class: 'pgroup' }, h('div', { class: 't-subheadline' }, 'Farben der Datei → Druckkopf'),
-          pf.map((x, i) => h('div', { class: 'prow tight' },
+          pf.map((x, i) => x.unused ? null : h('div', { class: 'prow tight' },
             ui.swatch(null, { color: x.color, small: true }),
             h('span', { class: 't-body grow' }, `Farbe ${i + 1}${x.type ? ` (${x.type})` : ''}`),
             ui.segmented([0, 1, 2, 3].map((k) => ({ value: k, label: `${k + 1}${F.filaments[k] ? ` ${F.filaments[k].type}` : ''}` })), map[i],

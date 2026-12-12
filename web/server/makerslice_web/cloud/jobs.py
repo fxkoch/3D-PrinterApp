@@ -234,8 +234,11 @@ class SliceManager:
                     not isinstance(k, int) or isinstance(k, bool) or not 0 <= k <= 3 for k in fmap):
                 raise invalid("Ungültige Zuordnung der Farben zu den Köpfen.", "filamentMap")
             s["filamentMap"] = fmap if fmap != list(range(colours)) else None
-            used = max([0] + fmap) + 1
-            printing = set(fmap) or {0}
+            pf = it.get("projectFilaments") or []
+            # colours no part of the file uses (marked at import) need no head
+            live = [h for i, h in enumerate(fmap) if not (i < len(pf) and isinstance(pf[i], dict) and pf[i].get("unused"))]
+            printing = set(live or fmap) or {0}
+            used = max(printing) + 1
 
         def valid(f) -> bool:
             return isinstance(f, dict) and f.get("type") in orcajob.MATERIALS and isinstance(f.get("color"), str) \

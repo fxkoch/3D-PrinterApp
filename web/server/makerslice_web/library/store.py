@@ -144,7 +144,9 @@ def inspect(path: Path, fmt: str) -> dict:
         # filaments, so a two-colour model is sliced with two heads instead of one.
         nums = [int(n) for n in re.findall(rb'key="extruder" value="(\d+)"', model_settings) if 0 < int(n) <= 16]
         if nums and max(nums) > 1:
-            filaments = [{"type": None, "color": None} for _ in range(max(nums))]
+            # slots no part uses (extruders 1 and 3 → slot 2 empty) are marked: they need no head and no material
+            filaments = [{"type": None, "color": None, **({} if k + 1 in nums else {"unused": True})}
+                         for k in range(max(nums))]
     sliced = [p for p in plates if p["hasGcode"]]
     if not sliced and not plates and model_settings:
         count = len(re.findall(rb"<plate>", model_settings))
