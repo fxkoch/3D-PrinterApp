@@ -96,12 +96,15 @@ class UploadManager:
         self._marker = asyncio.create_task(self._marker_loop())
 
     async def _marker_loop(self) -> None:
-        """upload-running in the state dir while a file goes to a printer – the deploy script waits for it (a restart
-        would break the transfer)."""
+        """upload-running in the state dir while a file goes to a printer or a printer command runs – the deploy script
+        waits for it (a restart would break the transfer or cut a calibration short)."""
         marker = self.hub.store.path.parent / "upload-running"
         while True:
             try:
-                if self._running():
+                # also long printer commands (calibration, ACE loads): a restart would cut their remaining steps off
+                # (2026-12-13: the nozzle offset calibration lost its last step and the heaters-off)
+                busy = any(getattr(rt, "busy", None) for rt in self.hub.runtimes.values())
+                if self._running() or busy:
                     if not marker.exists():
                         marker.write_text("1")
                 else:

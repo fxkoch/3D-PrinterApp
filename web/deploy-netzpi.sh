@@ -66,7 +66,7 @@ systemctl enable $UNIT >/dev/null 2>&1
 if [ "$FORCE" != 1 ]; then
   for i in \$(seq 1 270); do
     [ -f /var/lib/private/makerslice-web/slice-running.json ] || [ -f /var/lib/private/makerslice-web/upload-running ] || break
-    [ \$i = 1 ] && echo "  Slice-Job oder Übertragung läuft – Neustart wartet, bis sie fertig sind (--force: sofort)"
+    [ \$i = 1 ] && echo "  Slice-Job, Übertragung oder Druckerbefehl (z. B. Kalibrieren) läuft – Neustart wartet (--force: sofort)"
     sleep 10
   done
 fi
