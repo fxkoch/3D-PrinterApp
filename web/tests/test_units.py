@@ -438,3 +438,15 @@ class PrintMarkTests(unittest.TestCase):
         self.assertEqual(m["g3"]["state"], "printing")
         self.assertEqual(m["g4"]["state"], "cancelled")     # no estimate: counts when started after it was added
         self.assertEqual((m["m1"]["state"], m["m1"]["at"]), ("child", 1100))
+
+
+class HeadMapTests(unittest.TestCase):
+    def test_u1_head_map_and_replenished(self):
+        s = PrinterStatus()
+        s.apply_moonraker({"print_task_config": {"extruder_map_table": [0, 1, 0, 3] + [0] * 28,
+                                                 "extruders_replenished": [0, 1, 0, 3]}})
+        self.assertEqual((s.headMap, s.replenished), ([0, 1, 0, 3], [0, 1, 0, 3]))
+        self.assertNotIn("headMap", s.to_json())
+        bad = PrinterStatus()
+        bad.apply_moonraker({"print_task_config": {"extruder_map_table": [0, 9, 0, 3]}})
+        self.assertIsNone(bad.headMap)

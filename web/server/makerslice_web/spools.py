@@ -90,17 +90,78 @@ class SpoolStore:
         self.path = path
         self.data: dict[str, dict[str, dict]] = {}      # printer id -> head ("0".."3") -> {grams, setAt, used}
         self.counted: dict[str, str] = {}               # printer id -> key of the last print taken off (no double count)
+        # printer id -> the print running now: {file, grams per file tool, last progress, used per head, map, empty}
+        self.running: dict[str, dict] = {}
+        self._saved_at = 0.0
         with contextlib.suppress(OSError, ValueError):
             raw = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 self.data = {k: v for k, v in (raw.get("printers") or {}).items() if isinstance(v, dict)}
                 self.counted = {k: v for k, v in (raw.get("counted") or {}).items() if isinstance(v, str)}
+                self.running = {k: v for k, v in (raw.get("running") or {}).items()
+                                if isinstance(v, dict) and isinstance(v.get("heads"), list) and len(v["heads"]) == HEADS}
 
     def _save(self) -> None:
+        self._saved_at = time.monotonic()
         with contextlib.suppress(OSError):
             tmp = self.path.with_name(".spools.json.tmp")
-            tmp.write_text(json.dumps({"printers": self.data, "counted": self.counted}))
+            tmp.write_text(json.dumps({"printers": self.data, "counted": self.counted, "running": self.running}))
             tmp.replace(self.path)
+
+    # --- the print running now (Snapmaker U1: the printer says which head prints which file tool) -------------------
+    def track(self, pid: str, file: str, grams: list[float], progress: float, head_map: list[int],
+              replenished: list[int] | None) -> None:
+        """Counts what the running print used per head so far: every bit of progress takes the file's grams per tool
+        × that bit off the head printing the tool right now – so a spool that ran out mid-print (the U1 switches to
+        another head with the same filament) is counted on the right heads. First seen mid-print (MakerSlice was
+        down): what is done so far goes to the heads printing now, except what a run-out head still had on it."""
+        progress = max(0.0, min(1.0, progress))
+        empty = {i for i, j in enumerate(replenished or []) if i < HEADS and j != i}
+        r = self.running.get(pid)
+        if r is None or r.get("file") != file or progress < r.get("last", 0.0) - 0.02:
+            heads = [0.0] * HEADS
+            for t, g in enumerate(grams[:HEADS]):
+                done = max(0.0, g) * progress
+                j = head_map[t]
+                for i in sorted(empty):
+                    if replenished[i] == j and done > 0:
+                        sp = self.data.get(pid, {}).get(str(i))
+                        take = min(done, sp["grams"]) if sp and sp.get("grams") is not None else 0.0
+                        heads[i] += take
+                        done -= take
+                heads[j] += done
+            self.running[pid] = {"file": file, "grams": [max(0.0, g) for g in grams[:HEADS]], "last": progress,
+                                 "heads": heads, "map": list(head_map), "empty": sorted(empty)}
+            self._save()
+            return
+        moved = r["map"] != list(head_map) or set(r["empty"]) != (set(r["empty"]) | empty)
+        dp = progress - r["last"]
+        if dp > 0:
+            for t, g in enumerate(r["grams"]):
+                r["heads"][head_map[t]] += g * dp
+            r["last"] = progress
+        r["map"], r["empty"] = list(head_map), sorted(set(r["empty"]) | empty)
+        if moved or time.monotonic() - self._saved_at > 60:
+            self._save()
+
+    def live(self, pid: str) -> dict | None:
+        """{"used": grams per head the running print took so far, "empty": heads whose spool ran out} or None."""
+        r = self.running.get(pid)
+        return {"used": [round(x, 1) for x in r["heads"]], "empty": r["empty"]} if r else None
+
+    def finish(self, pid: str, file: str, complete: bool) -> tuple[list[float], list[int]] | None:
+        """The running print ended: (grams per head it used, heads that ran empty) – None when it was not tracked."""
+        r = self.running.pop(pid, None)
+        if r is None or r.get("file") != file:
+            if r is not None:
+                self._save()
+            return None
+        used = list(r["heads"])
+        if complete and r["last"] < 1.0:        # the last polls before "complete" may miss a few per mille
+            for t, g in enumerate(r["grams"]):
+                used[r["map"][t]] += g * (1.0 - r["last"])
+        self._save()
+        return used, list(r["empty"])
 
     def get(self, pid: str) -> list[dict | None]:
         """Per head: {"grams": left, "setAt": when the spool was set, "used": taken off since} or None (unknown)."""
@@ -146,16 +207,21 @@ class SpoolStore:
                     for h, g in enumerate(grams) if g > 0)
         return round(total, 2)
 
-    def take(self, pid: str, key: str, grams: list[float], fraction: float) -> list[tuple[int, float, float]]:
-        """Takes a finished print off the spools it used: [(head, used, left)]. The same print (key) only once."""
+    def take(self, pid: str, key: str, grams: list[float], fraction: float,
+             empty: list[int] | tuple = ()) -> list[tuple[int, float, float]]:
+        """Takes a finished print off the spools it used: [(head, used, left)]. The same print (key) only once. A head
+        in `empty` ran out during the print: it used all it had, whatever the count says."""
         if self.counted.get(pid) == key:
             return []
         self.counted[pid] = key
         out = []
         heads = self.data.get(pid, {})
-        for h, g in enumerate(grams[:HEADS]):
+        for h in range(HEADS):
+            g = grams[h] if h < len(grams) else 0.0
             spool = heads.get(str(h))
             used = round(max(0.0, g) * max(0.0, min(1.0, fraction)), 1)
+            if spool is not None and h in empty:
+                used = spool["grams"]
             if spool is None or used <= 0:
                 continue
             spool["grams"] = round(max(0.0, spool["grams"] - used), 1)

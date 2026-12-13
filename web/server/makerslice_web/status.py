@@ -199,6 +199,10 @@ class PrinterStatus:
     defect: dict | None = None
     replenish: bool | None = None
     replenishIgnoresColor: bool | None = None  # noqa: N815
+    # Snapmaker U1, not in the JSON: which head prints file tool T0..T3 (extruder_map_table) and, per head, the head
+    # that took over when its spool ran out (extruders_replenished; its own index = not run out). Spool counting.
+    headMap: list[int] | None = None  # noqa: N815
+    replenished: list[int] | None = None
     purifier: Purifier | None = None
     firmware: str | None = None
     cameraStreamUrl: str | None = None  # noqa: N815
@@ -352,6 +356,11 @@ class PrinterStatus:
                 self.replenish = cfg["auto_replenish_filament"]
             if isinstance(cfg.get("replenish_ignore_color"), bool):
                 self.replenishIgnoresColor = cfg["replenish_ignore_color"]
+            for key, attr in (("extruder_map_table", "headMap"), ("extruders_replenished", "replenished")):
+                vals = cfg.get(key)
+                if isinstance(vals, list) and len(vals) >= 4 and all(
+                        isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 4 for v in vals[:4]):
+                    setattr(self, attr, list(vals[:4]))
         if (dd := obj(status, "defect_detection")) is not None and isinstance(dd.get("main_enable"), bool):
             self.defect = {"main": dd["main_enable"], **{k: {"enable": bool((dd.get(k) or {}).get("enable")),
                                                              "sensitivity": str((dd.get(k) or {}).get("sensitivity") or "low")}

@@ -33,6 +33,41 @@ class SpoolTests(unittest.TestCase):
             st.set("p", 1, 1050, 1100)
             self.assertEqual(st.get("p")[1]["size"], 1100.0)
 
+    def test_running_print_counts_per_head_and_follows_a_spool_switch(self):
+        """U1 test plate 2026-12-13: T0 (PETG) printed on head 3 until its spool ran out, then on head 1."""
+        with tempfile.TemporaryDirectory() as d:
+            st = SpoolStore(Path(d) / "spools.json")
+            st.set("p", 0, 600)
+            st.set("p", 2, 100)
+            st.set("p", 3, 700)
+            grams = [300.0, 0.0, 0.0, 20.0]
+            st.track("p", "plate.gcode", grams, 0.0, [2, 1, 2, 3], [0, 1, 2, 3])
+            st.track("p", "plate.gcode", grams, 0.25, [2, 1, 2, 3], [0, 1, 2, 3])
+            self.assertEqual(st.live("p"), {"used": [0.0, 0.0, 75.0, 5.0], "empty": []})
+            # head 3 ran out, head 1 took over
+            st.track("p", "plate.gcode", grams, 0.5, [0, 1, 0, 3], [0, 1, 0, 3])
+            self.assertEqual(st.live("p"), {"used": [75.0, 0.0, 75.0, 10.0], "empty": [2]})
+            again = SpoolStore(Path(d) / "spools.json")
+            self.assertEqual(again.live("p")["empty"], [2], "kept across a restart")
+            used, empty = st.finish("p", "plate.gcode", True)
+            self.assertEqual([round(x, 1) for x in used], [225.0, 0.0, 75.0, 20.0], "rest after the last poll on the heads printing")
+            taken = st.take("p", "plate.gcode|600|complete", used, 1.0, empty)
+            self.assertEqual(taken, [(0, 225.0, 375.0), (2, 100.0, 0.0), (3, 20.0, 680.0)], "run-out head: all it had")
+            self.assertIsNone(st.live("p"))
+            self.assertIsNone(st.finish("p", "plate.gcode", True))
+
+    def test_first_seen_mid_print_gives_a_run_out_head_what_it_had(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = SpoolStore(Path(d) / "spools.json")
+            st.set("p", 0, 600)
+            st.set("p", 2, 100)
+            st.track("p", "plate.gcode", [300.0, 0, 0, 0], 0.6, [0, 1, 0, 3], [0, 1, 0, 3])
+            self.assertEqual(st.live("p"), {"used": [80.0, 0.0, 100.0, 0.0], "empty": [2]})
+            # another file (or the same one started again) starts a new count
+            st.track("p", "plate.gcode", [300.0, 0, 0, 0], 0.01, [0, 1, 2, 3], [0, 1, 2, 3])
+            self.assertEqual(st.live("p")["used"], [3.0, 0.0, 0.0, 0.0])
+            self.assertIsNone(st.finish("p", "other.gcode", False), "not the tracked print")
+
     def test_needs_from_orca_header(self):
         with tempfile.TemporaryDirectory() as d:
             g = Path(d) / "x.gcode"

@@ -622,6 +622,8 @@ a.row { color: var(--label); }
 .spool-bar { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin: 4px 0 2px; }
 .spool-bar > i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
 .spool-bar > i.low { background: var(--orange); }
+.spool-bar.mini { width: 100%; max-width: 46px; height: 5px; margin: 2px 0 0; }
+.slot-grams { font-size: 10px; line-height: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Filament check (detail page) */
 .fc-row { display: flex; gap: 10px; align-items: flex-start; padding: 4px 0; }

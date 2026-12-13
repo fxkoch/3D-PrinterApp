@@ -95,6 +95,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   let colorKey = '';
   let cur = -1;
   let bbox = null;
+  let band = null;          // red: the paths printed so far in the current layer { mesh, layer, width, count }
   const view = { az: START.az, el: START.el, dist: 300, target: new THREE.Vector3(), radius: 100 };
 
   // ----- drawing on demand -----
@@ -120,6 +121,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     camera.far = view.dist + view.radius * 20 + 2000;
     camera.lookAt(view.target);
     camera.updateProjectionMatrix();
+    if (band && band.count > 0) setBand(band.layer, band.count);    // zoom: keep the bands at least 2 px wide
     requestRender();
   }
 
@@ -146,6 +148,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    if (band && band.count > 0) setBand(band.layer, band.count);
     requestRender();
   }
   const ro = new ResizeObserver(resize);
@@ -175,8 +178,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   // ----- model -----
   let printedObj = null;
   let ghostObj = null;
-  let gLayer = null, layerObj = null;
-  const layerMat = new THREE.LineBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.9 });
+  let segIdx = null;         // point indices of every segment (2 per segment)
   function load(buffer) {
     const d = parseMSPV(buffer);
     clearModel();
@@ -208,6 +210,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     for (let r = 0, k = 0; r < d.runCount; r++) { runStart[r] = k; k += d.runPoints[r]; }
     runStart[d.runCount] = p;
     positions = pos;
+    segIdx = idx;
     const posAttr = new THREE.BufferAttribute(pos, 3);
     colorAttr = new THREE.BufferAttribute(new Uint8Array(d.pointCount * 3), 3, true);
     const idxAttr = new THREE.BufferAttribute(idx, 1);
@@ -223,15 +226,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     ghostObj = new THREE.LineSegments(gGhost, ghostMat);
     printedObj.frustumCulled = false;
     ghostObj.frustumCulled = false;
-    // live: everything printed so far in the current layer, red (drawn over the printed lines)
-    gLayer = new THREE.BufferGeometry();
-    gLayer.setAttribute('position', posAttr);
-    gLayer.setIndex(idxAttr);
-    gLayer.setDrawRange(0, 0);
-    layerObj = new THREE.LineSegments(gLayer, layerMat);
-    layerObj.frustumCulled = false;
-    layerObj.renderOrder = 8;
-    scene.add(printedObj, ghostObj, layerObj);
+    scene.add(printedObj, ghostObj);
     data = d;
     let minZ = d.layerCount ? d.layerZ[0] : 0;
     let maxZ = 0;
@@ -248,11 +243,10 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   function clearModel() {
     if (printedObj) scene.remove(printedObj);
     if (ghostObj) scene.remove(ghostObj);
-    if (layerObj) scene.remove(layerObj);
+    dropBand();
     gPrinted?.dispose();
     gGhost?.dispose();
-    gLayer?.dispose();
-    printedObj = ghostObj = gPrinted = gGhost = gLayer = layerObj = colorAttr = data = null;
+    printedObj = ghostObj = gPrinted = gGhost = colorAttr = data = segIdx = null;
     clearRecent();          // highlighted paths belong to the old file
     lastFound = null;
   }
@@ -324,13 +318,61 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     for (let k = runStart[r]; k <= last; k++) pts.push(new THREE.Vector3(positions[3 * k], positions[3 * k + 1], positions[3 * k + 2]));
     return pts;
   };
+  // Red bands as wide as the printed line (0.45 mm, outer wall of a 0.4 mm nozzle), never thinner than 2 px on screen:
+  // a 1 px line looked much thinner than the print. Built once per layer (and again when the zoom changes the width a
+  // lot), the draw range shows the segments printed so far. Ends pushed out by half a width close the corners.
+  const LINE_W = 0.45;
+  const MIN_PX = 2;
+  const bandMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide });
+  const bandWidth = () => Math.max(LINE_W, (MIN_PX * 2 * view.dist * Math.tan((FOV * DEG) / 2)) / Math.max(1, host.clientHeight));
+  function dropBand() {
+    if (!band) return;
+    scene.remove(band.mesh);
+    band.mesh.geometry.dispose();
+    band = null;
+  }
+  function buildBand(layer, w) {
+    dropBand();
+    const first = data.layerSeg[layer];
+    const n = (layer + 1 < data.layerCount ? data.layerSeg[layer + 1] : data.segmentCount) - first;
+    const pos = new Float32Array(n * 12);
+    const ind = new Uint32Array(n * 6);
+    const hw = w / 2;
+    for (let s = 0; s < n; s++) {
+      const a = 3 * segIdx[2 * (first + s)], b = 3 * segIdx[2 * (first + s) + 1];
+      const ax = positions[a], ay = positions[a + 1], bx = positions[b], by = positions[b + 1], z = positions[a + 2] + 0.01;
+      const l = Math.hypot(bx - ax, by - ay) || 1;
+      const ex = ((bx - ax) / l) * hw, ey = ((by - ay) / l) * hw;      // along the path
+      const o = 12 * s;
+      pos[o] = ax - ex - ey; pos[o + 1] = ay - ey + ex; pos[o + 2] = z;
+      pos[o + 3] = ax - ex + ey; pos[o + 4] = ay - ey - ex; pos[o + 5] = z;
+      pos[o + 6] = bx + ex + ey; pos[o + 7] = by + ey - ex; pos[o + 8] = z;
+      pos[o + 9] = bx + ex - ey; pos[o + 10] = by + ey + ex; pos[o + 11] = z;
+      const v = 4 * s, q = 6 * s;
+      ind[q] = v; ind[q + 1] = v + 1; ind[q + 2] = v + 2; ind[q + 3] = v; ind[q + 4] = v + 2; ind[q + 5] = v + 3;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setIndex(new THREE.BufferAttribute(ind, 1));
+    const mesh = new THREE.Mesh(g, bandMat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 8;
+    scene.add(mesh);
+    band = { mesh, layer, width: w, count: 0 };
+  }
+  function setBand(layer, count) {
+    if (layer == null || !data || !segIdx) { if (band) { band.count = 0; band.mesh.geometry.setDrawRange(0, 0); } return; }
+    const w = bandWidth();
+    if (!band || band.layer !== layer || Math.abs(Math.log(w / band.width)) > 0.25) buildBand(layer, w);
+    band.count = count;
+    band.mesh.geometry.setDrawRange(0, count * 6);
+  }
   // red: segments of `layer` from its first one up to (and including) the segment that starts at point k of run r
   function showLayerDone(layer, r, k) {
-    if (!gLayer) return;
-    if (layer == null) { gLayer.setDrawRange(0, 0); return; }
+    if (layer == null) { setBand(null); return; }
     const first = data.layerSeg[layer];
     const upTo = k - r + 1;                    // segments before run r = runStart[r] - r
-    gLayer.setDrawRange(first * 2, Math.max(0, upTo - first) * 2);
+    setBand(layer, Math.max(0, upTo - first));
   }
   const clearRecent = () => showLayerDone(null);
 
@@ -373,7 +415,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
         const pts = runPoints(found, kBest);
         const ax = positions[3 * kBest], ay = positions[3 * kBest + 1], az = positions[3 * kBest + 2];
         pts.push(new THREE.Vector3(ax + tBest * (positions[3 * kBest + 3] - ax), ay + tBest * (positions[3 * kBest + 4] - ay), az));
-        pathLine = tube(pts, 0.6, pathMat, 9);
+        pathLine = tube(pts, Math.max(0.6, 0.8 * bandWidth()), pathMat, 9);
         if (pathLine) scene.add(pathLine);
         // never backwards within a layer (the nearest wall can jump to a neighbour for a moment)
         if (!lastFound || lastFound.layer !== cur || kBest >= lastFound.k) lastFound = { layer: cur, run: found, k: kBest };
@@ -499,7 +541,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       io.disconnect();
       clearModel();
       for (const o of [...plateGroup.children]) o.geometry.dispose();
-      for (const m of [plateMat, gridMat, printedMat, ghostMat, nozzleMat, pathMat, layerMat]) m.dispose();
+      dropBand();
+      for (const m of [plateMat, gridMat, printedMat, ghostMat, nozzleMat, pathMat, bandMat]) m.dispose();
       if (nozzle) nozzle.children.forEach((c) => c.geometry.dispose());
       if (pathLine) pathLine.geometry.dispose();
       renderer.dispose();

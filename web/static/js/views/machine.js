@@ -107,6 +107,18 @@ export function filamentPanel(printer, st) {
 // The U1 / ACE do not report what is left on a spool: MakerSlice counts. "Neue Rolle" sets what a roll holds, every
 // print that ends takes off its grams per head.
 const LOW = 50;
+// What is on the roll of head k right now: the counted fill level minus what the running print used so far (server:
+// spools.track, by the head that really prints – also after the U1 switched an empty spool to another head).
+export function spoolLeft(st, k) {
+  const sp = st.spools?.[k];
+  if (!sp || sp.grams == null) return null;
+  const live = st.spoolsLive;
+  const empty = Boolean(live?.empty?.includes(k));
+  const grams = empty ? 0 : Math.max(0, sp.grams - (live?.used?.[k] ?? 0));
+  const size = sp.size || 1000;
+  return { grams, size, pct: Math.max(0, Math.min(1, grams / size)), low: grams < LOW, empty, running: Boolean(live) && (live.used?.[k] ?? 0) > 0 };
+}
+
 export function spoolPanel(printer, st) {
   const s = st.status;
   if (!s || !st.spools || printer.model !== 'snapmakerU1') return null;
@@ -154,16 +166,18 @@ export function spoolPanel(printer, st) {
     const f = s.filaments?.[k];
     const sp = st.spools[k];
     const mat = f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
-    const counted = sp && sp.grams != null;
-    const pct = counted ? Math.max(0, Math.min(1, sp.grams / (sp.size || 1000))) : 0;
-    const low = counted && sp.grams < LOW;
+    const left = spoolLeft(st, k);
+    const counted = left != null;
+    const pct = counted ? left.pct : 0;
+    const low = counted && left.low;
     return h('div', { class: 'spool-row' },
       ui.swatch(null, { color: f?.present ? f.color : null, small: true }),
       h('div', { class: 'grow' },
         h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
         counted ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
         h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
-          counted ? `≈ ${Math.round(sp.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`
+          counted ? (left.empty ? 'Leer gelaufen – der Drucker hat auf einen anderen Kopf umgeschaltet. Neue Rolle einlegen und hier eintragen.'
+            : `≈ ${Math.round(left.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${left.running ? ' (zählt beim Drucken mit)' : ''}${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`)
             : 'Füllstand unbekannt')),
       owner && h('div', { class: 'spool-actions' },
         ui.plain(counted ? 'Ändern' : 'Neue Rolle', { cls: 't-footnote', disabled: busy, onClick: () => set(k) }),

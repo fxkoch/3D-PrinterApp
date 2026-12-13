@@ -14,7 +14,7 @@ import { historyPanel } from './history.js';
 import { troubleshootPanel } from './troubleshoot.js';
 import { filamentCheckPanel } from './filamentcheck.js';
 import { sharePanel } from './share.js';
-import { hasCare, careTodo } from './machine.js';
+import { hasCare, careTodo, spoolLeft } from './machine.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
 const expandedFiles = new Set();
@@ -186,13 +186,26 @@ function materialPanel(printer, s0) {
   const content = [];
   if (!fil.length) content.push(h('p', { class: 't-caption secondary' }, 'Der Drucker meldet kein Filament.'));
   else {
+    // fill level of the roll under each head (counted by MakerSlice, also during the print – machine.js spoolLeft)
+    const counts = s0.spools && printer.model === 'snapmakerU1';
+    let shown = 0;
     content.push(h('div', { class: 'slots' }, fil.map((f, i) => {
       const selected = s.activeTool === i || s.filamentBox?.activeSlot === i;
       const label = !f.present ? 'leer' : (f.type || '?');
+      const left = counts ? spoolLeft(s0, i) : null;
+      if (left) shown += 1;
+      const tone = left?.empty ? 'c-red' : left?.low ? 'c-orange' : 'secondary';
       return h('div', { class: 'slot' },
         ui.swatch(i + 1, { color: f.color, empty: !f.present, selected, label: `Slot ${i + 1}: ${f.displayName || label}` }),
-        h('span', { class: 'slot-label' }, label));
+        h('span', { class: 'slot-label' }, label),
+        left && h('div', { class: 'spool-bar mini', role: 'img', 'aria-label': `Kopf ${i + 1}: ${left.empty ? 'Spule leer' : `noch etwa ${Math.round(left.grams)} g`}` },
+          h('i', { style: `width:${Math.round(left.pct * 100)}%`, class: left.low ? 'low' : null })),
+        left && h('span', { class: ['slot-grams', tone] }, left.empty ? 'leer' : `${Math.round(left.grams)} g`));
     })));
+    if (shown) {
+      content.push(h('p', { class: 't-caption2 tertiary' }, 'Rest auf der Rolle (gezählt, läuft beim Drucken mit). Neue Rolle eintragen: ',
+        h('a', { href: `#/drucker/${printer.id}/wartung` }, 'Filament & Kalibrierung'), '.'));
+    }
   }
   const ace = s.ace;
   if (ace) {

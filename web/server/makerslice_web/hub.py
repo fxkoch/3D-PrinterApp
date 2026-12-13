@@ -80,6 +80,9 @@ class Runtime:
         # flow calibration, heating) left out, corrected by the real pace as the print goes on.
         self.est_file: str | None = None
         self.est_total: float | None = None
+        # Spool counting during the print (spools.track): grams per file tool of the running file, fetched once.
+        self.use_file: str | None = None
+        self.use_grams: list[float] | None = None
         self.start_offset: float | None = None
         # Why the printer paused (its console error, e.g. multiACE "Filament wird zermahlen") – shown on the page.
         self.paused_at: float | None = None
@@ -102,6 +105,7 @@ class Runtime:
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
+            "spoolsLive": self.hub.spools.live(self.conn.id) if self.status is not None and self.status.is_active else None,
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
         }
@@ -185,6 +189,7 @@ class Runtime:
         self.offline_since = None
         self.was_active = new.is_active
         self._track_eta(new)
+        self._track_spools(new)
         self.status = new
         self.updated_at = time.time()
         if old is not None and old.state != new.state:
@@ -206,6 +211,24 @@ class Runtime:
                 # a print ended: take what it used off the spools (complete: all of it, else up to its progress)
                 self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
                                                     f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}"))
+
+    def _track_spools(self, s: PrinterStatus) -> None:
+        """While a print runs on a printer that says which head prints which tool (U1): count its grams per head."""
+        if not s.is_active or not s.fileName or s.headMap is None or not hasattr(self.driver, "file_grams"):
+            self.use_file = self.use_grams = None
+            return
+        if s.fileName != self.use_file:
+            self.use_file, self.use_grams = s.fileName, None
+
+            async def fetch(name: str) -> None:
+                with contextlib.suppress(Exception):
+                    g = await asyncio.wait_for(self.driver.file_grams(name), 15)
+                    if self.use_file == name and g:
+                        self.use_grams = g
+            self.hub.spawn(fetch(s.fileName))
+            return
+        if self.use_grams:
+            self.hub.spools.track(self.conn.id, s.fileName, self.use_grams, s.progress, s.headMap, s.replenished)
 
     def _track_eta(self, s: PrinterStatus) -> None:
         if not s.is_active or not s.fileName:
@@ -521,31 +544,38 @@ class PrinterHub:
     async def take_spools(self, rt: Runtime, file_name: str, fraction: float, key: str) -> None:
         """A print ended: its grams per head (printer metadata) come off the counted spools and go into the wear
         counters of the nozzles (maintenance.py)."""
-        if not hasattr(rt.driver, "file_grams"):
-            return
-        try:
-            grams = await asyncio.wait_for(rt.driver.file_grams(file_name), POLL_TIMEOUT)
-        except (PrinterError, asyncio.TimeoutError) as e:
-            log.warning("Verbrauch von %s nicht abrufbar: %s", file_name, e)
-            return
-        if not grams:
-            return
-        m = self.print_map.get(rt.conn.id)
-        if m:                                                    # file heads → the heads that really printed
-            phys = [0.0] * len(grams)
-            for i, g in enumerate(grams):
-                j = m[i] if i < len(m) else i
-                if j < len(phys):
-                    phys[j] += g
-            grams = phys
+        tracked = self.spools.finish(rt.conn.id, file_name, fraction >= 1.0)
+        empty: list[int] = []
+        if tracked is not None:                                  # counted per head while it ran (spools.track)
+            grams, empty = tracked
+            fraction = 1.0
+        else:
+            if not hasattr(rt.driver, "file_grams"):
+                return
+            try:
+                grams = await asyncio.wait_for(rt.driver.file_grams(file_name), POLL_TIMEOUT)
+            except (PrinterError, asyncio.TimeoutError) as e:
+                log.warning("Verbrauch von %s nicht abrufbar: %s", file_name, e)
+                return
+            if not grams:
+                return
+            m = self.print_map.get(rt.conn.id)
+            if m:                                                # file heads → the heads that really printed
+                phys = [0.0] * len(grams)
+                for i, g in enumerate(grams):
+                    j = m[i] if i < len(m) else i
+                    if j < len(phys):
+                        phys[j] += g
+                grams = phys
         if self.spools.counted.get(rt.conn.id) != key:          # same print only once (spools.take marks it)
             fil = rt.status.filaments if rt.status else []
             mats = [f"{f.type or ''}-{f.subType or ''}" if f.present else None for f in fil]
             self.maintenance.add_print(rt.conn.id, [g * max(0.0, min(1.0, fraction)) for g in grams], mats)
-        taken = self.spools.take(rt.conn.id, key, grams, fraction)
+        taken = self.spools.take(rt.conn.id, key, grams, fraction, empty)
         if taken:
-            self.log("info", "Filament verbraucht: " + ", ".join(f"Kopf {h + 1} {u:.0f} g (noch ≈ {left:.0f} g)"
-                                                              for h, u, left in taken), rt.conn)
+            self.log("info", "Filament verbraucht: " + ", ".join(
+                f"Kopf {h + 1} {u:.0f} g ({'leer gelaufen' if h in empty else f'noch ≈ {left:.0f} g'})"
+                for h, u, left in taken), rt.conn)
             rt.emit()
 
     # --- Startoptionen ----------------------------------------------------------------------------------------------
