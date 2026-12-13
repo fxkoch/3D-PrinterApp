@@ -13,6 +13,7 @@ import { formatLine, coverOf } from './library.js';
 import { canAnalyze, startAnalysis, tipsFor, autoApply, tipsPanel, BED, MARGIN } from './slicetips.js';
 import { createPlacement, openPlacement, bedMap } from './placement.js';
 import { openExpert, loadOptions, saveOptions, SLICER } from './expert.js';
+import { pickFilament } from './filamentpick.js';
 
 const ACTIVE = ['preparing', 'uploading', 'queued', 'slicing', 'downloading'];
 const DEFAULT_COLOR = '#FCE94F';
@@ -37,19 +38,27 @@ function normalizeType(t) {
   return pre ?? mats[0];
 }
 
-// Filaments loaded in the printer (heads of the U1, ACE slots of the Kobra S1), 4 entries.
+// Filaments loaded in the printer (heads of the U1, ACE slots of the Kobra S1), 4 entries. The brand filament chosen
+// per head (server: filaments.py, in step with the touchscreen) comes first; an empty or run-out head is null.
 function loadedOf(printerId) {
-  const s = printerId ? store.states[printerId]?.status : null;
+  const st = printerId ? store.states[printerId] : null;
+  const s = st?.status;
   const out = [null, null, null, null];
   (s?.filaments ?? []).slice(0, 4).forEach((f, i) => {
+    const L = st?.loaded?.[i];
+    if (L) {
+      if (!L.empty && L.material) out[i] = { type: normalizeType(L.material), color: safeColor(L.color) ?? DEFAULT_COLOR, id: L.id ?? null, vendor: L.vendor, product: L.product };
+      return;
+    }
     // sub-type "Glow" (Snapmaker PLA Glow) → its own material with the glow preset
     if (f?.present) out[i] = { type: normalizeType(/glow/i.test(f.subType ?? '') ? `${f.type}-Glow` : f.type), color: safeColor(f.color) ?? DEFAULT_COLOR };
   });
   return out;
 }
 
-const sameFil = (a, b) => (a?.type ?? null) === (b?.type ?? null) && (a?.color ?? null) === (b?.color ?? null);
-const label = (f) => (f ? f.type : 'leer');
+const sameFil = (a, b) => (a?.type ?? null) === (b?.type ?? null) && (a?.color ?? null) === (b?.color ?? null) && (a?.id ?? null) === (b?.id ?? null);
+const label = (f) => (f ? (f.vendor && f.vendor !== 'Generic' ? `${f.vendor} ${f.product}` : f.type) : 'leer');
+const slotLabel = (f) => (f ? (f.vendor && f.vendor !== 'Generic' ? f.product : f.type) : '–');
 
 export function openSlice(itemId, { onClose }) {
   const sheet = ui.presentSheet({ label: 'Slicen', onDismiss: onClose });
@@ -250,16 +259,14 @@ export function openSlice(itemId, { onClose }) {
     for (const i of needed(item)) if (!F.filaments[i]) F.filaments[i] = { type: normalizeType('PLA'), color: DEFAULT_COLOR };
   }
 
+  // Another filament for one head, for this slice only (what is loaded is changed on the printer page).
   async function pickMaterial(item, i) {
-    const c = cloud();
     const word = F.printerModel === 'kobraS1' ? 'Fach' : 'Kopf';
     const cur = F.filaments[i];
-    const actions = c.materials.map((m) => ({ label: m, value: m, checked: cur?.type === m }));
-    if (!needed(item).includes(i)) actions.push({ label: 'Nicht genutzt', value: '-', checked: !cur });
-    const pick = await ui.actionSheet({ title: `${word} ${i + 1}`, actions });
-    if (!pick) return;
-    if (pick === '-') F.filaments[i] = null;
-    else F.filaments[i] = { type: pick, color: cur?.color ?? loadedOf(F.printerId)[i]?.color ?? DEFAULT_COLOR };
+    const r = await pickFilament({ model: F.printerModel, head: i, word, purpose: 'druckt',
+      current: cur ? { id: cur.id ?? null, vendor: cur.vendor, product: cur.product, material: cur.type, color: cur.color } : null });
+    if (!r) return;
+    F.filaments[i] = { type: normalizeType(r.material), color: r.color, id: r.id ?? null, vendor: r.vendor, product: r.product };
     render();
   }
 
@@ -302,7 +309,7 @@ export function openSlice(itemId, { onClose }) {
       head: is3mf(item) ? 0 : F.head,
       supportHead: F.support !== 'off' ? F.supportHead ?? null : null,
       colorChanges: colorHeads(item).length ? F.colorChanges.map((c) => ({ z: c.z, head: c.head })) : undefined,
-      filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color } : null)),
+      filaments: F.filaments.map((f, i) => (needs.has(i) && f ? { type: f.type, color: f.color, ...(f.id ? { id: f.id } : {}) } : null)),
       filamentMap: is3mf(item) && (item.projectFilaments?.length ?? 0) > 0 ? fmapOf(item) : undefined,
       options: Object.keys(F.options).length ? { ...F.options } : undefined,
       placement: !is3mf(item) ? PL?.body() ?? undefined : undefined,
@@ -406,18 +413,33 @@ export function openSlice(itemId, { onClose }) {
     const loaded = loadedOf(F.printerId);
     const use = new Set(used(item));
     const differs = F.printerId && loaded.some(Boolean) && [0, 1, 2, 3].some((i) => !sameFil(F.filaments[i], loaded[i]) && (loaded[i] || F.filaments[i]));
+    // One model file: tapping a head chooses the head it prints with (never changes a filament by accident).
+    // A 3MF: the colours are mapped below, tapping a head changes its filament for this slice.
+    const chooseHead = !is3mf(item);
     const parts = [h('div', { class: 'slots' }, [0, 1, 2, 3].map((i) => {
       const f = F.filaments[i];
-      return h('button', { type: 'button', class: 'slot slot-btn', onclick: () => pickMaterial(item, i), 'aria-label': `${word} ${i + 1}: ${f ? f.type : 'nicht genutzt'}` },
+      const brand = f?.vendor && f.vendor !== 'Generic' ? f.vendor : null;
+      return h('button', { type: 'button', class: 'slot slot-btn',
+        onclick: () => (chooseHead ? (F.head = i, fillNeeded(item), render()) : pickMaterial(item, i)),
+        'aria-label': `${word} ${i + 1}: ${f ? label(f) : 'nicht genutzt'}${chooseHead ? ' – damit drucken' : ' – Filament ändern'}` },
         ui.swatch(i + 1, { color: f?.color, empty: !f, selected: use.has(i) }),
-        h('span', { class: 'slot-label' }, f ? f.type : '–'));
+        brand && h('span', { class: 'slot-brand' }, brand),
+        h('span', { class: 'slot-label' }, slotLabel(f)));
     }))];
     if (differs) {
       parts.push(h('div', null, ui.plain(`Eingelegtes Material übernehmen: ${loaded.map(label).join(' · ')}`, {
         iconName: 'download-circle', cls: 't-caption', onClick: () => { applyLoaded(item); render(); },
       })));
     }
-    parts.push(h('p', { class: 't-caption secondary' }, word === 'Fach' ? 'Tippe auf ein Fach, um das Material zu wählen.' : 'Tippe auf einen Kopf, um das Material zu wählen.'));
+    if (chooseHead) {
+      const f = F.filaments[F.head];
+      parts.push(h('div', { class: 'print-with' },
+        h('div', { class: 't-subheadline' }, `Druckt mit ${word} ${F.head + 1}: `, h('b', null, f ? label(f) : '–')),
+        ui.plain(`Anderes Filament für ${word} ${F.head + 1} …`, { iconName: 'pencil', cls: 't-footnote', onClick: () => pickMaterial(item, F.head) })),
+      h('p', { class: 't-caption secondary' }, `Tippe auf einen ${word}, um damit zu drucken. Das Filament gilt nur für dieses Slicen – was eingelegt ist, änderst du auf der Druckerseite.`));
+    } else {
+      parts.push(h('p', { class: 't-caption secondary' }, `Tippe auf einen ${word}, um sein Filament für dieses Slicen zu ändern.`));
+    }
     if (is3mf(item)) {
       const pf = item.projectFilaments ?? [];
       const max = 4;
@@ -434,8 +456,6 @@ export function openSlice(itemId, { onClose }) {
           h('p', { class: 't-caption secondary' }, 'Vorgeschlagen nach Farbe und Material der eingelegten Filamente. Mehrere Farben dürfen sich einen Kopf teilen.')));
       }
     } else {
-      parts.push(h('div', { class: 'prow' }, h('span', { class: 't-subheadline grow' }, 'Druckt mit'),
-        ui.segmented([0, 1, 2, 3].map((i) => ({ value: i, label: `${i + 1}${F.filaments[i] ? ` ${shortType(F.filaments[i].type)}` : ''}` })), F.head, (v) => { F.head = v; fillNeeded(item); render(); }, { label: 'Druckkopf' })));
       parts.push(...colorChangeRows(item));
     }
     return ui.panel(F.printerModel === 'kobraS1' ? 'Material (ACE Pro)' : 'Material (Druckköpfe)', 'hexgrid', parts);

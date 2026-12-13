@@ -630,9 +630,10 @@ a.row { color: var(--label); }
 .spool-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .spool-row .grow { flex: 1 1 auto; min-width: 0; }
 .spool-bar { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin: 4px 0 2px; }
-.spool-bar > i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
+.spool-bar > i { display: block; height: 100%; width: var(--w, 0%); background: var(--green); border-radius: 3px; }
 .spool-bar > i.low { background: var(--orange); }
 .slot-grams { font-size: 10px; line-height: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.slot-brand { max-width: 100%; font-size: 10px; line-height: 12px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Filament check (detail page) */
 .fc-row { display: flex; gap: 10px; align-items: flex-start; padding: 4px 0; }
@@ -646,3 +647,26 @@ a.row { color: var(--label); }
 .printed-line { display: inline-flex; align-items: center; gap: 4px; }
 .printed-line .icon { width: 13px; height: 13px; flex: none; }
 .lib-row .printed-line { display: flex; }
+
+/* Filament sheet (views/filamentpick.js): the head big on top, one list, colour + take-over at the bottom */
+.fp-sheet .sheet-body { padding-bottom: 0; }
+.fp-head { display: flex; align-items: center; gap: 14px; padding: 4px 4px 14px; }
+.fp-head .swatch { --size: 52px; }
+.fp-list { margin-top: 10px; }
+.fp-sec { padding: 16px 4px 6px; font-size: 13px; line-height: 16px; font-weight: 600; color: var(--label-2); text-transform: uppercase; letter-spacing: .02em; }
+.fp-vendor, .fp-prod { width: 100%; text-align: left; border: 0; background: var(--surface); color: var(--label); border-radius: 0; }
+.fp-vendor { border-top: .5px solid var(--separator, rgba(60,60,67,.18)); }
+.fp-vendor .chev { transition: transform .15s; }
+.fp-vendor.open .chev { transform: rotate(90deg); }
+.fp-prods { padding-left: 14px; background: var(--surface); }
+.fp-prod.on { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.fp-prod .row-sub { display: block; }
+.fp-mats { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px; }
+.fp-mats .chip { font-size: 14px; line-height: 18px; padding: 7px 12px; opacity: 1; color: var(--label); border: 0; }
+.fp-mats .chip.on { background: var(--accent); color: #fff; font-weight: 600; }
+.fp-foot { position: sticky; bottom: 0; background: var(--bg); padding: 4px 4px calc(var(--safe-bottom) + 16px); display: flex; flex-direction: column; gap: 10px; border-top: .5px solid var(--separator, rgba(60,60,67,.18)); }
+.fp-colors { display: flex; flex-wrap: wrap; gap: 10px; }
+.fp-color { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--c); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 22%, transparent); position: relative; display: grid; place-items: center; color: var(--label); }
+.fp-color.on { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+.fp-custom { background: conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935); color: #fff; }
+.fp-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }

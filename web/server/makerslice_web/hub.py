@@ -18,6 +18,7 @@ from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, in
 from .eventlog import EventLog
 from .models import PrinterConnection, check_host, parse_input, require_id
 from .maintenance import Maintenance
+from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_filament_gcode
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
@@ -108,6 +109,7 @@ class Runtime:
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
             "spoolsLive": self.hub.spools.live(self.conn.id) if self.status is not None and self.status.is_active else None,
+            "loaded": self.hub.loaded.get(self.conn.id),     # per head: brand filament {id, vendor, product, …} | None
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
         }
@@ -193,6 +195,8 @@ class Runtime:
         self._track_eta(new)
         self._track_spools(new)
         self.status = new
+        with contextlib.suppress(Exception):           # touchscreen / RFID / run-out → the loaded filament here
+            self.hub.loaded.sync(self.conn.id, self.conn.model, new)
         self.updated_at = time.time()
         if old is not None and old.state != new.state:
             msg = {
@@ -396,6 +400,7 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
         self.spools = SpoolStore(store.path.parent / "spools.json")
+        self.loaded = LoadedStore(store.path.parent / "loaded-filaments.json", CATALOG)   # brand filament per head
         # Head map for the next start (file head → physical head, U1 SET_PRINT_EXTRUDER_MAP) and the one of the
         # running print (spool counting / wear go to the heads that really print).
         self.next_map: dict[str, list[int]] = {}
@@ -910,10 +915,56 @@ class PrinterHub:
         rt.wake.set()
         return rt
 
+    def _plan_filament(self, rt: Runtime, body: dict) -> tuple[str, str, Callable]:
+        """What is loaded in a head: a brand filament (catalog id) or a material without brand, its colour, and
+        optionally a new roll. On the U1 it is written to the printer too, so the touchscreen shows the same."""
+        from .cloud import orcajob
+        s = rt.status
+        head, fid, material, color = body.get("head"), body.get("id"), body.get("material"), body.get("color")
+        if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
+            raise invalid("Ungültiger Kopf.", "head")
+        model = rt.conn.model
+        e = None
+        if fid is not None:
+            e = CATALOG.get(fid, model) if isinstance(fid, str) else None
+            if e is None:
+                raise invalid("Dieses Filament gibt es für diesen Drucker nicht.", "id")
+        elif material not in orcajob.MATERIALS:
+            raise invalid("Bitte ein Material wählen.", "material")
+        if not isinstance(color, str) or not orcajob.COLOR_RE.match(color):
+            raise invalid("Ungültige Farbe.", "color")
+        grams, size = body.get("grams"), body.get("size")
+        if grams is not None and (not isinstance(grams, (int, float)) or isinstance(grams, bool) or not 0 <= grams <= MAX_GRAMS):
+            raise invalid(f"Bitte 0 bis {MAX_GRAMS} g.", "grams")
+        if size is not None and (not isinstance(size, (int, float)) or isinstance(size, bool) or not 0 < size <= MAX_GRAMS):
+            raise invalid("Ungültige Rollengröße.", "size")
+        entry = self.loaded.entry_for(model, e, material=material, color=color.upper(), source="web")
+        name = f"{entry['vendor']} {entry['product']}" if entry["vendor"] != "Generic" else entry["product"]
+        writes = model == "snapmakerU1" and hasattr(rt.driver, "run_gcode")
+        if writes and s is not None and (s.is_active or s.state in ("printing", "paused")):
+            raise ApiError(409, "not_allowed_now", "Während eines Drucks bleibt das Filament am Drucker, wie es ist.")
+
+        async def put(d: Driver) -> None:
+            if writes:
+                try:
+                    await d.run_gcode(u1_filament_gcode(head, entry), timeout=15)
+                except PrinterError as err:
+                    if "official filament" in str(err):
+                        raise ApiError(409, "rfid_spool", "Diese Spule hat einen RFID-Chip – Hersteller, Sorte und Farbe "
+                                                          "übernimmt der Drucker selbst von der Spule.") from None
+                    raise
+            rep = report_of(rt.status, head) if rt.status is not None else None
+            seen = expected_report(entry, rep["present"] if rep else True) if writes else rep
+            self.loaded.choose(rt.conn.id, head, entry, seen)
+            if grams is not None:
+                self.spools.set(rt.conn.id, head, grams, size)
+        roll = f", neue Rolle {grams:.0f} g" if grams is not None else ""
+        return "Filament", f"Kopf {head + 1}: {name} {color.upper()}{roll}", put
+
     def _plan(self, rt: Runtime, body: dict) -> tuple[str, str, Callable]:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
-        known = {"pause", "resume", "cancel", "stop", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
+        known = {"pause", "resume", "cancel", "stop", "filament", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
                  "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
                  *machine_ops.COMMANDS}
         if cmd not in known:
@@ -949,6 +1000,8 @@ class PrinterHub:
             async def mark(d: Driver) -> None:
                 self.maintenance.done(rt.conn.id, what, head)
             return "Wartung", text, mark
+        if cmd == "filament":
+            return self._plan_filament(rt, body)
         if cmd == "spool":
             # What is on the spool of a head (new roll, or an estimate); null = not counted. Works offline too.
             head, grams, size = body.get("head"), body.get("grams"), body.get("size")

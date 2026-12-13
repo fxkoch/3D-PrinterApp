@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .. import memguard, childproc
 from ..errors import ApiError, invalid, not_found
+from ..filaments import CATALOG
 from ..eventlog import EventLog
 from ..library.store import Library
 from ..outbound import Outbound
@@ -277,7 +278,11 @@ class SliceManager:
             f = fils[k] if k < len(fils) else None
             if k in printing and not valid(f):
                 raise invalid("Bitte für jeden genutzten Kopf ein Material wählen.", "filaments")
-            chosen.append({"type": f["type"], "color": f["color"]} if k in printing else None)
+            brand = CATALOG.get(f.get("id"), printer) if k in printing and isinstance(f.get("id"), str) else None
+            if brand is not None and brand["material"] != f["type"]:
+                brand = None                     # material changed on the page: the brand no longer fits
+            chosen.append(({"type": f["type"], "color": f["color"], **({"id": brand["id"]} if brand else {})})
+                          if k in printing else None)
         # Heads that print nothing still need a filament slot for the slicer: a copy of a printing head's material, never
         # whatever happens to be loaded there (ASA in an unused head must not show up in temperatures or the name).
         first = next(c for c in chosen if c)
@@ -467,7 +472,10 @@ class SliceManager:
                 # that need it off (retraction tower) override it below.
                 base = {"filament_z_hop": "0.4", "filament_z_hop_types": "Normal Lift"} \
                     if s["printerModel"] == "snapmakerU1" else {}
-                o = {**base, **tip_fil[k], **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
+                # profile < material tips < the brand's own values < calibrated values (calibration always wins)
+                brand = CATALOG.get(f.get("id"), s["printerModel"]) if f.get("id") else None
+                o = {**base, **tip_fil[k], **(CATALOG.overrides(brand) if brand else {}),
+                     **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
                 if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
                     # PA measured by the printer / multiACE per spool must not be replaced by the profile default.
                     o["enable_pressure_advance"] = "0"

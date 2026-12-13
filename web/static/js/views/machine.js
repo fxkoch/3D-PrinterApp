@@ -8,6 +8,7 @@ import * as act from '../actions.js';
 import { changed, resource, resourceError, setResource, store } from '../store.js';
 import { post, del } from '../api.js';
 import { busyLine } from './detail.js';
+import { filamentName } from './filamentpick.js';
 
 const MIN_NOZZLE = 170;
 const heatFor = (type) => {
@@ -167,16 +168,17 @@ export function spoolPanel(printer, st) {
   const rows = Array.from({ length: n }, (_, k) => {
     const f = s.filaments?.[k];
     const sp = st.spools[k];
-    const mat = f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
+    const L = st.loaded?.[k];
+    const mat = L ? (L.empty ? 'leer' : filamentName(L)) : f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
     const left = spoolLeft(st, k);
     const counted = left != null;
     const pct = counted ? left.pct : 0;
     const low = counted && left.low;
     return h('div', { class: 'spool-row' },
-      ui.swatch(null, { color: f?.present ? f.color : null, small: true, level: counted ? pct : undefined }),
+      ui.swatch(null, { color: L?.color ?? (f?.present ? f.color : null), small: true, level: counted ? pct : undefined }),
       h('div', { class: 'grow' },
         h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
-        counted ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,
+        counted ? h('div', { class: 'spool-bar' }, h('i', { style: { '--w': `${Math.round(pct * 100)}%` }, class: low ? 'low' : null })) : null,
         h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
           counted ? (left.empty ? 'Leer gelaufen – der Drucker hat auf einen anderen Kopf umgeschaltet. Neue Rolle einlegen und hier eintragen.'
             : `≈ ${Math.round(left.grams)} g von ${sp.size >= 1000 ? `${String(sp.size / 1000).replace('.', ',')} kg` : `${Math.round(sp.size || 1000)} g`} übrig${left.running ? ' (zählt beim Drucken mit)' : ''}${sp.used ? ` · ${Math.round(sp.used)} g verbraucht seit dem Einlegen` : ''}${low ? ' – fast leer' : ''}`)

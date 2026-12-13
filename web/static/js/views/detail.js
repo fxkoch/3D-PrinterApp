@@ -15,6 +15,7 @@ import { troubleshootPanel } from './troubleshoot.js';
 import { filamentCheckPanel } from './filamentcheck.js';
 import { sharePanel } from './share.js';
 import { hasCare, careTodo, spoolLeft } from './machine.js';
+import { pickFilament, filamentName } from './filamentpick.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
 const expandedFiles = new Set();
@@ -193,23 +194,34 @@ function materialPanel(printer, s0) {
   else {
     // fill level of the roll under each head (counted by MakerSlice, also during the print – machine.js spoolLeft)
     const counts = s0.spools && printer.model === 'snapmakerU1';
+    const word = printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
+    // the loaded filament per head (server: filaments.py – in step with the touchscreen) can be changed right here
+    const editable = (s0.loaded ?? []).length > 0 && !s.isActive && s.state !== 'printing' && s.state !== 'paused';
     let shown = 0;
     content.push(h('div', { class: 'slots' }, fil.map((f, i) => {
+      const L = s0.loaded?.[i] ?? null;
+      const empty = L ? Boolean(L.empty) : !f.present;
       const selected = s.activeTool === i || s.filamentBox?.activeSlot === i;
-      const label = !f.present ? 'leer' : (f.type || '?');
+      const brand = !empty && L?.vendor && L.vendor !== 'Generic' ? L.vendor : null;
+      const label = empty ? 'leer' : L ? (brand ? L.product : (L.material ?? L.product ?? '?')) : (f.type || '?');
+      const color = L?.color ?? f.color;
       const left = counts ? spoolLeft(s0, i) : null;
       if (left) shown += 1;
       const tone = left?.empty ? 'c-red' : left?.low ? 'c-orange' : 'secondary';
       const amount = left ? `, ${left.empty ? 'Spule leer' : `noch etwa ${Math.round(left.grams)} g`}` : '';
-      return h('div', { class: 'slot' },
-        ui.swatch(i + 1, { color: f.color, empty: !f.present, selected, level: left?.pct, label: `Slot ${i + 1}: ${f.displayName || label}${amount}` }),
+      const name = empty ? 'leer' : L ? filamentName(L) : (f.displayName || label);
+      const kids = [ui.swatch(i + 1, { color, empty, selected, level: left?.pct }),
+        brand && h('span', { class: 'slot-brand' }, brand),
         h('span', { class: 'slot-label' }, label),
-        left && h('span', { class: ['slot-grams', tone] }, left.empty ? 'leer' : `${Math.round(left.grams)} g`));
+        left && h('span', { class: ['slot-grams', tone] }, left.empty ? 'leer' : `${Math.round(left.grams)} g`)];
+      return editable
+        ? h('button', { type: 'button', class: 'slot slot-btn', 'aria-label': `${word} ${i + 1}: ${name}${amount} – antippen zum Ändern`, onclick: () => chooseLoaded(printer, s0, i) }, kids)
+        : h('div', { class: 'slot', 'aria-label': `${word} ${i + 1}: ${name}${amount}` }, kids);
     })));
-    if (shown) {
-      content.push(h('p', { class: 't-caption2 tertiary' }, 'Füllung der Kreise = Rest auf der Rolle (gezählt, läuft beim Drucken mit). Neue Rolle eintragen: ',
-        h('a', { href: `#/drucker/${printer.id}/wartung` }, 'Filament & Kalibrierung'), '.'));
-    }
+    const notes = [];
+    if (editable) notes.push(`Tippe auf einen ${word}, um das eingelegte Filament zu ändern – der Drucker übernimmt es.`);
+    if (shown) notes.push('Füllung der Kreise = Rest auf der Rolle (läuft beim Drucken mit).');
+    if (notes.length) content.push(h('p', { class: 't-caption2 tertiary' }, notes.join(' ')));
   }
   const ace = s.ace;
   if (ace) {
@@ -234,6 +246,17 @@ function materialPanel(printer, s0) {
       ui.metric('sun', 'Trocknen', box.drying ? `${box.dryingRemainingMinutes ?? 0} min` : 'aus')));
   }
   return ui.panel(materialTitle(printer, s), 'hexgrid', content);
+}
+
+// What is loaded in a head: brand → product → colour (+ new roll) in one sheet; written to the printer (filaments.py).
+async function chooseLoaded(printer, st, i) {
+  const word = printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
+  const f = st.status?.filaments?.[i];
+  const cur = st.loaded?.[i] ?? (f?.present ? { material: f.type, color: f.color } : null);
+  const r = await pickFilament({ model: printer.model, head: i, word, current: cur, roll: Boolean(st.spools), purpose: 'eingelegt' });
+  if (!r) return;
+  const body = { command: 'filament', head: i, color: r.color, ...(r.id ? { id: r.id } : { material: r.material }), ...(r.grams ? { grams: r.grams, size: r.size } : {}) };
+  if (await act.command(printer, body, 'Filament')) ui.toast(`${word} ${i + 1}: ${r.name}`);
 }
 
 // ---------- device + speed ----------
