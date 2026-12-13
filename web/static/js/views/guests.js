@@ -12,11 +12,12 @@ const reload = () => resource('guests', '/api/guests', { maxAge: 0 });
 const date = (t) => new Date(t * 1000).toLocaleDateString('de-DE');
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie');
 const DAYS = [[7, '7 Tage'], [30, '30 Tage'], [90, '90 Tage']];
-const RIGHTS = [['view', 'Ansehen'], ['control', 'Anhalten'], ['full', 'Voll drucken']];
+const RIGHTS = [['view', 'Ansehen'], ['control', 'Anhalten'], ['full', 'Voll drucken'], ['owner', 'Alles']];
 const RIGHTS_TEXT = {
   view: 'Status und Kamera.',
   control: 'Status, Kamera, Pausieren, Fortsetzen, Abbrechen.',
   full: 'Die ganze Website zum Drucken: Bibliothek, Entdecken, Slicen, Hochladen, Starten, Temperaturen. Nie: Drucker-Verwaltung, Zugangscodes, Konten, Meldungen, Freigaben, Gastzugänge.',
+  owner: 'Alles wie du selbst – auch Einstellungen, Drucker-Verwaltung, Kalibrierung, Nutzer und Gastzugänge. Nur für dein eigenes Gerät unterwegs.',
 };
 const seg = (list) => list.map(([value, label]) => ({ value, label }));
 

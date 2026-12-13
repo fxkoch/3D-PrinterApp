@@ -153,6 +153,13 @@ class GuestMemberTests(UsersCase):
         self.assertEqual(status, 403, "only rights 'full' open the website")
         status, data = await self.call(OWNER, "GET", "/api/users")
         self.assertFalse(any(x.startswith("zugang:") for x in data["denied"]), "guest logins are not listed as denied")
+        store.update(g["id"], rights="owner")      # the owner's own phone on the road
+        status, data = await self.call(who, "GET", "/api/session")
+        self.assertEqual((status, data["user"]["role"]), (200, "owner"))
+        status, _ = await self.call(who, "GET", "/api/users")
+        self.assertEqual(status, 200, "owner rights: settings and users too")
+        status, _ = await self.call({**who, "X-MakerSlice-Internal": "falsch"}, "GET", "/api/users")
+        self.assertEqual(status, 403, "still only through the guest listener")
 
 
 class OwnerOnlyExtraTests(UsersCase):

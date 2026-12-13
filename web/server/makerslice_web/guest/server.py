@@ -27,7 +27,7 @@ from aiohttp import web
 
 from ..share.limits import Limits, short_ip
 from ..share.viewer import live_values
-from .store import DEVICE_DAYS, LOCK_SECONDS, GuestStore
+from .store import DEVICE_DAYS, FULL_SITE, LOCK_SECONDS, GuestStore
 
 log = logging.getLogger("makerslice.guest")
 
@@ -213,7 +213,7 @@ class Guests:
                     # image ends as well, not only the next request (the hub pings the stream every 15 s)
                     checked = time.monotonic()
                     cur = self.session(request)
-                    if cur is None or cur[0]["id"] != g["id"] or cur[0]["rights"] != "full":
+                    if cur is None or cur[0]["id"] != g["id"] or cur[0]["rights"] not in FULL_SITE:
                         break
                 await out.write(chunk)
             with contextlib.suppress(ConnectionResetError, RuntimeError):
@@ -320,7 +320,7 @@ async def handle(request: web.Request) -> web.StreamResponse:
                          "wieder deinen Link öffnen.</p></main>", "x")
             resp.del_cookie(COOKIE, path="/")
             return resp
-        if got is None or got[0]["rights"] != "full":
+        if got is None or got[0]["rights"] not in FULL_SITE:
             return empty(404) if limits.allow_request(ip) else empty(429)
         if request.method not in SAFE and not _same_origin(request, guests.origin):
             return empty(404)
@@ -343,14 +343,14 @@ async def handle(request: web.Request) -> web.StreamResponse:
 
     if name == "" and method in SAFE:
         if mine:
-            return see_other("/") if g["rights"] == "full" else _app_page(token)
+            return see_other("/") if g["rights"] in FULL_SITE else _app_page(token)
         d = guests.store.device_by_token(g, request.cookies.get(DEVICE_COOKIE))
         if d is not None and d.get("pendingLogin"):
             if not guests.store.device_ok(d):
                 return _wait_page(token)
             d["pendingLogin"] = False       # first session right after approval, without asking again
             guests.store.save()
-            resp = see_other("/" if g["rights"] == "full" else f"/z/{token}/")
+            resp = see_other("/" if g["rights"] in FULL_SITE else f"/z/{token}/")
             _cookie(resp, COOKIE, guests.new_session(g, d))
             return resp
         return _login_page(token)
@@ -372,7 +372,7 @@ async def handle(request: web.Request) -> web.StreamResponse:
                 d["lastSeen"] = time.time()
                 guests.store.save()
                 await guests.notify(g, "info", "zugang", f"Zugang {g['name']}: angemeldet", f"{d['label']} · Netz {net}")
-                resp = see_other("/" if g["rights"] == "full" else f"/z/{token}/")
+                resp = see_other("/" if g["rights"] in FULL_SITE else f"/z/{token}/")
                 _cookie(resp, COOKIE, guests.new_session(g, d))
                 return resp
             if d is None:

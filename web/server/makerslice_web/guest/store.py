@@ -24,7 +24,9 @@ _SAVE_LOCK = __import__('threading').Lock()   # saves run from worker threads an
 
 
 MAX_DAYS = 90
-RIGHTS = ("view", "control", "full")
+# "owner": like "full", but with the owner's rights (settings, users, guests) – the owner's own phone on the road
+RIGHTS = ("view", "control", "full", "owner")
+FULL_SITE = ("full", "owner")     # rights that get the whole website (forwarded to the hub)
 MIN_PASSWORD = 10
 LOCK_AFTER, LOCK_SECONDS = 5, 15 * 60
 DISABLE_AFTER = 20

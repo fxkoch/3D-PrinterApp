@@ -134,17 +134,18 @@ GUEST_PREFIX = "zugang:"
 
 
 def _guest_role(request: web.Request, login: str) -> str | None:
-    """'member' for a forwarded "full" guest session: the secret proves the request comes from the guest listener
-    in this process, the guest access must still be usable and have the right "full"."""
+    """'member' for a forwarded "full" guest session, 'owner' for the right "owner" (the owner's own phone on the
+    road): the secret proves the request comes from the guest listener in this process, the guest access must still
+    be usable."""
     import hmac
     if not hmac.compare_digest(request.headers.get("X-MakerSlice-Internal", ""), request.app[INTERNAL]):
         return None
     from .guest import ACCESS
     access = request.app.get(ACCESS)
     g = access.store.get(login[len(GUEST_PREFIX):]) if access is not None else None
-    if g is None or not access.store.usable(g) or g["rights"] != "full":
+    if g is None or not access.store.usable(g) or g["rights"] not in ("full", "owner"):
         return None
-    return "member"
+    return "owner" if g["rights"] == "owner" else "member"
 
 
 async def _command_name(request: web.Request) -> str | None:
