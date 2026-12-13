@@ -308,12 +308,14 @@ const calApply = (r) => { if (r && Array.isArray(r.pending) && r.results) setRes
 let starting = false;      // a test is being prepared (no second tap)
 
 function headFilaments(s) {
-  const n = Math.max(1, Math.min(4, s.tools?.length || 1));
+  // Kobra S1 (one nozzle, ACE Pro): every ACE slot can be tested – filament n of the slice comes from slot n
+  const slots = (s.tools?.length || 1) <= 1 && Boolean(s.filamentBox) && (s.filaments?.length || 0) > 1;
+  const n = slots ? Math.min(4, s.filaments.length) : Math.max(1, Math.min(4, s.tools?.length || 1));
   return Array.from({ length: n }, (_, k) => {
     const a = s.ace?.headSlots?.[k];
     const f = s.filaments?.[k];
     const material = (a?.present && a.material) || (f?.present && f.type) || null;
-    return { head: k, material, color: (a?.present && a.color) || (f?.present && f.color) || '#FFFFFF' };
+    return { head: k, slot: slots, material, color: (a?.present && a.color) || (f?.present && f.color) || '#FFFFFF' };
   });
 }
 
@@ -341,7 +343,7 @@ export function filamentCalibrationPanel(printer, st) {
       h('option', { value: '' }, 'Beste Stufe wählen …'),
       t.steps.map((x) => h('option', { value: String(x.index), selected: picks.get(t.id) === x.index }, `${x.label} (${x.zFrom}–${x.zTo} mm)`)));
     content.push(ui.divider(),
-      h('p', { class: 't-subheadline w600' }, `${kindName}: ${t.material} (Kopf ${t.head + 1})`),
+      h('p', { class: 't-subheadline w600' }, `${kindName}: ${t.material} (${t.printerModel === 'kobraS1' ? 'Fach' : 'Kopf'} ${t.head + 1})`),
       h('p', { class: 't-caption secondary' }, `${t.note} ${d.kinds.find((k) => k.id === t.kind)?.summary ?? ''}`),
       sel,
       h('div', { class: 'btn-wrap' },
@@ -395,7 +397,7 @@ async function startTest(printer, s, d) {
     message: 'Der Test wird in der Cloud geslict und landet in der Bibliothek. Drucken startest du dort selbst.',
     build: () => [
       h('p', { class: 't-caption secondary' }, 'Filament'),
-      choice(heads.map((x) => ({ value: x, label: `Kopf ${x.head + 1}: ${x.material}` })), head, (v) => { head = v; }),
+      choice(heads.map((x) => ({ value: x, label: `${x.slot ? 'Fach' : 'Kopf'} ${x.head + 1}: ${x.material}` })), head, (v) => { head = v; }),
       h('p', { class: 't-caption secondary' }, 'Test'),
       choice(d.kinds.map((k) => ({ value: k.id, label: `${k.name} (${k.effort})` })), kind, (v) => { kind = v; }),
     ],

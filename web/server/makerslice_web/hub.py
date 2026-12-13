@@ -827,6 +827,10 @@ class PrinterHub:
                 await asyncio.wait_for(action(rt.driver), timeout)
             except (PrinterError, asyncio.TimeoutError) as e:
                 err = e if isinstance(e, PrinterError) else PrinterTimeout()
+                if isinstance(err, PrinterTimeout) and body["command"] in self.MOVING | {"heatersOff"}:
+                    # Klipper queues a command behind a running one and still runs it later (review 06.12.)
+                    err = PrinterTimeout("Der Drucker hat nicht rechtzeitig geantwortet. Er führt den Befehl eventuell "
+                                         "trotzdem noch aus – erst nachsehen, dann erneut senden.")
                 self.eventlog.add("error", f"{text} fehlgeschlagen: {err}", rt.conn.name, rt.conn.id)
                 raise err.api(f"{title} fehlgeschlagen") from None
             finally:
