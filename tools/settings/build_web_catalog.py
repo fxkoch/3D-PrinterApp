@@ -95,8 +95,25 @@ EXTRA = [
     for k, axis, v in (("wipe_tower_x", "X", "15"), ("wipe_tower_y", "Y", "220"))]
 
 
+# Choice options whose values the app's catalog leaves empty (OrcaSlicer's enums) – without them every value is refused.
+PATTERNS = [["monotonic", "Monoton"], ["monotonicline", "Monoton (Linien)"], ["rectilinear", "Linien"],
+            ["alignedrectilinear", "Linien (ausgerichtet)"], ["concentric", "Konzentrisch"], ["hilbertcurve", "Hilbert-Kurve"],
+            ["archimedeanchords", "Archimedische Sehnen"], ["octagramspiral", "Achtstern-Spirale"]]
+CHOICES = {
+    "bottom_surface_pattern": PATTERNS, "internal_solid_infill_pattern": PATTERNS,
+    "brim_type": [["auto_brim", "Automatisch"], ["brim_ears", "Ohren"], ["outer_only", "Nur außen"], ["inner_only", "Nur innen"],
+                  ["outer_and_inner", "Außen und innen"], ["no_brim", "Kein Rand"]],
+    "timelapse_type": [["0", "Klassisch"], ["1", "Glatt"]],
+    "wipe_tower_wall_type": [["rectangle", "Rechteck"], ["cone", "Kegel"], ["rib", "Rippen"]],
+    "counterbore_hole_bridging": [["none", "Keine"], ["partiallybridge", "Teilweise überbrücken"], ["sacrificiallayer", "Opferschicht"]],
+}
+
+
 def main() -> None:
     opts = options() + [o for o in EXTRA]
+    for o in opts:
+        if o.get("kind") == "choice" and not o.get("choices") and o["key"] in CHOICES:
+            o["choices"] = CHOICES[o["key"]]
     det = details()
     for o in opts:
         if o["key"] in det:
