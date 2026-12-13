@@ -85,7 +85,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   scene.add(plateGroup);
   const plateMat = new THREE.LineBasicMaterial({ color: 0x3c3c43, transparent: true, opacity: 0.3, depthWrite: false });
   const gridMat = new THREE.LineBasicMaterial({ color: 0x3c3c43, transparent: true, opacity: 0.12, depthWrite: false });
-  const printedMat = new THREE.LineBasicMaterial({ vertexColors: true });
+  const printedMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
   const ghostMat = new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.12, depthWrite: false });
 
   let data = null;
@@ -179,6 +179,7 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   let printedObj = null;
   let ghostObj = null;
   let segIdx = null;         // point indices of every segment (2 per segment)
+  let shade = null;          // per segment: brightness 0–255 from the wall's direction (fixed light, flat shading)
   function load(buffer) {
     const d = parseMSPV(buffer);
     clearModel();
@@ -211,18 +212,39 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     runStart[d.runCount] = p;
     positions = pos;
     segIdx = idx;
-    const posAttr = new THREE.BufferAttribute(pos, 3);
-    colorAttr = new THREE.BufferAttribute(new Uint8Array(d.pointCount * 3), 3, true);
-    const idxAttr = new THREE.BufferAttribute(idx, 1);
-    // Two geometries on the same buffers: each needs its own draw range.
+    // Printed part: the outer walls as closed surfaces – every segment a vertical strip one layer tall, shaded by its
+    // direction. 1-px lines looked like a wire frame, not like the print (2026-12-14). The rest stays a faint line ghost.
+    const S = d.segmentCount;
+    const wPos = new Float32Array(S * 12);
+    const wIdx = new Uint32Array(S * 6);
+    shade = new Uint8Array(S);
+    const LX = 0.6, LY = -0.8;
+    for (let L = 0; L < d.layerCount; L++) {
+      const z = d.layerZ[L];
+      const hgt = Math.min(0.6, Math.max(0.08, L ? z - d.layerZ[L - 1] : z));
+      const s1 = L + 1 < d.layerCount ? d.layerSeg[L + 1] : S;
+      for (let g = d.layerSeg[L]; g < s1; g++) {
+        const a = 3 * idx[2 * g], b = 3 * idx[2 * g + 1], o = 12 * g;
+        const ax = pos[a], ay = pos[a + 1], bx = pos[b], by = pos[b + 1];
+        wPos[o] = ax; wPos[o + 1] = ay; wPos[o + 2] = z;
+        wPos[o + 3] = bx; wPos[o + 4] = by; wPos[o + 5] = z;
+        wPos[o + 6] = bx; wPos[o + 7] = by; wPos[o + 8] = z - hgt;
+        wPos[o + 9] = ax; wPos[o + 10] = ay; wPos[o + 11] = z - hgt;
+        const v = 4 * g, q = 6 * g;
+        wIdx[q] = v; wIdx[q + 1] = v + 1; wIdx[q + 2] = v + 2; wIdx[q + 3] = v; wIdx[q + 4] = v + 2; wIdx[q + 5] = v + 3;
+        const l = Math.hypot(bx - ax, by - ay) || 1;
+        shade[g] = Math.round(255 * (0.5 + 0.5 * Math.abs(((by - ay) * LX - (bx - ax) * LY) / l)));
+      }
+    }
+    colorAttr = new THREE.BufferAttribute(new Uint8Array(S * 12), 3, true);
     gPrinted = new THREE.BufferGeometry();
-    gPrinted.setAttribute('position', posAttr);
+    gPrinted.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
     gPrinted.setAttribute('color', colorAttr);
-    gPrinted.setIndex(idxAttr);
+    gPrinted.setIndex(new THREE.BufferAttribute(wIdx, 1));
     gGhost = new THREE.BufferGeometry();
-    gGhost.setAttribute('position', posAttr);
-    gGhost.setIndex(idxAttr);
-    printedObj = new THREE.LineSegments(gPrinted, printedMat);
+    gGhost.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    gGhost.setIndex(new THREE.BufferAttribute(idx, 1));
+    printedObj = new THREE.Mesh(gPrinted, printedMat);
     ghostObj = new THREE.LineSegments(gGhost, ghostMat);
     printedObj.frustumCulled = false;
     ghostObj.frustumCulled = false;
@@ -246,7 +268,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     dropBand();
     gPrinted?.dispose();
     gGhost?.dispose();
-    printedObj = ghostObj = gPrinted = gGhost = colorAttr = data = segIdx = null;
+    printedObj = ghostObj = gPrinted = gGhost = colorAttr = data = segIdx = shade = null;
+    anim = null;
     clearRecent();          // highlighted paths belong to the old file
     lastFound = null;
   }
@@ -271,11 +294,20 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       return cache.get(t);
     };
     const arr = colorAttr.array;
-    let p = 0;
+    let g = 0;
     for (let r = 0; r < data.runCount; r++) {
-      const [cr, cg, cb] = colorFor(data.runTool[r]);
+      const c = colorFor(data.runTool[r]);
+      // dark filament (black PETG) would vanish: shade around a lifted base so the walls stay readable
+      const lift = Math.max(0, 70 - Math.max(c[0], c[1], c[2]));
       const n = data.runPoints[r];
-      for (let i = 0; i < n; i++, p++) { arr[3 * p] = cr; arr[3 * p + 1] = cg; arr[3 * p + 2] = cb; }
+      for (let i = 0; i + 1 < n; i++, g++) {
+        const f = shade[g] / 255;
+        for (let v = 0; v < 4; v++) {
+          const ff = v < 2 ? f : f * 0.78;            // lower edge a bit darker: the layers read as layers
+          const o = 3 * (4 * g + v);
+          arr[o] = Math.min(255, (c[0] + lift) * ff); arr[o + 1] = Math.min(255, (c[1] + lift) * ff); arr[o + 2] = Math.min(255, (c[2] + lift) * ff);
+        }
+      }
     }
     colorAttr.needsUpdate = true;
     requestRender();
@@ -303,26 +335,11 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   const nozzleMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true });
   const pathMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.95 });
 
-  function tube(pts, radius, mat, order) {
-    const keep = pts.slice(-400);              // long paths: the last part is enough
-    if (keep.length < 2) return null;
-    const curve = new THREE.CatmullRomCurve3(keep, false, 'chordal', 0);
-    const m = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(800, keep.length * 2), radius, 6, false), mat);
-    m.renderOrder = order;
-    m.frustumCulled = false;
-    return m;
-  }
-  const runPoints = (r, upTo = null) => {
-    const pts = [];
-    const last = upTo == null ? runStart[r + 1] - 1 : upTo;
-    for (let k = runStart[r]; k <= last; k++) pts.push(new THREE.Vector3(positions[3 * k], positions[3 * k + 1], positions[3 * k + 2]));
-    return pts;
-  };
   // Red bands as wide as the printed line (0.45 mm, outer wall of a 0.4 mm nozzle), never thinner than 2 px on screen:
   // a 1 px line looked much thinner than the print. Built once per layer (and again when the zoom changes the width a
   // lot), the draw range shows the segments printed so far. Ends pushed out by half a width close the corners.
   const LINE_W = 0.45;
-  const MIN_PX = 2;
+  const MIN_PX = 3;
   const bandMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide });
   const bandWidth = () => Math.max(LINE_W, (MIN_PX * 2 * view.dist * Math.tan((FOV * DEG) / 2)) / Math.max(1, host.clientHeight));
   function dropBand() {
@@ -368,11 +385,50 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     band.mesh.geometry.setDrawRange(0, count * 6);
   }
   // red: segments of `layer` from its first one up to (and including) the segment that starts at point k of run r
-  function showLayerDone(layer, r, k) {
-    if (layer == null) { setBand(null); return; }
+  // The printer reports the nozzle only every 1–5 s: instead of jumping, the band grows and the nozzle glides along
+  // the wall from the last report to this one, spread over the time between reports (one report behind, but smooth).
+  let anim = null;           // { layer, from, to, t0, dur, endPos }
+  let lastReport = 0;
+  const segPoint = (g, t) => {
+    const a = 3 * segIdx[2 * g], b = 3 * segIdx[2 * g + 1];
+    return [positions[a] + t * (positions[b] - positions[a]), positions[a + 1] + t * (positions[b + 1] - positions[a + 1]), positions[a + 2]];
+  };
+  function tick() {
+    if (!anim || disposed) return;
+    const t = Math.min(1, (performance.now() - anim.t0) / anim.dur);
+    const e = t * t * (3 - 2 * t) * 0.35 + t * 0.65;       // nearly even, a little ease
+    const c = anim.from + (anim.to - anim.from) * e;
+    const whole = Math.floor(c);
+    setBand(anim.layer, whole);
+    if (nozzle && data) {
+      const first = data.layerSeg[anim.layer];
+      const g = first + whole;
+      const last = (anim.layer + 1 < data.layerCount ? data.layerSeg[anim.layer + 1] : data.segmentCount) - 1;
+      if (t >= 1 && anim.endPos) nozzle.position.set(...anim.endPos);
+      else if (g <= last) nozzle.position.set(...segPoint(g, c - whole));
+    }
+    renderer.render(scene, camera);
+    if (t < 1) requestAnimationFrame(tick); else anim = null;
+  }
+  function showLayerDone(layer, r, k, endPos = null) {
+    if (layer == null) { anim = null; setBand(null); return; }
     const first = data.layerSeg[layer];
     const upTo = k - r + 1;                    // segments before run r = runStart[r] - r
-    setBand(layer, Math.max(0, upTo - first));
+    const target = Math.max(0, upTo - first);
+    const now = performance.now();
+    const gap = now - lastReport;
+    lastReport = now;
+    const from = anim && anim.layer === layer ? anim.from + (anim.to - anim.from) * Math.min(1, (now - anim.t0) / anim.dur)
+      : band && band.layer === layer ? band.count : null;
+    if (from == null || target < from || target === from || !visible || gap > 8000) {
+      anim = null;
+      setBand(layer, target);
+      if (endPos && nozzle) nozzle.position.set(...endPos);
+      return;
+    }
+    const running = !!anim;
+    anim = { layer, from, to: target, t0: now, dur: Math.min(4000, Math.max(300, gap)), endPos };
+    if (!running) requestAnimationFrame(tick);
   }
   const clearRecent = () => showLayerDone(null);
 
@@ -395,7 +451,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       scene.add(nozzle);
     }
     const z = Number.isFinite(pos.z) ? pos.z : (data && cur >= 0 ? data.layerZ[cur] : 0);
-    nozzle.position.set(pos.x, pos.y, z);
+    const endPos = [pos.x, pos.y, z];
+    if (!anim) nozzle.position.set(...endPos);
     nozzle.visible = true;
     let found = null, kBest = -1, tBest = 0;
     if (data && runStart && cur >= 0) {
@@ -411,18 +468,14 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
         }
       }
       if (found != null && best < 4) {         // within 2 mm: that path is being printed now
-        // from the start of the path up to the nozzle (the lines just drawn), as a tube 0.6 mm thick
-        const pts = runPoints(found, kBest);
-        const ax = positions[3 * kBest], ay = positions[3 * kBest + 1], az = positions[3 * kBest + 2];
-        pts.push(new THREE.Vector3(ax + tBest * (positions[3 * kBest + 3] - ax), ay + tBest * (positions[3 * kBest + 4] - ay), az));
-        pathLine = tube(pts, Math.max(0.6, 0.8 * bandWidth()), pathMat, 9);
-        if (pathLine) scene.add(pathLine);
         // never backwards within a layer (the nearest wall can jump to a neighbour for a moment)
         if (!lastFound || lastFound.layer !== cur || kBest >= lastFound.k) lastFound = { layer: cur, run: found, k: kBest };
-        showLayerDone(cur, lastFound.run, lastFound.k);
+        showLayerDone(cur, lastFound.run, lastFound.k, endPos);
       } else {
         found = null;
         // not on an outer wall right now (infill, travel, the other head): keep what it printed so far
+        anim = null;
+        nozzle.position.set(...endPos);
         if (lastFound && lastFound.layer === cur) showLayerDone(cur, lastFound.run, lastFound.k);
         else clearRecent();
       }
@@ -435,15 +488,15 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   function applyLayer(c) {
     cur = c;
     if (!data) return;
-    const total = data.segmentCount * 2;
-    const printed = c < 0 ? 0 : (c + 1 < data.layerCount ? data.layerSeg[c + 1] * 2 : total);
+    const total = data.segmentCount;
+    const printed = c < 0 ? 0 : (c + 1 < data.layerCount ? data.layerSeg[c + 1] : total);
     if (only && c >= 0) {
-      const start = data.layerSeg[c] * 2;
-      gPrinted.setDrawRange(start, printed - start);
+      const start = data.layerSeg[c];
+      gPrinted.setDrawRange(start * 6, (printed - start) * 6);
       gGhost.setDrawRange(0, 0);
     } else {
-      gPrinted.setDrawRange(0, printed);
-      gGhost.setDrawRange(printed, total - printed);
+      gPrinted.setDrawRange(0, printed * 6);
+      gGhost.setDrawRange(printed * 2, (total - printed) * 2);
     }
     requestRender();
   }
