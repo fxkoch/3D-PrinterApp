@@ -41,7 +41,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Start virtual Snapmaker U1 (u1sim + Snapmaker Moonraker)
-        run: WORK=$RUNNER_TEMP/u1 tools/virtualprinters/start_u1.sh
+        run: |
+          WORK=$RUNNER_TEMP/u1 tools/virtualprinters/start_u1.sh
+          # only when it runs (its upstream source can be gone) – otherwise the U1 tests skip
+          if curl -sf http://127.0.0.1:7125/server/info > /dev/null; then echo "U1_HOST=127.0.0.1" >> "$GITHUB_ENV"; fi
       - name: Start virtual Kobra S1
         run: |
           nohup python3 tools/virtualprinters/kobra_s1_sim.py --speed 30 > $RUNNER_TEMP/kobra.log 2>&1 &
@@ -49,7 +52,6 @@ jobs:
       - name: Virtual print tests
         working-directory: Packages/MakerSliceCore
         env:
-          U1_HOST: 127.0.0.1
           KOBRA_HOST: 127.0.0.1
         run: swift test --filter VirtualPrinterTests
       - name: Simulator logs

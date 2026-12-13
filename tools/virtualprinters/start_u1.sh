@@ -20,7 +20,16 @@ fetch() {
   git -C "$dir" checkout -q FETCH_HEAD
 }
 mkdir -p "$WORK"
-fetch "$WORK/u1-companion" https://github.com/zkasuran/u1-companion "$U1_COMPANION_REV"
+export GIT_TERMINAL_PROMPT=0
+# github.com/zkasuran/u1-companion (u1sim) was deleted upstream in December 2026. Without a copy of it there is no
+# virtual U1: the script then ends without error and the U1 tests skip (no U1_HOST) instead of failing every CI run.
+if ! fetch "$WORK/u1-companion" https://github.com/zkasuran/u1-companion "$U1_COMPANION_REV" 2>/dev/null; then
+  if ! git -C "$WORK/u1-companion" cat-file -e "$U1_COMPANION_REV^{commit}" 2>/dev/null; then
+    echo "::warning::u1sim (github.com/zkasuran/u1-companion) nicht erreichbar – virtueller U1 übersprungen"
+    exit 0
+  fi
+  git -C "$WORK/u1-companion" checkout -q "$U1_COMPANION_REV"
+fi
 fetch "$WORK/u1-moonraker" https://github.com/Snapmaker/u1-moonraker "$MOONRAKER_REV"
 
 if [ ! -x "$WORK/venv/bin/python" ]; then

@@ -17,6 +17,7 @@ on:
     branches-ignore: [slice-jobs]
     paths:
       - "tools/cloudslice/**"
+      - "!tools/cloudslice/local_slice.py"   # slices on the Mac – no reason for a cloud run
       - ".github/workflows/cloud-slice.yml"
       - "Packages/MakerSliceCore/Sources/SliceKit/Cloud/**"
       - "Packages/MakerSliceCore/Sources/SliceKit/IO/ThreeMFWriter.swift"
