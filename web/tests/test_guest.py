@@ -319,3 +319,22 @@ class LimitTests(unittest.TestCase):
             for i in range(100):
                 store.locked_for(g, f"203.0.113.{i}")
             self.assertEqual(store.fails, {})
+
+
+class OwnerAccessTests(unittest.TestCase):
+    def test_owner_access_renews_while_used_and_still_ends_unused(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = GuestStore(Path(d))
+            g, _, _ = store.create("FelixMobil", 30, "owner")
+            dev, _ = store.add_device(g, "iPhone · Chrome", "203.0.113.0/24")
+            store.approve_device(g["id"], dev["id"])
+            now = time.time() + 60 * 86400                  # 60 days later, still in use
+            store.renew_owner(g, dev, now)
+            self.assertGreater(g["expiresAt"], now + 89 * 86400, "access pushed 90 days ahead")
+            self.assertEqual(dev["approvedAt"], now, "device approval renewed")
+            self.assertTrue(store.usable(g, now + 80 * 86400) and store.device_ok(dev, now + 80 * 86400))
+            self.assertFalse(store.usable(g, now + 91 * 86400), "unused for 90 days: ends")
+            full, _, _ = store.create("Nadja", 30, "full")
+            before = full["expiresAt"]
+            store.renew_owner(full, None, now)
+            self.assertEqual(full["expiresAt"], before, "only the owner's access renews")

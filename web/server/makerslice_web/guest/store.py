@@ -143,6 +143,22 @@ class GuestStore:
         self.save()
         return g, token, password
 
+    def renew_owner(self, g: dict, d: dict | None, now: float | None = None) -> None:
+        """Rights "owner" (the owner's own phone): the access and the device's approval do not run out while they
+        are used – each use pushes both 90 days ahead (saved at most once a day). Unused for 90 days they still end."""
+        if g.get("rights") != "owner":
+            return
+        now = time.time() if now is None else now
+        changed = False
+        if g["expiresAt"] - now < (MAX_DAYS - 1) * 86400:
+            g["expiresAt"] = now + MAX_DAYS * 86400
+            changed = True
+        if d is not None and d.get("approved") and now - d.get("approvedAt", 0) > 86400:
+            d["approvedAt"] = now
+            changed = True
+        if changed:
+            self.save()
+
     def update(self, gid: str, *, active: bool | None = None, days: int | None = None, rights: str | None = None,
                reset_password: bool = False) -> tuple[dict, str | None]:
         g = self.get(gid)

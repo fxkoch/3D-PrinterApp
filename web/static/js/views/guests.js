@@ -12,12 +12,12 @@ const reload = () => resource('guests', '/api/guests', { maxAge: 0 });
 const date = (t) => new Date(t * 1000).toLocaleDateString('de-DE');
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }) : 'noch nie');
 const DAYS = [[7, '7 Tage'], [30, '30 Tage'], [90, '90 Tage']];
-const RIGHTS = [['view', 'Ansehen'], ['control', 'Anhalten'], ['full', 'Voll drucken'], ['owner', 'Alles']];
+const RIGHTS = [['view', 'Ansehen'], ['control', 'Anhalten'], ['full', 'Voll drucken'], ['owner', 'Besitzer']];
 const RIGHTS_TEXT = {
   view: 'Status und Kamera.',
   control: 'Status, Kamera, Pausieren, Fortsetzen, Abbrechen.',
   full: 'Die ganze Website zum Drucken: Bibliothek, Entdecken, Slicen, Hochladen, Starten, Temperaturen. Nie: Drucker-Verwaltung, Zugangscodes, Konten, Meldungen, Freigaben, Gastzugänge.',
-  owner: 'Alles wie du selbst – auch Einstellungen, Drucker-Verwaltung, Kalibrierung, Nutzer und Gastzugänge. Nur für dein eigenes Gerät unterwegs.',
+  owner: 'Besitzer: alles wie du selbst – auch Einstellungen, Drucker-Verwaltung, Kalibrierung, Nutzer und Gastzugänge. Läuft nicht ab, solange du ihn nutzt (90 Tage ohne Nutzung: aus). Nur für dein eigenes Gerät unterwegs.',
 };
 const seg = (list) => list.map(([value, label]) => ({ value, label }));
 
@@ -81,7 +81,7 @@ function deviceRows(g) {
 function guestGroup(g) {
   const busy = G.busy.has(g.id);
   return [
-    ui.group({ header: g.name, footer: g.state === 'off' && g.text !== 'Ausgeschaltet.' ? h('span', { class: 'c-red' }, g.text) : RIGHTS_TEXT[g.rights] },
+    ui.group({ header: g.rights === 'owner' ? `${g.name} · Besitzer` : g.name, footer: g.state === 'off' && g.text !== 'Ausgeschaltet.' ? h('span', { class: 'c-red' }, g.text) : RIGHTS_TEXT[g.rights] },
       h('label', { class: 'row tall' },
         h('span', { class: 'grow' }, h('span', { class: 't-body' }, 'Aktiv'),
           h('span', { class: 'row-sub' }, g.state === 'on' ? g.text : g.state === 'expired' ? 'Abgelaufen' : 'Aus – der Link geht nicht')),
@@ -89,7 +89,7 @@ function guestGroup(g) {
           onChange: (v) => run(g.id, () => patch(`/api/guests/${g.id}`, v && g.state === 'expired' ? { active: true, days: 30 } : { active: v })) })),
       h('div', { class: 'row' }, h('span', null, 'Darf'), ui.segmented(seg(RIGHTS), g.rights,
         (v) => run(g.id, () => patch(`/api/guests/${g.id}`, { rights: v })), { disabled: busy, label: 'Rechte' })),
-      h('div', { class: 'row' }, h('span', null, 'Gültig bis'), h('span', { class: 'value' }, date(g.expiresAt))),
+      h('div', { class: 'row' }, h('span', null, 'Gültig bis'), h('span', { class: 'value' }, g.rights === 'owner' ? `${date(g.expiresAt)} · verlängert sich bei Nutzung` : date(g.expiresAt))),
       h('div', { class: 'row' }, h('span', null, 'Verlängern'), ui.segmented(seg(DAYS), null,
         (v) => run(g.id, () => patch(`/api/guests/${g.id}`, { days: v })), { disabled: busy, label: 'Verlängern um' })),
       h('div', { class: 'row' }, h('span', null, 'Zuletzt angemeldet'), h('span', { class: 'value' }, when(g.lastLoginAt))),

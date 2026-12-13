@@ -126,8 +126,10 @@ class Guests:
         g = self.store.get(s["gid"])
         if g is None or not self.store.usable(g) or g["epoch"] != s["epoch"]:
             return None
-        if not self.store.device_ok(self.store.device(g, s["device"])):
+        d = self.store.device(g, s["device"])
+        if not self.store.device_ok(d):
             return None
+        self.store.renew_owner(g, d)          # the owner's own phone: does not run out while it is used
         return g, s
 
     def end_session(self, request: web.Request) -> None:
