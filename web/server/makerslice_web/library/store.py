@@ -300,6 +300,7 @@ class Library:
     def __init__(self, root: Path, max_bytes: int, max_file_bytes: int, eventlog: EventLog,
                  broadcast: Callable[[str, dict], None]) -> None:
         self.dir = root
+        self.print_marks: dict[str, dict] = {}      # set by the library service (printmarks.py)
         self.incoming_dir = root / ".incoming"
         self.index_path = root / "library.json"
         self.max_bytes = max_bytes
@@ -396,6 +397,7 @@ class Library:
                 "sourceName": SOURCES.get(it["source"], it["source"]), "sourceId": it.get("sourceId"),
                 "pageUrl": it.get("pageUrl"), "author": it.get("author"), "license": it.get("license"),
                 "cover": f"/api/library/{iid}/cover" if it.get("coverSize") else None,
+                "printed": self.print_marks.get(iid),     # „bereits gedruckt“ (printmarks.py)
                 "printerModel": it.get("printerModel"), "estimate": it.get("estimate"), "plates": plates,
                 "projectFilaments": it.get("projectFilaments"), "projectProcess": it.get("projectProcess"),
                 "parentId": it.get("parentId"),

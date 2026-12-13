@@ -104,6 +104,20 @@ function loadingSection() {
   return ui.group({ header: 'Wird geladen', footer: uploading ? 'Seite bitte offen lassen, bis der Pi die Datei hat.' : null }, ...rows);
 }
 
+// „Bereits gedruckt“ (API.md 15.1 printed): from the printers' job history – same file name and same slice.
+export function printedLine(item) {
+  const p = item.printed;
+  if (!p) return null;
+  const day = p.at ? fmt.shortDate(p.at) : null;
+  const times = p.count > 1 ? ` · ${p.count}×` : '';
+  if (p.state === 'done') return { text: `Gedruckt am ${day}${times}`, cls: 'c-green', icon: 'check-circle-fill' };
+  if (p.state === 'printing') return { text: `Wird gerade gedruckt${p.printer ? ` (${p.printer})` : ''}`, cls: 'c-accent', icon: 'printer-fill' };
+  if (p.state === 'cancelled') return { text: `Abgebrochen am ${day}`, cls: 'c-orange', icon: 'xmark-circle-fill' };
+  if (p.state === 'child') return { text: `Daraus gedruckt am ${day}${times}`, cls: 'c-green', icon: 'check-circle-fill' };
+  if (p.state === 'older') return { text: `Frühere Fassung gedruckt am ${day}`, cls: 'secondary', icon: 'clock' };
+  return null;
+}
+
 function itemRow(item) {
   const sub = [item.sourceName, item.added ? fmt.shortDate(item.added) : null, FORMAT[item.format] ?? item.format, item.size != null ? fmt.size(item.size) : null].filter(Boolean).join(' · ');
   const isG = item.kind === 'gcode' || item.kind === 'slicedProject';
@@ -115,7 +129,8 @@ function itemRow(item) {
       h('div', { class: 't-body w500 clamp2 break' }, item.name),
       h('div', { class: 't-caption secondary ellipsis num' }, sub),
       g && h('div', { class: 't-caption2 secondary ellipsis num' }, g),
-      item.busy && h('div', { class: 't-caption2 c-accent' }, `${item.busy} läuft …`)),
+      item.busy && h('div', { class: 't-caption2 c-accent' }, `${item.busy} läuft …`),
+      (() => { const pl = printedLine(item); return pl && h('div', { class: ['t-caption2', 'printed-line', pl.cls] }, icon(pl.icon), h('span', null, pl.text)); })()),
     icon('chev-r', 'chev'));
 }
 

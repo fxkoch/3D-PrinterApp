@@ -411,3 +411,30 @@ class GcodeThumbnailTests(unittest.TestCase):
             self.assertEqual(gcode_thumbnail(f), big)
             f.write_text("G28\nG1 X1 Y1 E1\n")
             self.assertIsNone(gcode_thumbnail(f))
+
+
+class PrintMarkTests(unittest.TestCase):
+    def test_same_file_same_slice_is_printed_other_slice_is_an_older_version(self):
+        from makerslice_web.library.printmarks import marks
+        items = [
+            {"id": "g1", "format": "gcode", "fileName": "Platte.gcode", "added": 1000, "estimate": {"seconds": 20931}},
+            {"id": "g2", "format": "gcode", "fileName": "Neu.gcode", "added": 5000, "estimate": {"seconds": 3600}},
+            {"id": "g3", "format": "gcode", "fileName": "Laeuft.gcode", "added": 100, "estimate": {"seconds": 900}},
+            {"id": "g4", "format": "gcode", "fileName": "Ab.gcode", "added": 100, "estimate": None},
+            {"id": "m1", "format": "3mf", "fileName": "Platte.3mf", "added": 900},
+            {"id": "g5", "format": "gcode", "fileName": "Platte_b.gcode", "added": 950, "parentId": "m1", "estimate": {"seconds": 10}},
+        ]
+        jobs = [
+            {"file": "Platte.gcode", "status": "completed", "start": 2000, "end": 3000, "estimate": 20931, "printer": "U1"},
+            {"file": "Platte.gcode", "status": "completed", "start": 4000, "end": 4500, "estimate": 20931, "printer": "U1"},
+            {"file": "Neu.gcode", "status": "completed", "start": 2000, "end": 2500, "estimate": 3000, "printer": "U1"},
+            {"file": "Laeuft.gcode", "status": "in_progress", "start": 6000, "end": None, "estimate": 900, "printer": "U1"},
+            {"file": "Ab.gcode", "status": "cancelled", "start": 300, "end": 400, "estimate": 50, "printer": "U1"},
+            {"file": "sub/Platte_b.gcode", "status": "completed", "start": 1000, "end": 1100, "estimate": 10, "printer": "U1"},
+        ]
+        m = marks(items, jobs)
+        self.assertEqual((m["g1"]["state"], m["g1"]["count"], m["g1"]["at"]), ("done", 2, 4500))
+        self.assertEqual(m["g2"]["state"], "older")         # same name, another slice (estimate differs)
+        self.assertEqual(m["g3"]["state"], "printing")
+        self.assertEqual(m["g4"]["state"], "cancelled")     # no estimate: counts when started after it was added
+        self.assertEqual((m["m1"]["state"], m["m1"]["at"]), ("child", 1100))

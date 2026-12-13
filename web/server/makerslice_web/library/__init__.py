@@ -27,6 +27,52 @@ async def _clean_loop(imports: Imports) -> None:
         imports.clean()
 
 
+MARKS_EVERY = 90.0
+
+
+async def _marks_loop(app: web.Application, lib: Library) -> None:
+    """„Bereits gedruckt“: every 90 s the job histories of the online printers (kept in jobs-history.json, so the marks
+    stay while a printer is off), matched against the library (printmarks.marks)."""
+    import json
+    import logging
+    from ..app import CONFIG
+    from .printmarks import marks
+    log = logging.getLogger("makerslice.library")
+    path = app[CONFIG].state_dir / "jobs-history.json"
+    try:
+        known = json.loads(path.read_text())
+        known = known if isinstance(known, dict) else {}
+    except (OSError, ValueError):
+        known = {}
+    while True:
+        try:
+            from ..hub import HUB
+            hub = app.get(HUB)
+            changed = False
+            for pid, rt in list(getattr(hub, "runtimes", {}).items()):
+                if not rt.online or not hasattr(rt.driver, "history"):
+                    continue
+                with contextlib.suppress(Exception):
+                    jobs = await asyncio.wait_for(rt.driver.history(80), 15)
+                    rows = [{"file": j["file"], "status": j["status"], "start": j.get("start"), "end": j.get("end"),
+                             "estimate": j.get("estimate"), "printer": rt.conn.name} for j in jobs]
+                    if rows != known.get(pid):
+                        known[pid] = rows
+                        changed = True
+            if changed:
+                with contextlib.suppress(OSError):
+                    path.write_text(json.dumps(known))
+            new = marks(list(lib.items.values()), [j for rows in known.values() for j in rows])
+            if new != lib.print_marks:
+                lib.print_marks = new
+                lib.emit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 – marks are a nicety, never a reason to stop
+            log.exception("Druck-Markierungen")
+        await asyncio.sleep(MARKS_EVERY)
+
+
 async def service(app: web.Application):
     from .. import bambu_account
     from ..app import CONFIG, EVENTS
@@ -39,11 +85,12 @@ async def service(app: web.Application):
     account = bambu_account.create(app)
     imports = Imports(lib, app[DISCOVER], account, app[OUTBOUND], app[EVENTLOG], app[EVENTS].broadcast)
     app[LIBRARY], app[IMPORTS] = lib, imports
-    task = asyncio.create_task(_clean_loop(imports))
+    tasks = [asyncio.create_task(_clean_loop(imports)), asyncio.create_task(_marks_loop(app, lib))]
     yield
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    for task in tasks:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
     await imports.close()
 
 

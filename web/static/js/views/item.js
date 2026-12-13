@@ -8,7 +8,7 @@ import * as fmt from '../format.js';
 import { get, patch, del } from '../api.js';
 import { store, changed, library, libraryItem, putLibraryItem, resource } from '../store.js';
 import { sendLocal, libSendCard, isLibSending } from '../send.js';
-import { FORMAT, formatLine, estimateLine, coverOf } from './library.js';
+import { FORMAT, formatLine, estimateLine, coverOf, printedLine } from './library.js';
 
 const safeUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s]+$/.test(u) ? u : null);
 export const isSliceable = (item) => item.kind === 'model' || item.kind === 'project';
@@ -95,6 +95,9 @@ export function openItem(id, { onClose }) {
       if (item.kind === 'slicedProject' && plates > 1) rows.push(row('Platten', `${plates} geslict`));
     }
     if (item.parentId) rows.push(row('Geslict aus', libraryItem(item.parentId)?.name ?? '–'));
+    const pl = printedLine(item);
+    if (pl) rows.push(h('div', { class: 'row' }, h('span', null, 'Gedruckt'),
+      h('span', { class: ['value', 'printed-line', pl.cls] }, icon(pl.icon), h('span', null, pl.text.replace(/^Gedruckt am /, 'am ')))));
     return ui.group({ header: 'Angaben' }, ...rows);
   }
 

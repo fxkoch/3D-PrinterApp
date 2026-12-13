@@ -259,7 +259,9 @@ class MoonrakerDriver(Driver):
                         "end": num(j.get("end_time")), "printSeconds": num(j.get("print_duration")),
                         "totalSeconds": num(j.get("total_duration")), "filamentMm": num(j.get("filament_used")),
                         "exists": bool(j.get("exists", True)),
-                        "layers": num(meta.get("layer_count")) if meta else None})
+                        "layers": num(meta.get("layer_count")) if meta else None,
+                        # which slice it was (library marks: same file name, other version?)
+                        "estimate": num(meta.get("estimated_time")) if meta else None})
         return out
 
     async def object_lines(self, path: str, limit: int = 8 * 1024 * 1024) -> list[str]:
