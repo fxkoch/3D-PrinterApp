@@ -55,6 +55,8 @@ def main() -> int:
     ap.add_argument("--name")
     ap.add_argument("--resources", type=Path, default=Path("/private/tmp/claude-501/orca-src-2.5.3/resources"))
     ap.add_argument("--printer-upload", action="store_true", help="also upload to the printer (never starts)")
+    ap.add_argument("--out", type=Path, help="also keep a copy of the G-code here (to check it before the printer upload)")
+    ap.add_argument("--no-library", action="store_true", help="only slice (with --out): nothing goes to netzpi")
     a = ap.parse_args()
     body = json.loads(a.body.read_text())
     name = a.name or a.model.stem
@@ -119,6 +121,12 @@ def main() -> int:
     from makerslice_web import gcodecheck
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)
+    if a.out:
+        shutil.copy(gcode, a.out)
+        print("Kopie:", a.out)
+    if a.no_library:
+        shutil.rmtree(work, ignore_errors=True)
+        return 0
     # into the netzpi library (name = what the website shows), then optionally onto the printer
     from urllib.parse import quote
     old = pi("c $B/api/library | python3 -c \"import json,sys;d=json.load(sys.stdin);"
