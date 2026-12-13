@@ -211,13 +211,15 @@ class Runtime:
         if not s.is_active or not s.fileName:
             old = self.status
             if (old is not None and old.state == "printing" and s.state == "complete" and self.est_total
-                    and self.start_offset is not None and getattr(self, "learnable", False)):
+                    and self.start_offset is not None and getattr(self, "learnable", False) and self._steady(old)):
                 # learn this printer's pace: real printing time vs. the slicer's estimate, and the start-up time
                 self.hub.learn_pace(self.conn.id, self.est_total, old.printDuration - self.start_offset, self.start_offset)
             self.est_file = self.est_total = self.start_offset = None
+            self.eta_marks, self.eta_half = [], None
             return
         if s.fileName != self.est_file:
             self.est_file, self.est_total, self.start_offset = s.fileName, None, None
+            self.eta_marks, self.eta_half = [], None
             if hasattr(self.driver, "file_estimate"):
                 async def fetch(name: str) -> None:
                     with contextlib.suppress(Exception):
@@ -241,9 +243,48 @@ class Runtime:
                 self.learnable = False
             if hasattr(self.hub, "remember_eta"):
                 self.hub.remember_eta(self.conn.id, s.fileName, self.start_offset, self.learnable, s.printDuration)
+        self._mark_progress(s)
         eta = self.eta(s)
         if eta is not None:
             s.reportedRemainingSeconds = eta
+
+    # The printer's own quiet mode (U1 display) is not visible to MakerSlice: the time between progress steps of the
+    # last ~45 min shows the current pace, so a switch between quiet and normal shows within half an hour (2026-12-13).
+    RECENT_WINDOW = 45 * 60.0
+    RECENT_MIN = 15 * 60.0
+
+    def _mark_progress(self, s) -> None:
+        """Remembers (print time, progress) at every change of the (whole-percent) progress – exact step times."""
+        if s.state != "printing" or not s.progress or s.progress <= 0:
+            return
+        marks = self.__dict__.setdefault("eta_marks", [])
+        if not marks or s.progress != marks[-1][1]:
+            marks.append((s.printDuration, s.progress))
+            cut = s.printDuration - self.RECENT_WINDOW * 2
+            while len(marks) > 2 and marks[0][0] < cut:
+                marks.pop(0)
+        if s.progress >= 0.5 and getattr(self, "eta_half", None) is None:
+            self.eta_half = (s.printDuration, s.progress)
+
+    def recent_pace(self, s) -> float | None:
+        """Real seconds per slicer second over the last ~45 min (whole progress steps), None while too short."""
+        marks, est = getattr(self, "eta_marks", None) or [], self.est_total
+        if len(marks) < 2 or not est:
+            return None
+        t1, p1 = marks[-1]
+        base = next(((t0, p0) for t0, p0 in marks if t1 - t0 <= self.RECENT_WINDOW), None)
+        if base is None or t1 - base[0] < self.RECENT_MIN or p1 - base[1] < 0.02:
+            return None
+        return max(0.5, min(2.5, (t1 - base[0]) / ((p1 - base[1]) * est)))
+
+    def _steady(self, s) -> bool:
+        """First and second half at about the same pace – a print switched between quiet and normal teaches nothing."""
+        half, est = getattr(self, "eta_half", None), self.est_total
+        if half is None or not est or self.start_offset is None:
+            return False
+        first = (half[0] - self.start_offset) / (half[1] * est)
+        second = (s.printDuration - half[0]) / ((1 - half[1]) * est) if half[1] < 1 else first
+        return abs(first / second - 1) < 0.2 if second > 0 else False
 
     def eta(self, s: PrinterStatus) -> float | None:
         est, p = self.est_total, max(0.0, min(1.0, s.progress))
@@ -262,6 +303,9 @@ class Runtime:
             pace = max(0.6, min(1.6, done / (est * p))) if est * p > 0 else 1.0
             w = min(1.0, p / 0.3)                           # trust the real pace more the further the print is
             rem = est * (1 - p) * (learned * (1 - w) + pace * w)
+        recent = self.recent_pace(s) if hasattr(self, "recent_pace") else None
+        if recent is not None:
+            rem = est * (1 - p) * recent                    # the pace right now (quiet/normal, speed changes)
         return rem
 
     async def _collect_events(self) -> None:

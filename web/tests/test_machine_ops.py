@@ -296,9 +296,9 @@ class EtaTests(unittest.TestCase):
                                   allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
 
             def runtime(hub):
-                rt = NS(est_file="plate.gcode", est_total=672 * 60.0, start_offset=None, learnable=False, hub=hub,
-                        conn=NS(id="p"), driver=NS(), status=None)
-                rt.eta = lambda s: Runtime.eta(rt, s)
+                rt = Runtime.__new__(Runtime)
+                rt.__dict__.update(est_file="plate.gcode", est_total=672 * 60.0, start_offset=None, learnable=False, hub=hub,
+                                   conn=NS(id="p"), driver=NS(), status=None)
                 return rt
             hub = hub_()
             rt = runtime(hub)
@@ -322,6 +322,31 @@ class EtaTests(unittest.TestCase):
             self.assertGreater(s3.reportedRemainingSeconds / 3600, 9.5)
             # the same file printed again from the start is a new print – the kept start does not apply
             self.assertIsNone(hub2.recall_eta("p", "plate.gcode", 100))
+
+
+    def test_switch_from_quiet_to_normal_shows_within_the_hour(self):
+        """The U1's own quiet mode is invisible to MakerSlice: 44 % at 1.5x, then normal speed (1.0x)."""
+        from makerslice_web.hub import Runtime
+        rt = Runtime.__new__(Runtime)
+        est = 672 * 60.0
+        rt.__dict__.update(est_file="plate.gcode", est_total=est, start_offset=600.0, learnable=True,
+                           hub=NS(pace_factor=lambda pid: 1.0), conn=NS(id="p"))
+        st = lambda p, t: NS(state="printing", progress=p, printDuration=t)
+        t, p = 600.0, 0.0
+        while p < 0.44 - 1e-9:                        # quiet: every percent takes 1.5x the slicer's time
+            p = round(p + 0.01, 2); t += 0.01 * est * 1.5
+            Runtime._mark_progress(rt, st(p, t))
+        self.assertAlmostEqual(Runtime.eta(rt, st(p, t)) / 3600, 0.56 * 11.2 * 1.5, delta=0.3)
+        for _ in range(8):                            # 8 % at normal speed (~54 min)
+            p = round(p + 0.01, 2); t += 0.01 * est
+            Runtime._mark_progress(rt, st(p, t))
+        self.assertAlmostEqual(Runtime.recent_pace(rt, st(p, t)), 1.0, delta=0.05)
+        self.assertAlmostEqual(Runtime.eta(rt, st(p, t)) / 3600, 0.48 * 11.2, delta=0.3)
+        # finished this way: half quiet, half normal – not learned
+        for _ in range(48):
+            p = round(p + 0.01, 2); t += 0.01 * est
+            Runtime._mark_progress(rt, st(p, t))
+        self.assertFalse(Runtime._steady(rt, st(1.0, t)))
 
 
 class DefectTests(unittest.TestCase):
