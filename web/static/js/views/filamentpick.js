@@ -82,7 +82,7 @@ export async function pickFilament({ model, head, word = 'Kopf', current = null,
     const prodRow = (x, showVendor) => h('button', { type: 'button', class: ['row', 'fp-prod', S.sel?.id === x.id && 'on'], 'data-key': x.id,
       onclick: () => { S.sel = x; S.material = null; if (x.color && !current?.color) S.color = x.color.toUpperCase().slice(0, 7); redraw(); } },
       h('span', { class: 'grow' }, h('span', { class: 't-body' }, showVendor ? `${x.vendor} ${x.product}` : x.product),
-        h('span', { class: 'row-sub' }, `${x.material} · ${x.nozzle} °C · Bett ${x.bed} °C`)),
+        h('span', { class: 'row-sub' }, `${x.material} · ${x.nozzle} °C · Bett ${x.bed} °C${String(x.source).startsWith('Herstellerangabe') ? ' · laut Datenblatt' : ''}`)),
       S.sel?.id === x.id && icon('check', 'c-accent'));
     function drawList() {
       const rows = [];

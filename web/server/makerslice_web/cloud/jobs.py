@@ -474,7 +474,7 @@ class SliceManager:
                     if s["printerModel"] == "snapmakerU1" else {}
                 # profile < material tips < the brand's own values < calibrated values (calibration always wins)
                 brand = CATALOG.get(f.get("id"), s["printerModel"]) if f.get("id") else None
-                o = {**base, **tip_fil[k], **(CATALOG.overrides(brand) if brand else {}),
+                o = {**base, **tip_fil[k], **(CATALOG.overrides(brand, s["printerModel"]) if brand else {}),
                      **(self.calibration.overrides(s["printerModel"], f["type"]) if self.calibration else {})}
                 if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
                     # PA measured by the printer / multiACE per spool must not be replaced by the profile default.

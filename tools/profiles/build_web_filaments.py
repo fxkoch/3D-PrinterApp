@@ -105,10 +105,17 @@ def main() -> None:
         if n.endswith("@System") and not n.startswith("fdm_") and not n.startswith("Generic"):
             add(bf.entry(snapmaker, n, "any"), ["snapmakerU1", "kobraS1"])
     extra = json.loads(EXTRA.read_text(encoding="utf-8")) if EXTRA.exists() else []
-    for x in extra:                             # data-sheet entries: only what the sheet says, the rest from the profile
-        x = {**x, "printers": x.get("printers") or ["snapmakerU1", "kobraS1"]}
-        x.setdefault("id", slug(f"{x['vendor']} {x['product']}"))
-        out.setdefault(x["id"], x)
+    # data-sheet entries: only the temperatures the manufacturer gives – fan, flow, speed and retraction stay with the
+    # printer's profile, the material tips and the calibration (filaments.Catalog.overrides skips what is None)
+    for x in extra:
+        e = {"fanMax": None, "fanMin": None, "fanOff": None, "overhangFan": None, "maxVol": None, "retract": None,
+             "flow": None, "density": None, "nozzle0": x["nozzle"], "bed0": x["bed"], "bedSmooth": x["bed"],
+             "color": None, **x, "printers": x.get("printers") or ["snapmakerU1", "kobraS1"]}
+        e.setdefault("id", slug(f"{x['vendor']} {x['product']}"))
+        if e["id"] in out:                      # a vendor preset exists (Kobra S1): it now also serves the U1
+            out[e["id"]]["printers"] = sorted(set(out[e["id"]]["printers"]) | set(e["printers"]))
+        else:
+            out[e["id"]] = e
     items = sorted(out.values(), key=lambda x: (x["vendor"].lower(), x["material"], x["product"].lower()))
     OUT.write_text(json.dumps({"version": f"OrcaSlicer {version} + Datenblätter", "filaments": items},
                               ensure_ascii=False, separators=(",", ":")))

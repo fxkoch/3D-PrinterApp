@@ -67,21 +67,23 @@ class Catalog:
         return min(pool, key=lambda x: len(x["product"])) if pool else None
 
     @staticmethod
-    def overrides(e: dict) -> dict[str, str]:
-        """OrcaSlicer filament keys from a brand entry – what the brand says about this filament."""
-        o = {"nozzle_temperature": str(e["nozzle"]), "nozzle_temperature_initial_layer": str(e["nozzle0"]),
-             "nozzle_temperature_range_low": str(e["nozzleMin"]), "nozzle_temperature_range_high": str(e["nozzleMax"]),
-             "textured_plate_temp": str(e["bed"]), "textured_plate_temp_initial_layer": str(e["bed0"]),
-             "hot_plate_temp": str(e["bedSmooth"]), "hot_plate_temp_initial_layer": str(e["bedSmooth"]),
-             "fan_max_speed": str(round(e["fanMax"] * 100)), "fan_min_speed": str(round(e["fanMin"] * 100)),
-             "close_fan_the_first_x_layers": str(e["fanOff"]), "overhang_fan_speed": str(round(e["overhangFan"] * 100)),
-             "filament_flow_ratio": f"{e['flow']:g}", "filament_density": f"{e['density']:g}",
-             "filament_vendor": e["vendor"]}
-        if e.get("maxVol"):
-            o["filament_max_volumetric_speed"] = f"{e['maxVol']:g}"
-        if e.get("retract") is not None:
-            o["filament_retraction_length"] = f"{e['retract']:g}"
-        return {k: v for k, v in o.items() if v not in ("None", "")}
+    def overrides(e: dict, model: str | None = None) -> dict[str, str]:
+        """OrcaSlicer filament keys from a brand entry – what the brand says about this filament. Never the
+        retraction (the printer's profile, the material tips and the calibration know that better); the flow ratio
+        only from a preset made for exactly this printer (the generic brand library is tuned on other machines)."""
+        def pct(v):
+            return None if v is None else str(round(v * 100))
+        o = {"nozzle_temperature": e.get("nozzle"), "nozzle_temperature_initial_layer": e.get("nozzle0"),
+             "nozzle_temperature_range_low": e.get("nozzleMin"), "nozzle_temperature_range_high": e.get("nozzleMax"),
+             "textured_plate_temp": e.get("bed"), "textured_plate_temp_initial_layer": e.get("bed0"),
+             "hot_plate_temp": e.get("bedSmooth"), "hot_plate_temp_initial_layer": e.get("bedSmooth"),
+             "fan_max_speed": pct(e.get("fanMax")), "fan_min_speed": pct(e.get("fanMin")),
+             "close_fan_the_first_x_layers": e.get("fanOff"), "overhang_fan_speed": pct(e.get("overhangFan")),
+             "filament_max_volumetric_speed": e.get("maxVol") or None, "filament_density": e.get("density"),
+             "filament_vendor": e.get("vendor")}
+        if model is not None and e.get("printers") == [model]:
+            o["filament_flow_ratio"] = e.get("flow")
+        return {k: (f"{v:g}" if isinstance(v, float) else str(v)) for k, v in o.items() if v is not None and v != ""}
 
 
 def _report(f, ace_slot, has_ace: bool) -> dict:
