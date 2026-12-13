@@ -117,7 +117,7 @@ export function previewPanel(printer, st) {
     if (v.scrub != null) cur = v.viewer.setProgress({ layer: Math.min(v.scrub, total) });
     else cur = v.viewer.setProgress({ layer: s.currentLayer, z: s.z, progress: s.progress });
     v.viewer.setOnly?.(!!v.only);
-    // Live: the nozzle as a red marker, everything printed so far in this layer red (not while looking at other layers).
+    // Live: the nozzle as a red marker, everything printed so far in this layer yellow (not while looking at other layers).
     const printing = v.scrub == null && s.state === 'printing' && s.x != null;
     const path = v.viewer.setNozzle?.(printing ? { x: s.x, y: s.y, z: s.z } : null);
     v.now = v.scrub ?? liveNow ?? cur + 1;
@@ -125,7 +125,7 @@ export function previewPanel(printer, st) {
     layerText = `Schicht ${Math.max(0, v.now)} / ${total}${v.scrub != null ? '' : ' · live'}`;
     if (printing) {
       const obj = s.currentObject ? objectLabel(s.currentObject) : null;
-      v.nozzleText = `Düse bei X ${Math.round(s.x)} / Y ${Math.round(s.y)} mm${obj ? ` · druckt ${obj}` : ''} · rot: in dieser Schicht schon gedruckt (Außenwände)`;
+      v.nozzleText = `Düse bei X ${Math.round(s.x)} / Y ${Math.round(s.y)} mm${obj ? ` · druckt ${obj}` : ''} · rot: Düse, gelb: in dieser Schicht schon gedruckt`;
     } else v.nozzleText = null;
   }
   queueMicrotask(() => mount(printer.id));

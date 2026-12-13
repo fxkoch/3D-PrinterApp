@@ -42,18 +42,20 @@ export function parseMSPV(buffer) {
   }
   const runPoints = new Uint32Array(runCount);
   const runTool = new Uint8Array(runCount);
+  const runKind = new Uint8Array(runCount);   // 0 outer wall, 1 top/bottom surface (spare byte, 0 in older files)
   let sum = 0;
   for (let r = 0; r < runCount; r++) {
     const n = dv.getUint16(runsOff + 4 * r, true);
     if (n < 2) throw new Error('preview: run with fewer than 2 points');
     runPoints[r] = n;
     runTool[r] = dv.getUint8(runsOff + 4 * r + 2);
+    runKind[r] = dv.getUint8(runsOff + 4 * r + 3);
     sum += n;
   }
   if (sum !== pointCount) throw new Error('preview: point count mismatch');
   for (let i = 1; i < layerCount; i++) if (layerRun[i] < layerRun[i - 1] || layerSeg[i] < layerSeg[i - 1]) throw new Error('preview: layer table not ascending');
   const q = new Uint16Array(buffer, pointsOff, 2 * pointCount);
-  return { flags, layerCount, runCount, pointCount, segmentCount, plate, height, x0, y0, step, layerZ, layerRun, layerSeg, runPoints, runTool, q };
+  return { flags, layerCount, runCount, pointCount, segmentCount, plate, height, x0, y0, step, layerZ, layerRun, layerSeg, runPoints, runTool, runKind, q };
 }
 
 // ---------- viewer ----------
@@ -179,7 +181,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   let printedObj = null;
   let ghostObj = null;
   let segIdx = null;         // point indices of every segment (2 per segment)
-  let shade = null;          // per segment: brightness 0–255 from the wall's direction (fixed light, flat shading)
+  let shade = null;          // per segment: brightness 0–255 from its direction (fixed light, flat shading)
+  let ghostBefore = null;    // per layer: wall segments of the ghost before it
   function load(buffer) {
     const d = parseMSPV(buffer);
     clearModel();
@@ -215,6 +218,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     // Printed part: the outer walls as closed surfaces – every segment a vertical strip one layer tall, shaded by its
     // direction. 1-px lines looked like a wire frame, not like the print (2026-12-14). The rest stays a faint line ghost.
     const S = d.segmentCount;
+    const segKind = new Uint8Array(S);
+    for (let r = 0, g = 0; r < d.runCount; r++) for (let i = 0; i + 1 < d.runPoints[r]; i++, g++) segKind[g] = d.runKind[r];
     const wPos = new Float32Array(S * 12);
     const wIdx = new Uint32Array(S * 6);
     shade = new Uint8Array(S);
@@ -226,14 +231,25 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       for (let g = d.layerSeg[L]; g < s1; g++) {
         const a = 3 * idx[2 * g], b = 3 * idx[2 * g + 1], o = 12 * g;
         const ax = pos[a], ay = pos[a + 1], bx = pos[b], by = pos[b + 1];
-        wPos[o] = ax; wPos[o + 1] = ay; wPos[o + 2] = z;
-        wPos[o + 3] = bx; wPos[o + 4] = by; wPos[o + 5] = z;
-        wPos[o + 6] = bx; wPos[o + 7] = by; wPos[o + 8] = z - hgt;
-        wPos[o + 9] = ax; wPos[o + 10] = ay; wPos[o + 11] = z - hgt;
+        const l = Math.hypot(bx - ax, by - ay) || 1;
+        const dirLight = Math.abs(((by - ay) * LX - (bx - ax) * LY) / l);
+        if (segKind[g] === 1) {
+          // top/bottom surface: a flat strip as wide as the line, just under the layer top – the hatching shows
+          const nx = (-(by - ay) / l) * 0.22, ny = ((bx - ax) / l) * 0.22, zt = z - 0.02;
+          wPos[o] = ax + nx; wPos[o + 1] = ay + ny; wPos[o + 2] = zt;
+          wPos[o + 3] = bx + nx; wPos[o + 4] = by + ny; wPos[o + 5] = zt;
+          wPos[o + 6] = bx - nx; wPos[o + 7] = by - ny; wPos[o + 8] = zt;
+          wPos[o + 9] = ax - nx; wPos[o + 10] = ay - ny; wPos[o + 11] = zt;
+          shade[g] = Math.round(255 * (0.78 + 0.16 * dirLight));
+        } else {
+          wPos[o] = ax; wPos[o + 1] = ay; wPos[o + 2] = z;
+          wPos[o + 3] = bx; wPos[o + 4] = by; wPos[o + 5] = z;
+          wPos[o + 6] = bx; wPos[o + 7] = by; wPos[o + 8] = z - hgt;
+          wPos[o + 9] = ax; wPos[o + 10] = ay; wPos[o + 11] = z - hgt;
+          shade[g] = Math.round(255 * (0.5 + 0.5 * dirLight));
+        }
         const v = 4 * g, q = 6 * g;
         wIdx[q] = v; wIdx[q + 1] = v + 1; wIdx[q + 2] = v + 2; wIdx[q + 3] = v; wIdx[q + 4] = v + 2; wIdx[q + 5] = v + 3;
-        const l = Math.hypot(bx - ax, by - ay) || 1;
-        shade[g] = Math.round(255 * (0.5 + 0.5 * Math.abs(((by - ay) * LX - (bx - ax) * LY) / l)));
       }
     }
     colorAttr = new THREE.BufferAttribute(new Uint8Array(S * 12), 3, true);
@@ -241,9 +257,20 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     gPrinted.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
     gPrinted.setAttribute('color', colorAttr);
     gPrinted.setIndex(new THREE.BufferAttribute(wIdx, 1));
+    // ghost (not yet printed): only the outer walls – the hatching of coming surfaces made the outline unreadable
+    ghostBefore = new Uint32Array(d.layerCount + 1);
+    let nWall = 0;
+    for (let g = 0; g < S; g++) if (!segKind[g]) nWall++;
+    const gIdx = new Uint32Array(nWall * 2);
+    for (let L = 0, w = 0; L < d.layerCount; L++) {
+      ghostBefore[L] = w;
+      const s1 = L + 1 < d.layerCount ? d.layerSeg[L + 1] : S;
+      for (let g = d.layerSeg[L]; g < s1; g++) if (!segKind[g]) { gIdx[2 * w] = idx[2 * g]; gIdx[2 * w + 1] = idx[2 * g + 1]; w++; }
+    }
+    ghostBefore[d.layerCount] = nWall;
     gGhost = new THREE.BufferGeometry();
     gGhost.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    gGhost.setIndex(new THREE.BufferAttribute(idx, 1));
+    gGhost.setIndex(new THREE.BufferAttribute(gIdx, 1));
     printedObj = new THREE.Mesh(gPrinted, printedMat);
     ghostObj = new THREE.LineSegments(gGhost, ghostMat);
     printedObj.frustumCulled = false;
@@ -302,8 +329,9 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       const n = data.runPoints[r];
       for (let i = 0; i + 1 < n; i++, g++) {
         const f = shade[g] / 255;
+        const flat = data.runKind[r] === 1;
         for (let v = 0; v < 4; v++) {
-          const ff = v < 2 ? f : f * 0.78;            // lower edge a bit darker: the layers read as layers
+          const ff = v < 2 || flat ? f : f * 0.78;   // walls: lower edge a bit darker, the layers read as layers
           const o = 3 * (4 * g + v);
           arr[o] = Math.min(255, (c[0] + lift) * ff); arr[o + 1] = Math.min(255, (c[1] + lift) * ff); arr[o + 2] = Math.min(255, (c[2] + lift) * ff);
         }
@@ -340,7 +368,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
   // lot), the draw range shows the segments printed so far. Ends pushed out by half a width close the corners.
   const LINE_W = 0.45;
   const MIN_PX = 3;
-  const bandMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide });
+  // yellow, not red: only the nozzle is red, so "printed in this layer" and "the nozzle is here" never look alike
+  const bandMat = new THREE.MeshBasicMaterial({ color: 0xffd60a, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide });
   const bandWidth = () => Math.max(LINE_W, (MIN_PX * 2 * view.dist * Math.tan((FOV * DEG) / 2)) / Math.max(1, host.clientHeight));
   function dropBand() {
     if (!band) return;
@@ -496,7 +525,9 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       gGhost.setDrawRange(0, 0);
     } else {
       gPrinted.setDrawRange(0, printed * 6);
-      gGhost.setDrawRange(printed * 2, (total - printed) * 2);
+      const gl = c < 0 ? 0 : (c + 1 < data.layerCount ? c + 1 : data.layerCount);
+      const gFrom = ghostBefore[gl], gAll = ghostBefore[data.layerCount];
+      gGhost.setDrawRange(gFrom * 2, (gAll - gFrom) * 2);
     }
     requestRender();
   }

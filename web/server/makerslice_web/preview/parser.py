@@ -29,6 +29,10 @@ BLOCK = 1 << 20
 FLAG_FALLBACK, FLAG_THINNED = 1, 2
 
 OUTER = frozenset({"outer wall", "overhang wall", "external perimeter", "overhang perimeter", "wall-outer"})
+# The visible flat faces (top and bottom surface hatching) – kept too since 2026-12-14, marked in the run table's spare
+# byte (kind 1) so the page draws them flat instead of as walls. Older pages ignore the byte.
+SURFACE = frozenset({"top surface", "bottom surface", "top solid infill", "bottom solid infill", "skin"})
+KIND_WALL, KIND_SURFACE = 0, 1
 # Build volume by printer model when the file names none (API.md 19.2).
 MODEL_BEDS = {"snapmakerU1": (0.0, 0.0, 270.0, 270.0, 270.0), "kobraS1": (0.0, 0.0, 250.0, 250.0, 250.0),
               "bambuP1S": (0.0, 0.0, 256.0, 256.0, 256.0), "bambuA1": (0.0, 0.0, 256.0, 256.0, 256.0)}
@@ -48,6 +52,7 @@ class Collector:
         self.ys = array("f")
         self.run_start = array("I")   # first point of each run
         self.run_tool = array("B")
+        self.run_kind = array("B")
         self.layer_z = array("f")
         self.layer_run = array("I")   # first run of each layer
         self.keep_every = 1
@@ -79,18 +84,21 @@ class Collector:
             if len(self.xs) - self.run_start[-1] < 2:  # a run of one point is no line
                 start = self.run_start.pop()
                 self.run_tool.pop()
+                self.run_kind.pop()
                 del self.xs[start:]
                 del self.ys[start:]
 
-    def extrude(self, x0: float, y0: float, x1: float, y1: float, tool: int) -> None:
+    def extrude(self, x0: float, y0: float, x1: float, y1: float, tool: int, kind: int = KIND_WALL) -> None:
         """One extruded segment from (x0, y0) to (x1, y1); joins the open run when it continues it."""
         if not self.layer_z or not self.keeping():
             return
         xs, ys = self.xs, self.ys
-        if not self.open or abs(xs[-1] - x0) > 1e-4 or abs(ys[-1] - y0) > 1e-4 or self.run_tool[-1] != tool:
+        if (not self.open or abs(xs[-1] - x0) > 1e-4 or abs(ys[-1] - y0) > 1e-4 or self.run_tool[-1] != tool
+                or self.run_kind[-1] != kind):
             self.close_run()
             self.run_start.append(len(xs))
             self.run_tool.append(tool)
+            self.run_kind.append(kind)
             xs.append(x0)
             ys.append(y0)
             self.open = True
@@ -118,6 +126,7 @@ class Collector:
             self.close_run()
             self.run_start.append(len(xs))
             self.run_tool.append(tool)
+            self.run_kind.append(kind)
             xs.append(lx)
             ys.append(ly)
             self.open = True
@@ -132,7 +141,7 @@ class Collector:
         self.close_run()
         if k <= self.keep_every:
             return
-        xs, ys, rs, rt = array("f"), array("f"), array("I"), array("B")
+        xs, ys, rs, rt, rk = array("f"), array("f"), array("I"), array("B"), array("B")
         new_layer_run = array("I")
         total_runs = len(self.run_start)
         for li in range(len(self.layer_z)):
@@ -146,9 +155,10 @@ class Collector:
                 p1 = self.run_start[r + 1] if r + 1 < total_runs else len(self.xs)
                 rs.append(len(xs))
                 rt.append(self.run_tool[r])
+                rk.append(self.run_kind[r])
                 xs.extend(self.xs[p0:p1])
                 ys.extend(self.ys[p0:p1])
-        self.xs, self.ys, self.run_start, self.run_tool, self.layer_run = xs, ys, rs, rt, new_layer_run
+        self.xs, self.ys, self.run_start, self.run_tool, self.run_kind, self.layer_run = xs, ys, rs, rt, rk, new_layer_run
         self.keep_every = k
 
 
@@ -239,6 +249,7 @@ def parse(path: str, *, outer_only: bool, use_markers: bool, guard=None) -> tupl
     x = y = z = e = 0.0
     tool = 255
     outer = False if outer_only else True
+    kind_now = KIND_WALL
     style = 0
     seen_outer = seen_marker = False
     cura_pending = False
@@ -259,10 +270,12 @@ def parse(path: str, *, outer_only: bool, use_markers: bool, guard=None) -> tupl
                     is_outer = kind in OUTER
                     if is_outer:
                         seen_outer = True
+                    keep = is_outer or kind in SURFACE
+                    kind_now = KIND_SURFACE if kind in SURFACE else KIND_WALL
                     if outer_only:
-                        if outer and not is_outer:
+                        if outer and not keep:
                             col.close_run()
-                        outer = is_outer
+                        outer = keep
                     continue
                 if use_markers:
                     if low.startswith(";layer_change") and style in (0, STYLE_ORCA):
@@ -344,10 +357,10 @@ def parse(path: str, *, outer_only: bool, use_markers: bool, guard=None) -> tupl
                     if cmd in ("G2", "G3") and (ai is not None or aj is not None):
                         px, py = x, y
                         for qx, qy in arc_points(x, y, nx, ny, ai or 0.0, aj or 0.0, cmd == "G2"):
-                            col.extrude(px, py, qx, qy, tool)
+                            col.extrude(px, py, qx, qy, tool, kind_now)
                             px, py = qx, qy
                     else:
-                        col.extrude(x, y, nx, ny, tool)
+                        col.extrude(x, y, nx, ny, tool, kind_now)
                 elif moved:
                     col.close_run()
                 x, y, z = nx, ny, nz
@@ -422,7 +435,7 @@ def write_mspv(path: str, col: Collector, meta: Meta, model: str | None, flags: 
         rtab = bytearray()
         for r in range(runs):
             p1 = col.run_start[r + 1] if r + 1 < runs else points
-            rtab += struct.pack("<HBx", p1 - col.run_start[r], col.run_tool[r])
+            rtab += struct.pack("<HBB", p1 - col.run_start[r], col.run_tool[r], col.run_kind[r])
         f.write(rtab)
         inv = 1.0 / step
         xs, ys = col.xs, col.ys

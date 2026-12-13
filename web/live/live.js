@@ -205,7 +205,7 @@ async function updatePreview(s) {
   const colors = Array.isArray(p.colors) ? p.colors.slice(0, 4).map(hex) : null;
   preview.setColors(hex(p.color) ?? ACCENT, colors && colors.some(Boolean) ? colors : null);
   const cur = preview.setProgress({ layer: s.layer, z: s.z, progress: s.progress });
-  // the nozzle and the path it is printing (red marker, orange line)
+  // the nozzle and the path it is printing (red marker, yellow: printed in this layer)
   preview.setNozzle?.(s.state === 'printing' && s.x != null ? { x: s.x, y: s.y, z: s.z } : null);
   const total = s.layers > 0 ? s.layers : preview.layerCount;
   const now = s.layer > 0 ? s.layer : cur + 1;

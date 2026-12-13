@@ -20,7 +20,7 @@ TOUCH_INTERVAL = 3600.0
 
 
 def make_key(printer_id: str, path: str, size: int, stamp) -> str:
-    raw = f"{printer_id}|{path}|{size}|{stamp}".encode("utf-8", "replace")
+    raw = f"{printer_id}|{path}|{size}|{stamp}|s2".encode("utf-8", "replace")   # s2: with surfaces (2026-12-14)
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
