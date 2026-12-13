@@ -43,6 +43,7 @@ OWNER_ONLY = [
     ("*", re.compile(r"/api/shares(/.*)?")),
     ("PUT", re.compile(r"/api/cloud")),
     ("POST", re.compile(r"/api/cloud/check")),
+    ("*", re.compile(r"/api/slice/worker(/.*)?")),        # the owner's Mac as local slicer (API.md 16.7)
     ("PUT", re.compile(r"/api/alerts")),
     ("POST", re.compile(r"/api/alerts/test")),
     ("*", re.compile(r"/api/guests(/.*)?")),

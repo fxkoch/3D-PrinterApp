@@ -1208,6 +1208,27 @@ Danach senden: `POST /api/library/{result.itemId}/send` (15.4) – Modellprüfun
 aus `gh auth token` (nur für diesen Test, nie auf dem Pi oder in Dateien gespeichert); alles andere gegen einen
 Fake-GitHub über `--test-endpoints`.
 
+### 16.7 Mac als lokaler Slicer (`cloud/worker.py`, seit 2026-12-13)
+
+Der Mac des Besitzers (immer an) hat OrcaSlicer 2.5.3 – derselbe Slicer wie auf GitHub, aber ohne Warteschlange,
+Hochladen und Runner-Start (volle Platte ~3 min statt 10–15). `tools/cloudslice/mac_worker.py` läuft dort als
+LaunchAgent, baut einen SSH-Tunnel zu `127.0.0.1:8095` auf netzpi und fragt als Besitzer (dieselben Kopfzeilen wie
+`tailscale serve`) nach Arbeit – kein Port, kein Geheimnis, kein Tailscale auf dem Mac nötig.
+
+- **Online** = Abfrage innerhalb der letzten 45 s. Dann geht ein Auftrag an den Mac (`SliceJob.where = "mac"`), sonst an
+  GitHub. Holt der Mac ihn nicht binnen 30 s ab oder meldet er sich 120 s nicht, übernimmt GitHub (Protokolleintrag).
+  Ein Slicer-Fehler des Macs (`ok: false`) ist ein echter Fehler – GitHub hätte dasselbe Orca.
+- Dateien in beide Richtungen als Strom (Speichergrenze des Dienstes).
+
+| Endpunkt (nur Besitzer) | Antwort |
+|---|---|
+| `GET /api/slice/worker` | `{"worker": {online, lastSeen, name, orca, busy, jobsDone}}` |
+| `GET /api/slice/worker/next?wait=20&name=…&orca=…` | 200 `{"job": {id, files: ["job.json", "model.3mf"]}}` oder 204 nach `wait` s (≤ 25) |
+| `GET /api/slice/worker/{id}/files/{name}` | die Datei (job.json = Manifest wie 16.4, Modell) |
+| `POST /api/slice/worker/{id}/beat` | `{"ok": true}` – 404 = Auftrag aufgegeben (abgebrochen, Zeit um): Orca beenden |
+| `PUT /api/slice/worker/{id}/result.gcode` | G-Code als Body (≤ 1 GB) |
+| `POST /api/slice/worker/{id}/done` | Body = `result.json` von `orca_slice.py` (`ok`, `error`, `seconds`, `filament_g`, `layers`, `warnings`) |
+
 ## 17. Livestream teilen
 
 ### 17.1 Freigabe (`Share`)

@@ -28,6 +28,14 @@ class ChildError(Exception):
 
 
 def peak_rss_mb() -> float:
+    """Peak RSS of this process. Linux: VmHWM of its own memory map – ru_maxrss keeps the PARENT's peak across exec
+    (the service's high-water mark), so once the service had passed 80 MB every child "exceeded" its limit at start
+    (live preview of a 57 MB plate failed all night, 2026-12-13)."""
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/self/status", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) / 1024
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak / (1024 * 1024) if sys.platform == "darwin" else peak / 1024
 

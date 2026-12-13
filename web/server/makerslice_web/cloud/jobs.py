@@ -1,5 +1,6 @@
 """Cloud slicing jobs (API.md 16.3/16.5): one at a time; library model → job.json + model on the slice-jobs branch →
-workflow_dispatch → wait for the run → G-code back into the library (source „cloud“)."""
+workflow_dispatch → wait for the run → G-code back into the library (source „cloud“). While the local slice worker (the
+owner's Mac, 16.7) is online the job goes to it instead; GitHub takes over when it does not answer."""
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +22,7 @@ from ..outbound import Outbound
 from ..store import write_atomic
 from . import orcajob
 from .github import JOBS_BRANCH, CloudSettings, GitHub, cloud_failed
+from .worker import WorkerLink, WorkerUnavailable
 
 log = logging.getLogger("makerslice.cloud")
 
@@ -32,6 +34,8 @@ TICK = 2.0
 ACTIVE = ("preparing", "uploading", "queued", "slicing", "downloading")
 TEXTS = {"preparing": "Cloud-Auftrag vorbereiten …", "uploading": "Modell wird hochgeladen …",
          "queued": "Warte auf GitHub-Rechner …", "slicing": "OrcaSlicer rechnet …", "downloading": "G-Code wird geladen …"}
+MAC_TEXTS = {"preparing": "Auftrag vorbereiten …", "queued": "Warte auf den Mac …",
+             "slicing": "OrcaSlicer rechnet auf dem Mac …"}
 RESTARTED = "Der Dienst wurde neu gestartet. Bitte erneut slicen."
 PRINTER_NAMES = {"snapmakerU1": "Snapmaker U1", "kobraS1": "Anycubic Kobra S1", "bambuP1S": "Bambu Lab P1S",
                  "bambuA1": "Bambu Lab A1"}
@@ -63,6 +67,7 @@ class SliceJob:
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     text_override: str | None = None
+    where: str = "github"          # "mac" while the local worker has it (16.7)
     task: asyncio.Task | None = None
 
     @property
@@ -79,12 +84,13 @@ class SliceJob:
     def text(self) -> str:
         if self.text_override:
             return self.text_override
-        return f"{TEXTS.get(self.state, '')} {self.elapsed} s"
+        texts = MAC_TEXTS if self.where == "mac" and self.state in MAC_TEXTS else TEXTS
+        return f"{texts.get(self.state, '')} {self.elapsed} s"
 
     def to_json(self) -> dict:
         return {"id": self.id, "itemId": self.item_id, "name": self.name, "printerModel": self.printer_model,
                 "printerId": self.printer_id, "state": self.state, "text": self.text, "elapsed": self.elapsed,
-                "progress": self.progress, "settingsText": self.settings_text, "runUrl": self.run_url,
+                "progress": self.progress, "settingsText": self.settings_text, "runUrl": self.run_url, "where": self.where,
                 "result": self.result, "error": self.error, "createdAt": round(self.created_at, 3),
                 "finishedAt": None if self.finished_at is None else round(self.finished_at, 3)}
 
@@ -106,6 +112,7 @@ class SliceManager:
         self.jobs: dict[str, SliceJob] = {}
         self.poll_interval = 3.0
         self.timeout = TIMEOUT
+        self.worker = WorkerLink()
 
     # --- bookkeeping -------------------------------------------------------------------------------------------------
     def restore(self) -> None:
@@ -335,14 +342,16 @@ class SliceManager:
         s["calibration"] = calib
         if it["format"] in ("stl", "obj") and s["head"] > 0 and it["size"] > orcajob.MAX_MESH_BYTES:
             raise ApiError(413, "too_large", "Für einen anderen Druckkopf als Kopf 1 darf das Modell höchstens 50 MB groß sein.")
-        if not self.settings.configured:
-            raise ApiError(409, "not_configured", "Cloud-Slicing ist nicht eingerichtet (Einstellungen → Profi-Slicing).")
+        if not self.settings.configured and not self.worker.online():
+            raise ApiError(409, "not_configured", "Cloud-Slicing ist nicht eingerichtet (Einstellungen → Profi-Slicing) "
+                                                  "und der Mac-Slicer ist nicht erreichbar.")
         if any(j.state in ACTIVE for j in self.jobs.values()):
             raise ApiError(409, "slice_running", "Es wird schon ein Modell in der Cloud geslict. Bitte warten, bis es fertig ist.")
         if iid in self.library.busy:
             raise ApiError(409, "item_busy", f"„{it['name']}“ wird gerade benutzt (Import, Slicen oder Senden). Bitte warten.")
         job = SliceJob(id=orcajob.job_id(it["name"]), item_id=it["id"], name=it["name"], printer_model=s["printerModel"],
                        printer_id=s["printerId"], settings_text=orcajob.settings_text(s))
+        job.where = "mac" if self.worker.online() else "github"
         self.jobs[job.id] = job
         with contextlib.suppress(OSError):
             write_atomic(self.marker_path, json.dumps(job.marker(), ensure_ascii=False).encode())
@@ -363,17 +372,18 @@ class SliceManager:
                 released = True
                 busy.__exit__(None, None, None)
         prep: list[asyncio.Task] = []
+        gcode: Path | None = None
         try:
             work.mkdir(mode=0o700, parents=True, exist_ok=True)
-            gh = GitHub(self.ob, self.settings)
-            # Start the runner right away: it boots (~20 s) while the model is converted / remapped / measured here,
-            # and its "Fetch job" step waits up to 5 minutes for the job files (cloud-slice.yml).
+            use_mac = job.where == "mac"
             prep = [asyncio.create_task(self._model_file(it, s, work)),
                     asyncio.create_task(asyncio.to_thread(self._touching, it, s))]
-            self._set(job, "uploading")
-            branch, _ = await gh.verify()
-            await gh.ensure_jobs_branch(branch)
-            await gh.dispatch(job.id, branch)
+            gh = None
+            if not use_mac:
+                # Start the runner right away: it boots (~20 s) while the model is converted / remapped / measured
+                # here, and its "Fetch job" step waits up to 5 minutes for the job files (cloud-slice.yml).
+                self._set(job, "uploading")
+                gh = await self._github_start(job)
             (model_path, model_name), touching = await prep[0], await prep[1]
             if it["format"] == "3mf" and not s.get("arrange") and not s.get("placement"):
                 # keep a 3MF's own layout only if it is on this bed (OpenSCAD exports lie around 0/0)
@@ -402,26 +412,47 @@ class SliceManager:
                                     filaments=s["filaments"],
                                     process_extra=calib["process"] if calib else {**tip_process, **s.get("options", {})},
                                     filament_extra=extra)
-            job_sha, model_sha = await asyncio.gather(gh.blob_bytes(data), gh.blob_file(model_path))
-            release()
-            await gh.commit([(f"jobs/{job.id}/job.json", job_sha), (f"jobs/{job.id}/{model_name}", model_sha)],
-                            f"Cloud slice job {job.id}")
-            self._set(job, "queued")
-            run = await self._wait(gh, job)
-            info = await gh.result_json(job.id)
-            conclusion = run.get("conclusion") if isinstance(run.get("conclusion"), str) else ""
-            if conclusion != "success" or not info or info.get("ok") is not True:
-                message = info.get("error") if info and isinstance(info.get("error"), str) and info.get("error") \
-                    else f"Der Cloud-Lauf ist fehlgeschlagen ({conclusion or 'unbekannt'})."
-                raise cloud_failed(message[:1500] + (f"\n{job.run_url}" if job.run_url else ""))
-            self._set(job, "downloading")
             gcode = self.library.incoming(".gcode")
-            if not await gh.raw_to_file(job.id, "result.gcode", gcode):
-                art_info, art_gcode = await gh.artifact(int(run.get("id") or 0), job.id, work)
-                if art_gcode is None:
-                    raise cloud_failed("Der G-Code ist auf GitHub nicht abrufbar." + (f"\n{job.run_url}" if job.run_url else ""))
-                info = art_info or info
-                shutil.move(str(art_gcode), str(gcode))
+            info = None
+            if use_mac:
+                job_file = work / "job.json"
+                await asyncio.to_thread(job_file.write_bytes, data)
+                self._set(job, "queued")
+                try:
+                    info = await self.worker.run(job.id, {"job.json": job_file, model_name: model_path}, gcode,
+                                                 lambda state: self._set(job, state))
+                except WorkerUnavailable as e:
+                    log.warning("Mac-Slicer: %s – GitHub übernimmt", e)
+                    gcode.unlink(missing_ok=True)
+                    if not self.settings.configured:
+                        raise cloud_failed(f"{e} GitHub-Slicing ist nicht eingerichtet.") from None
+                    self.eventlog.add("info", f"Mac-Slicer: {e} GitHub übernimmt „{it['name']}“.", SOURCE)
+                    job.where = "github"
+                    self._set(job, "uploading")
+                    gh = await self._github_start(job)
+            if gh is None:
+                release()
+                if not info or info.get("ok") is not True:
+                    message = info.get("error") if info and isinstance(info.get("error"), str) and info.get("error") \
+                        else "Der Mac konnte das Modell nicht slicen."
+                    raise cloud_failed(message[:1500])
+                if not gcode.is_file() or gcode.stat().st_size == 0:
+                    raise cloud_failed("Der Mac hat keinen G-Code geliefert.")
+            else:
+                job_sha, model_sha = await asyncio.gather(gh.blob_bytes(data), gh.blob_file(model_path))
+                release()
+                await gh.commit([(f"jobs/{job.id}/job.json", job_sha), (f"jobs/{job.id}/{model_name}", model_sha)],
+                                f"Cloud slice job {job.id}")
+                self._set(job, "queued")
+                run = await self._wait(gh, job)
+                info = await gh.result_json(job.id)
+                conclusion = run.get("conclusion") if isinstance(run.get("conclusion"), str) else ""
+                if conclusion != "success" or not info or info.get("ok") is not True:
+                    message = info.get("error") if info and isinstance(info.get("error"), str) and info.get("error") \
+                        else f"Der Cloud-Lauf ist fehlgeschlagen ({conclusion or 'unbekannt'})."
+                    raise cloud_failed(message[:1500] + (f"\n{job.run_url}" if job.run_url else ""))
+                self._set(job, "downloading")
+                info = await self._github_download(gh, job, run, work, gcode) or info
             if calib:
                 from ..calibration.plans import insert_layer_gcode, rewrite_retractions
                 text = await asyncio.to_thread(gcode.read_text, encoding="utf-8", errors="replace")
@@ -489,7 +520,8 @@ class SliceManager:
             self._finish(job, "done", "Fertig geslict.")
             extra = ", ".join(x for x in (fmt_duration(job.result["seconds"]) if job.result["seconds"] else None,
                                           f"{round(job.result['grams'])} g" if job.result["grams"] else None) if x)
-            self.eventlog.add("info", f"In der Cloud geslict: {it['name']}" + (f" ({extra})" if extra else ""), SOURCE)
+            where = "Auf dem Mac geslict" if job.where == "mac" else "In der Cloud geslict"
+            self.eventlog.add("info", f"{where}: {it['name']}" + (f" ({extra})" if extra else ""), SOURCE)
         finally:
             for t in prep:
                 if not t.done():
@@ -497,9 +529,28 @@ class SliceManager:
                     with contextlib.suppress(BaseException):
                         await t
             release()
+            if gcode is not None:       # a failed or cancelled job leaves no half file (add_file moved a good one)
+                gcode.unlink(missing_ok=True)
             shutil.rmtree(work, ignore_errors=True)
             self.marker_path.unlink(missing_ok=True)
             memguard.release()   # large models / G-code leave pages behind – give them back before the next job
+
+    async def _github_start(self, job: SliceJob) -> GitHub:
+        gh = GitHub(self.ob, self.settings)
+        branch, _ = await gh.verify()
+        await gh.ensure_jobs_branch(branch)
+        await gh.dispatch(job.id, branch)
+        return gh
+
+    async def _github_download(self, gh: GitHub, job: SliceJob, run: dict, work: Path, gcode: Path) -> dict | None:
+        """result.gcode from the jobs branch, else from the run's artifact (then with the artifact's result.json)."""
+        if await gh.raw_to_file(job.id, "result.gcode", gcode):
+            return None
+        art_info, art_gcode = await gh.artifact(int(run.get("id") or 0), job.id, work)
+        if art_gcode is None:
+            raise cloud_failed("Der G-Code ist auf GitHub nicht abrufbar." + (f"\n{job.run_url}" if job.run_url else ""))
+        shutil.move(str(art_gcode), str(gcode))
+        return art_info
 
     def _finish(self, job: SliceJob, state: str, text: str) -> None:
         job.state, job.text_override = state, text

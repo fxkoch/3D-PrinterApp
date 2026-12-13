@@ -241,6 +241,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     gPrinted?.dispose();
     gGhost?.dispose();
     printedObj = ghostObj = gPrinted = gGhost = colorAttr = data = null;
+    clearRecent();          // highlighted paths belong to the old file
+    lastFound = null;
   }
 
   // ----- colours and layer -----
@@ -286,15 +288,63 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
     return -1;
   }
 
-  // ----- nozzle: where it is now and the path it is printing (the run of the current layer nearest to it) -----
+  // ----- nozzle: where it is now, the path it is printing and the paths printed just before -----
+  // The preview holds the outer walls in print order, so the runs before the current one in its layer are the ones it
+  // printed last. While the nozzle is elsewhere (infill, the other head) the last known paths stay highlighted.
   let runStart = null, positions = null, nozzle = null, pathLine = null;
+  let recentGroup = null, recentKey = null, lastFound = null;     // lastFound: { layer, run, k }
+  const RECENT_RUNS = 4;
   const nozzleMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true });
   // the part of the current path the nozzle has just drawn: a red tube (WebGL lines are only 1 px wide)
   const pathMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.95 });
+  // the paths printed before it: the same red, lighter
+  const recentMat = new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, opacity: 0.4 });
+
+  function tube(pts, radius, mat, order) {
+    const keep = pts.slice(-400);              // long paths: the last part is enough
+    if (keep.length < 2) return null;
+    const curve = new THREE.CatmullRomCurve3(keep, false, 'chordal', 0);
+    const m = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(800, keep.length * 2), radius, 6, false), mat);
+    m.renderOrder = order;
+    m.frustumCulled = false;
+    return m;
+  }
+  const runPoints = (r, upTo = null) => {
+    const pts = [];
+    const last = upTo == null ? runStart[r + 1] - 1 : upTo;
+    for (let k = runStart[r]; k <= last; k++) pts.push(new THREE.Vector3(positions[3 * k], positions[3 * k + 1], positions[3 * k + 2]));
+    return pts;
+  };
+  function clearRecent() {
+    if (recentGroup) {
+      scene.remove(recentGroup);
+      recentGroup.children.forEach((c) => c.geometry.dispose());
+      recentGroup = null;
+    }
+    recentKey = null;
+  }
+  // runs printed before `run` in its layer (and `run` itself in full when the nozzle has left it)
+  function showRecent(layer, run, includeRun) {
+    const key = `${layer}:${run}:${includeRun ? 1 : 0}`;
+    if (key === recentKey) return;
+    clearRecent();
+    recentKey = key;
+    const r0 = data.layerRun[layer];
+    recentGroup = new THREE.Group();
+    for (let r = Math.max(r0, run - RECENT_RUNS); r <= run; r++) {
+      if (r === run && !includeRun) break;
+      const m = tube(runPoints(r), 0.45, recentMat, 8);
+      if (m) recentGroup.add(m);
+    }
+    scene.add(recentGroup);
+  }
+
   function setNozzle(pos) {
     if (pathLine) { scene.remove(pathLine); pathLine.geometry.dispose(); pathLine = null; }
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
       if (nozzle) nozzle.visible = false;
+      clearRecent();
+      lastFound = null;
       requestRender();
       return null;
     }
@@ -325,20 +375,19 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       }
       if (found != null && best < 4) {         // within 2 mm: that path is being printed now
         // from the start of the path up to the nozzle (the lines just drawn), as a tube 0.6 mm thick
-        const pts = [];
-        for (let k = runStart[found]; k <= kBest; k++) pts.push(new THREE.Vector3(positions[3 * k], positions[3 * k + 1], positions[3 * k + 2]));
+        const pts = runPoints(found, kBest);
         const ax = positions[3 * kBest], ay = positions[3 * kBest + 1], az = positions[3 * kBest + 2];
         pts.push(new THREE.Vector3(ax + tBest * (positions[3 * kBest + 3] - ax), ay + tBest * (positions[3 * kBest + 4] - ay), az));
-        const keep = pts.slice(-400);              // long infill paths: the last part is enough
-        if (keep.length >= 2) {
-          const curve = new THREE.CatmullRomCurve3(keep, false, 'chordal', 0);
-          const g = new THREE.TubeGeometry(curve, Math.min(800, keep.length * 2), 0.6, 6, false);
-          pathLine = new THREE.Mesh(g, pathMat);
-          pathLine.renderOrder = 9;
-          pathLine.frustumCulled = false;
-          scene.add(pathLine);
-        }
-      } else found = null;
+        pathLine = tube(pts, 0.6, pathMat, 9);
+        if (pathLine) scene.add(pathLine);
+        lastFound = { layer: cur, run: found };
+        showRecent(cur, found, false);
+      } else {
+        found = null;
+        // not on an outer wall right now (infill, travel, the other head): keep showing what it printed last
+        if (lastFound && lastFound.layer === cur) showRecent(cur, lastFound.run, true);
+        else clearRecent();
+      }
     }
     requestRender();
     return found == null ? null : { points: runStart[found + 1] - runStart[found] };
@@ -454,7 +503,8 @@ export function createPreview(host, { maxPixelRatio = 2 } = {}) {
       io.disconnect();
       clearModel();
       for (const o of [...plateGroup.children]) o.geometry.dispose();
-      for (const m of [plateMat, gridMat, printedMat, ghostMat, nozzleMat, pathMat]) m.dispose();
+      clearRecent();
+      for (const m of [plateMat, gridMat, printedMat, ghostMat, nozzleMat, pathMat, recentMat]) m.dispose();
       if (nozzle) nozzle.children.forEach((c) => c.geometry.dispose());
       if (pathLine) pathLine.geometry.dispose();
       renderer.dispose();
