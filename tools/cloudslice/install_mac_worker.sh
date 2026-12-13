@@ -31,7 +31,7 @@ if [ "${1:-}" = "--resources" ]; then RES=$2; fi
 VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$ORCA_APP/Contents/Info.plist")
 echo "OrcaSlicer $VERSION"
 mkdir -p "$DEST" "$LOGDIR" "$HOME/Library/LaunchAgents"
-cp "$SRC/mac_worker.py" "$SRC/orca_slice.py" "$SRC/validate_gcode.py" "$SRC/name_plate.py" "$DEST/"
+cp "$SRC/mac_worker.py" "$SRC/orca_slice.py" "$SRC/validate_gcode.py" "$SRC/name_plate.py" "$SRC/gcode_thumbs.py" "$DEST/"
 mkdir -p "$DEST/templates"      # personalised plates (API.md 16.8): one folder per template, only on this Mac
 
 # Orca's vendor profiles are .opc archives in the app – the JSON profiles come from the source of the same version.

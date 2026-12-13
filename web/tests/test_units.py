@@ -388,3 +388,26 @@ class WarpBrimTests(__import__("unittest").TestCase):
         self.assertEqual(json.loads(o.manifest(dict(s, brim=True), name="t", model="m.3mf", plate=1, arrange=True,
                                                filaments=[{"type": "ASA", "color": "#fff"}]))["process"]["brim_type"],
                          "outer_only", "a chosen brim stays as chosen")
+
+
+class GcodeThumbnailTests(unittest.TestCase):
+    def test_largest_embedded_png_becomes_the_cover(self):
+        import base64, struct, tempfile, zlib
+        from pathlib import Path
+        from makerslice_web.library.store import gcode_thumbnail
+
+        def png(w):
+            raw = b"".join(b"\x00" + b"\x80" * w for _ in range(w))
+            ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+            return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, w, 8, 0, 0, 0, 0)) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
+        small, big = png(8), png(30)
+        block = ""
+        for w, data in ((8, small), (30, big)):
+            b64 = base64.b64encode(data).decode()
+            block += f"; thumbnail begin {w}x{w} {len(b64)}\n" + "".join(f"; {b64[i:i + 78]}\n" for i in range(0, len(b64), 78)) + "; thumbnail end\n"
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "a.gcode"
+            f.write_text("; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n; THUMBNAIL_BLOCK_START\n" + block + "; THUMBNAIL_BLOCK_END\nG28\n")
+            self.assertEqual(gcode_thumbnail(f), big)
+            f.write_text("G28\nG1 X1 Y1 E1\n")
+            self.assertIsNone(gcode_thumbnail(f))

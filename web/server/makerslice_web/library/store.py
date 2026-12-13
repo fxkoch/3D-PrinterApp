@@ -272,6 +272,30 @@ def _small(z: zipfile.ZipFile, name: str, limit: int) -> bytes | None:
 
 # --- the library -------------------------------------------------------------------------------------------------------
 
+def gcode_thumbnail(path: Path, head: int = 3 * 1024 * 1024) -> bytes | None:
+    """The largest PNG thumbnail (`; thumbnail begin WxH LEN` … `; thumbnail end`) in the first MB of a G-code."""
+    import base64
+    import binascii
+    try:
+        with open(path, "rb") as f:
+            text = f.read(head).decode("ascii", "replace")
+    except OSError:
+        return None
+    best, best_px = None, 0
+    for m in re.finditer(r"^; thumbnail(?:_PNG)? begin (\d+)x(\d+) \d+\n(.*?)^; thumbnail(?:_PNG)? end", text, re.M | re.S):
+        px = int(m.group(1)) * int(m.group(2))
+        if px <= best_px:
+            continue
+        b64 = "".join(line[2:].strip() for line in m.group(3).splitlines() if line.startswith(";"))
+        try:
+            png = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if png.startswith(b"\x89PNG"):
+            best, best_px = png, px
+    return best
+
+
 class Library:
     def __init__(self, root: Path, max_bytes: int, max_file_bytes: int, eventlog: EventLog,
                  broadcast: Callable[[str, dict], None]) -> None:
@@ -438,6 +462,10 @@ class Library:
                 meta = await asyncio.to_thread(inspect, tmp, fmt)
             except BadContent:
                 raise not_a_model(file_name) from None
+            if cover is None and fmt == "gcode":
+                # the slicer's own picture in the G-code (OrcaSlicer/Bambu Studio; MakerSlice draws one when the Mac's
+                # Orca CLI could not) – G-code uploaded without its model had no picture at all (2026-12-13)
+                cover = await asyncio.to_thread(gcode_thumbnail, tmp)
             cover = cover if cover and len(cover) <= COVER_LIMIT else None
             self.make_room(size + (len(cover) if cover else 0))
             iid = "l" + secrets.token_hex(8)

@@ -335,6 +335,15 @@ def main() -> int:
         return 1
     gcode = job_dir / "result.gcode"
     produced[0].replace(gcode)
+    # OrcaSlicer CLI without a desktop session (the Mac slicer) writes no thumbnails: draw our own, so the library and
+    # the printer's display show a picture (GitHub's runner renders them itself – then nothing happens here)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import gcode_thumbs
+        if gcode_thumbs.add(str(gcode)):
+            print("Vorschaubild selbst gezeichnet (Orca hat keins geschrieben)")
+    except Exception as e:  # noqa: BLE001 – a picture must never cost the slice
+        print(f"Vorschaubild nicht möglich: {e}", file=sys.stderr)
     meta = parse_metadata(gcode)
     result.update({
         "ok": True,
