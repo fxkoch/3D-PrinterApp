@@ -195,15 +195,14 @@ function materialPanel(printer, s0) {
       const left = counts ? spoolLeft(s0, i) : null;
       if (left) shown += 1;
       const tone = left?.empty ? 'c-red' : left?.low ? 'c-orange' : 'secondary';
+      const amount = left ? `, ${left.empty ? 'Spule leer' : `noch etwa ${Math.round(left.grams)} g`}` : '';
       return h('div', { class: 'slot' },
-        ui.swatch(i + 1, { color: f.color, empty: !f.present, selected, label: `Slot ${i + 1}: ${f.displayName || label}` }),
+        ui.swatch(i + 1, { color: f.color, empty: !f.present, selected, level: left?.pct, label: `Slot ${i + 1}: ${f.displayName || label}${amount}` }),
         h('span', { class: 'slot-label' }, label),
-        left && h('div', { class: 'spool-bar mini', role: 'img', 'aria-label': `Kopf ${i + 1}: ${left.empty ? 'Spule leer' : `noch etwa ${Math.round(left.grams)} g`}` },
-          h('i', { style: `width:${Math.round(left.pct * 100)}%`, class: left.low ? 'low' : null })),
         left && h('span', { class: ['slot-grams', tone] }, left.empty ? 'leer' : `${Math.round(left.grams)} g`));
     })));
     if (shown) {
-      content.push(h('p', { class: 't-caption2 tertiary' }, 'Rest auf der Rolle (gezählt, läuft beim Drucken mit). Neue Rolle eintragen: ',
+      content.push(h('p', { class: 't-caption2 tertiary' }, 'Füllung der Kreise = Rest auf der Rolle (gezählt, läuft beim Drucken mit). Neue Rolle eintragen: ',
         h('a', { href: `#/drucker/${printer.id}/wartung` }, 'Filament & Kalibrierung'), '.'));
     }
   }

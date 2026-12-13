@@ -343,6 +343,13 @@ button:disabled { cursor: default; }
 }
 .swatch.small { --size: 30px; }
 .swatch.selected { outline: 2.5px solid var(--accent); outline-offset: 3px; }
+/* fill level of the roll (ui.swatch level): filament colour from the bottom, the empty part a neutral track, a thin ring
+   in the filament colour so a nearly empty roll still shows which filament it is */
+.swatch.level {
+  background: linear-gradient(to top, var(--swatch) 0 var(--level), color-mix(in srgb, var(--label) 24%, transparent) var(--level));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 18%, transparent), inset 0 0 0 2.5px var(--swatch);
+  text-shadow: 0 0 2px var(--swatch-halo), 0 0 2px var(--swatch-halo), 0 0 1px var(--swatch-halo);
+}
 
 /* ---------- detail page pieces ---------- */
 
@@ -622,7 +629,6 @@ a.row { color: var(--label); }
 .spool-bar { height: 6px; border-radius: 3px; background: var(--fill-2); overflow: hidden; margin: 4px 0 2px; }
 .spool-bar > i { display: block; height: 100%; background: var(--green); border-radius: 3px; }
 .spool-bar > i.low { background: var(--orange); }
-.spool-bar.mini { width: 100%; max-width: 46px; height: 5px; margin: 2px 0 0; }
 .slot-grams { font-size: 10px; line-height: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Filament check (detail page) */

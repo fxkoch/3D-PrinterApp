@@ -171,7 +171,7 @@ export function spoolPanel(printer, st) {
     const pct = counted ? left.pct : 0;
     const low = counted && left.low;
     return h('div', { class: 'spool-row' },
-      ui.swatch(null, { color: f?.present ? f.color : null, small: true }),
+      ui.swatch(null, { color: f?.present ? f.color : null, small: true, level: counted ? pct : undefined }),
       h('div', { class: 'grow' },
         h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
         counted ? h('div', { class: 'spool-bar' }, h('i', { style: `width:${Math.round(pct * 100)}%`, class: low ? 'low' : null })) : null,

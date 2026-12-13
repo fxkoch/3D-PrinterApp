@@ -83,13 +83,21 @@ export function stepper({ onMinus, onPlus, minusDisabled, plusDisabled, label })
 }
 
 // Swatch (36 main slots, 30 ACE slots). colour: hex or null; empty: no filament.
-export function swatch(number, { color, empty, selected, small, label } = {}) {
+// level 0..1 (optional): what is left on the roll – the circle filled from the bottom in the filament colour, the empty
+// part a neutral track; the number takes the page's text colour while it sits on the track (level below half).
+export function swatch(number, { color, empty, selected, small, label, level } = {}) {
   const hex = empty ? null : safeColor(color);
   const style = {};
   if (empty) { style['--swatch'] = 'var(--slot-empty)'; style['--swatch-ink'] = '#000'; }
   else if (hex) { style['--swatch'] = hex; style['--swatch-ink'] = inkFor(hex); }
   else { style['--swatch'] = 'var(--slot-unknown)'; style['--swatch-ink'] = '#fff'; }
-  return h('div', { class: ['swatch', small && 'small', selected && 'selected'], style, 'aria-label': label }, number != null ? String(number) : '');
+  const lv = !empty && Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : null;
+  if (lv != null) {
+    style['--level'] = `${Math.round(lv * 100)}%`;
+    // halo around the number in the colour it stands on, so it stays legible across the fill line
+    if (lv < 0.5) { style['--swatch-ink'] = 'var(--label)'; style['--swatch-halo'] = 'var(--surface)'; } else style['--swatch-halo'] = style['--swatch'];
+  }
+  return h('div', { class: ['swatch', small && 'small', selected && 'selected', lv != null && 'level'], style, 'aria-label': label }, number != null ? String(number) : '');
 }
 
 // ---------- lists ----------
