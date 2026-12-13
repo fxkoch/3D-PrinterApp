@@ -10,6 +10,7 @@ Routes (members too – it is printing, not managing):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import secrets
 import time
@@ -57,7 +58,13 @@ async def start(request: web.Request) -> web.Response:
                   "head": body.get("head", 0), "quality": "standard", "wallLoops": 2, "infillDensity": 15,
                   "infillPattern": "grid", "support": "off", "brim": True, "plateType": "Textured PEI Plate",
                   "filaments": [{"type": plans.material_key(material), "color": body.get("color") or "#FFFFFF"}] * 4}
-    job = await request.app[SLICES].start(slice_body, calib=p)
+    try:
+        job = await request.app[SLICES].start(slice_body, calib=p)
+    except BaseException:
+        # slicer busy, not set up, wrong printer …: the test model would stay in the library unused (review 06.12.)
+        with contextlib.suppress(Exception):
+            library.delete(item["id"])
+        raise
     test = {"id": "c" + secrets.token_hex(6), "kind": kind, "material": p["material"], "printerModel": printer,
             "head": slice_body["head"], "steps": p["steps"], "note": p["note"], "name": label, "jobId": job.id,
             "at": int(time.time())}

@@ -454,3 +454,14 @@ class StopAndBusyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s.klipperBusy, "a short command is no busy printer")
         s = PrinterStatus().apply_moonraker({"idle_timeout": {"state": "Ready", "printing_time": 0.0}})
         self.assertFalse(s.klipperBusy)
+
+
+class EditDuringCommandTests(unittest.IsolatedAsyncioTestCase):
+    async def test_printer_cannot_be_edited_or_removed_while_a_long_command_runs(self):
+        from makerslice_web.hub import PrinterHub
+        rt = NS(command_lock=asyncio.Lock(), busy="Kalibrieren")
+        PrinterHub._refuse_while_running(rt, "Bearbeiten")
+        await rt.command_lock.acquire()
+        with self.assertRaises(ApiError) as e:
+            PrinterHub._refuse_while_running(rt, "Bearbeiten")
+        self.assertIn("Kalibrieren", str(e.exception))

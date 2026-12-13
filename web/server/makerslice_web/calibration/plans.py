@@ -157,8 +157,9 @@ def plan(kind: str, material: str, *, flow_ratio: float = 1.0, pressure_advance:
         values = [i * 0.005 for i in range(13)]
         seg = 2.0
         steps = [_step(i, round(v, 3), f"{v:.3f}", i * seg, (i + 1) * seg) for i, v in enumerate(values)]
-        process.update({"wall_loops": "2", "top_shell_layers": "0", "bottom_shell_layers": "3", "sparse_infill_density": "0%",
-                        "outer_wall_speed": "120", "inner_wall_speed": "120"})
+        # Walls at the speeds real prints use (profile + material tips): a 120 mm/s tower against 200/300 mm/s prints
+        # hid the PA bulges, the picked step came out too low (review 06.12.; the app takes max(profile, 120)).
+        process.update({"wall_loops": "2", "top_shell_layers": "0", "bottom_shell_layers": "3", "sparse_infill_density": "0%"})
         filament.update({"slow_down_layer_time": "0", "enable_pressure_advance": "0"})
         layer = [(0.0 if i == 0 else st["zFrom"] + 0.01, [f"SET_PRESSURE_ADVANCE ADVANCE={st['value']:.3f}"])
                  for i, st in enumerate(steps)]

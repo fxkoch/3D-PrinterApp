@@ -55,7 +55,17 @@ class Limits:
         self.total_tokens = TOTAL_BURST
         self.total_at = time.monotonic()
 
+    @staticmethod
+    def _key(ip: str) -> str:
+        """IPv6 by its /64: one connection gets a whole /64, rotating addresses in it is no fresh budget."""
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return ip
+        return str(ipaddress.ip_network(f"{a}/64", strict=False)) if a.version == 6 else ip
+
     def _client(self, ip: str) -> Client:
+        ip = self._key(ip)
         c = self.clients.get(ip)
         if c is None:
             c = self.clients[ip] = Client()
@@ -65,8 +75,10 @@ class Limits:
             self.clients.move_to_end(ip)
         return c
 
-    def allow_request(self, ip: str) -> bool:
-        """Every request (also 404s) costs one token of its IP and one of the total bucket."""
+    def allow_request(self, ip: str, known: bool = False) -> bool:
+        """Every request (also 404s) costs one token of its IP and one of the total bucket. known = it carries a
+        valid link or session: the total bucket does not stop it, so 404 noise from many addresses cannot lock out
+        real guests and viewers (review 06.12.) – the IP's own budget still applies."""
         now = time.monotonic()
         self.total_tokens = min(TOTAL_BURST, self.total_tokens + (now - self.total_at) * TOTAL_RATE)
         self.total_at = now
@@ -74,10 +86,10 @@ class Limits:
         c.tokens = min(PER_IP_BURST, c.tokens + (now - c.at) * PER_IP_RATE)
         c.at = now
         c.requests += 1
-        if c.tokens < 1 or self.total_tokens < 1:
+        if c.tokens < 1 or (self.total_tokens < 1 and not known):
             return False
         c.tokens -= 1
-        self.total_tokens -= 1
+        self.total_tokens = max(0.0, self.total_tokens - 1)
         return True
 
     def _watching(self, now: float) -> set[str]:

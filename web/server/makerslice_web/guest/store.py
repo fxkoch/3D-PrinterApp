@@ -208,7 +208,11 @@ class GuestStore:
         """Seconds this IP must still wait for this link (0 = may try)."""
         now = time.time() if now is None else now
         recent = [t for t in self.fails.get((g["id"], ip), []) if now - t < LOCK_SECONDS]
-        self.fails[(g["id"], ip)] = recent
+        if recent:
+            self.fails[(g["id"], ip)] = recent
+        else:
+            # no entry for an IP without recent failures: one POST per address must not grow memory (review 06.12.)
+            self.fails.pop((g["id"], ip), None)
         if len(recent) >= LOCK_AFTER:
             return max(0.0, recent[-LOCK_AFTER] + LOCK_SECONDS - now)
         return 0.0

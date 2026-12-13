@@ -492,8 +492,17 @@ class PrinterHub:
         self.broadcast("printers", {"printers": self.printers_json()})
         return rt
 
+    @staticmethod
+    def _refuse_while_running(rt: Runtime, what: str) -> None:
+        """A long command (calibration, ACE load) belongs to this runtime: a new one would show the printer idle and
+        accept a second command while the first still runs on the printer (review 06.12.)."""
+        if rt.command_lock.locked():
+            raise ApiError(409, "command_running", f"Gerade läuft „{rt.busy or 'ein Befehl'}“. {what} geht erst danach "
+                                                   "(oder vorher „Stopp“).")
+
     async def update(self, pid: str, body: dict) -> Runtime:
         old = self.runtime(pid)
+        self._refuse_while_running(old, "Bearbeiten")
         conn = parse_input(body, old.conn)
         await check_host(conn.host, allow_loopback=self.allow_loopback)
         self.store.update(conn)
@@ -505,6 +514,7 @@ class PrinterHub:
 
     async def remove(self, pid: str) -> None:
         rt = self.runtime(pid)
+        self._refuse_while_running(rt, "Entfernen")
         self.store.remove(pid)
         del self.runtimes[pid]
         await rt.stop()

@@ -326,10 +326,10 @@ async def handle(request: web.Request) -> web.StreamResponse:
             return empty(404)
         return await guests.forward(request, got[0])
 
-    if not limits.allow_request(ip):
-        return empty(429)
     token, name, cam = m.group(1), m.group(2), m.group(3)
-    g = guests.store.by_token(token)
+    g = guests.store.by_token(token)          # cheap hash lookup first: a valid link is not stopped by 404 noise
+    if not limits.allow_request(ip, known=g is not None):
+        return empty(429)
     if g is None:
         return empty(404)
     method = request.method

@@ -5,7 +5,7 @@
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as act from '../actions.js';
-import { changed, resource, resourceError, store } from '../store.js';
+import { changed, resource, resourceError, setResource, store } from '../store.js';
 import { post, del } from '../api.js';
 import { busyLine } from './detail.js';
 
@@ -301,6 +301,10 @@ const CLOUD_PRINTERS = ['snapmakerU1', 'kobraS1'];
 const calData = () => resource('calibration', '/api/calibration', { maxAge: 10000 });
 const calReload = () => resource('calibration', '/api/calibration', { maxAge: 0 });
 const picks = new Map();   // test id -> chosen step index
+const calBusy = new Set();  // test ids / saved values being saved or removed (no double tap)
+// The routes answer with the whole calibration state: use it directly – a reload started before the change could
+// otherwise bring back a test that is already saved (review 06.12.).
+const calApply = (r) => { if (r && Array.isArray(r.pending) && r.results) setResource('calibration', r); else calReload(); changed(); };
 let starting = false;      // a test is being prepared (no second tap)
 
 function headFilaments(s) {
@@ -341,17 +345,21 @@ export function filamentCalibrationPanel(printer, st) {
       h('p', { class: 't-caption secondary' }, `${t.note} ${d.kinds.find((k) => k.id === t.kind)?.summary ?? ''}`),
       sel,
       h('div', { class: 'btn-wrap' },
-        ui.button('Wert speichern', { size: 'sub', prominent: true, onClick: async () => {
+        ui.button('Wert speichern', { size: 'sub', prominent: true, disabled: calBusy.has(t.id), onClick: async () => {
           if (!picks.has(t.id)) { ui.toast('Bitte zuerst die beste Stufe wählen.'); return; }
+          calBusy.add(t.id); changed();
+          let r = null;
           try {
-            const r = await post('/api/calibration/result', { testId: t.id, step: picks.get(t.id) });
+            r = await post('/api/calibration/result', { testId: t.id, step: picks.get(t.id) });
             ui.toast(`Gespeichert: ${t.material} ${fmtValue(r.saved.kind, r.saved.value)}`);
           } catch (err) { ui.showError('Speichern fehlgeschlagen', err.message); }
-          calReload(); changed();
+          calBusy.delete(t.id); calApply(r);
         } }),
-        ui.plain('Verwerfen', { cls: 't-caption', onClick: async () => {
-          try { await del(`/api/calibration/tests/${t.id}`); } catch (err) { ui.showError('Verwerfen fehlgeschlagen', err.message); }
-          calReload(); changed();
+        ui.plain('Verwerfen', { cls: 't-caption', disabled: calBusy.has(t.id), onClick: async () => {
+          calBusy.add(t.id); changed();
+          let r = null;
+          try { r = await del(`/api/calibration/tests/${t.id}`); } catch (err) { ui.showError('Verwerfen fehlgeschlagen', err.message); }
+          calBusy.delete(t.id); calApply(r);
         } })));
   }
   const saved = d.results[printer.model] ?? {};
@@ -366,8 +374,9 @@ export function filamentCalibrationPanel(printer, st) {
             const ok = await ui.actionSheet({ title: `${m}: ${fmtValue(k, v.value)} löschen?`, message: 'Danach slict MakerSlice dieses Material wieder mit dem Wert aus dem Profil.',
               actions: [{ label: 'Löschen', value: true, destructive: true }] });
             if (!ok) return;
-            try { await del(`/api/calibration/${encodeURIComponent(printer.model)}/${encodeURIComponent(m)}/${encodeURIComponent(k)}`); } catch (err) { ui.showError('Löschen fehlgeschlagen', err.message); }
-            calReload(); changed();
+            let r = null;
+            try { r = await del(`/api/calibration/${encodeURIComponent(printer.model)}/${encodeURIComponent(m)}/${encodeURIComponent(k)}`); } catch (err) { ui.showError('Löschen fehlgeschlagen', err.message); }
+            calApply(r);
           } })));
       }
     }

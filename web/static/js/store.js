@@ -112,18 +112,21 @@ export function resource(key, path, { maxAge = 60000 } = {}) {
   return cur?.data ?? null;
 }
 
+// gen: setResource() (an answer of a change) wins over a GET that was already on its way – it is dropped.
 export async function reloadResource(key, path) {
   const cur = store.res[key];
   if (cur?.loading) return cur.promise;
+  const gen = cur?.gen ?? 0;
+  const current = () => (store.res[key]?.gen ?? 0) === gen;
   const promise = get(path).then(
-    (data) => { store.res[key] = { data, error: null, loading: false, at: Date.now() }; changed(); return data; },
-    (err) => { store.res[key] = { data: cur?.data ?? null, error: err, loading: false, at: Date.now() }; changed(); return null; });
-  store.res[key] = { data: cur?.data ?? null, error: null, loading: true, at: cur?.at ?? 0, promise };
+    (data) => { if (!current()) return store.res[key]?.data ?? null; store.res[key] = { data, error: null, loading: false, at: Date.now(), gen }; changed(); return data; },
+    (err) => { if (!current()) return null; store.res[key] = { data: cur?.data ?? null, error: err, loading: false, at: Date.now(), gen }; changed(); return null; });
+  store.res[key] = { data: cur?.data ?? null, error: null, loading: true, at: cur?.at ?? 0, promise, gen };
   return promise;
 }
 
 export function setResource(key, data) {
-  store.res[key] = { data, error: null, loading: false, at: Date.now() };
+  store.res[key] = { data, error: null, loading: false, at: Date.now(), gen: (store.res[key]?.gen ?? 0) + 1 };
   changed();
 }
 

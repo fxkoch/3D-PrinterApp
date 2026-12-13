@@ -297,3 +297,25 @@ class ZugangStatusTests(unittest.TestCase):
                 self.assertNotIn(secret, raw)
             self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
             self.assertEqual(sorted(os.listdir(d)), ["guests.json", "status.json"], "no tmp file left")
+
+
+class LimitTests(unittest.TestCase):
+    """Review 2026-12-06: 404 noise used up the shared budget; one login POST per address grew memory."""
+
+    def test_valid_links_pass_a_404_flood_and_ipv6_counts_per_64(self):
+        from makerslice_web.share.limits import Limits
+        lim = Limits()
+        for i in range(400):                       # many addresses, junk paths: the total bucket runs dry
+            lim.allow_request(f"198.51.100.{i % 250}")
+        self.assertFalse(lim.allow_request("203.0.113.9"), "unknown request: refused")
+        self.assertTrue(lim.allow_request("203.0.113.9", known=True), "valid link still gets in")
+        ok = sum(lim.allow_request(f"2001:db8:1:2::{i:x}", known=True) for i in range(60))
+        self.assertLessEqual(ok, 31, "one /64 shares one budget")
+
+    def test_login_bookkeeping_keeps_no_entry_without_failures(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = GuestStore(Path(d))
+            g, _, _ = store.create("Lena", 30, "control")
+            for i in range(100):
+                store.locked_for(g, f"203.0.113.{i}")
+            self.assertEqual(store.fails, {})

@@ -137,13 +137,15 @@ async def handle(request: web.Request) -> web.StreamResponse:
     app = request.app
     limits: Limits = app[LIMITS]
     ip = client_ip(request.headers, request.remote)
-    if not limits.allow_request(ip):
+    raw = request.raw_path.split("?", 1)[0]
+    m = PATH_RE.fullmatch(raw)
+    # a valid share link is not stopped by 404 noise from many addresses (only by its own IP's budget)
+    known = m is not None and app[LIVE].share(m.group(1)) is not None
+    if not limits.allow_request(ip, known=known):
         log.info("Zuschauer %s: Anfragegrenze", short_ip(ip))
         return empty(429)
     if request.method not in ("GET", "HEAD") or request.host not in app[HOSTS]:
         return empty(404)
-    raw = request.raw_path.split("?", 1)[0]
-    m = PATH_RE.fullmatch(raw)
     if m is None:
         return empty(404)
     token, name = m.group(1), m.group(2)
