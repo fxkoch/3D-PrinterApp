@@ -235,6 +235,8 @@ def main() -> int:
     ap.add_argument("job_dir", type=Path)
     ap.add_argument("--orca", type=Path, required=True)
     ap.add_argument("--timeout", type=int, default=1500)
+    ap.add_argument("--datadir", type=Path, default=os.environ.get("ORCA_DATADIR") or None,
+                    help="Orca's data folder (logs, cache) – the Mac slicer runs without a desktop session and needs one")
     ap.add_argument("--resources", type=Path, default=os.environ.get("ORCA_RESOURCES") or None,
                     help="Orca resources folder with the JSON profiles (default: next to the binary)")
     args = ap.parse_args()
@@ -284,6 +286,9 @@ def main() -> int:
            "--outputdir", str(out_dir),
            "--slice", str(job.get("plate", 0)),
            str(model)]
+    if args.datadir:
+        args.datadir.mkdir(parents=True, exist_ok=True)
+        cmd[1:1] = ["--datadir", str(args.datadir)]
     if job.get("arrange"):
         cmd[1:1] = ["--arrange", "1"]
     elif job.get("keepPositions"):

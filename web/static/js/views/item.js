@@ -103,9 +103,9 @@ export function openItem(id, { onClose }) {
     const parts = [];
     if (isSliceable(item)) {
       const cloud = resource('cloud', '/api/cloud', { maxAge: 120000 });
-      const ready = cloud?.configured === true;
+      const ready = cloud?.configured === true || cloud?.worker?.online === true;
       parts.push(ui.button('Slicen', { iconName: 'slice', prominent: true, size: 'large', wide: true, disabled: busy || !ready, onClick: () => { location.hash = `#/bibliothek/${id}/slicen`; } }));
-      parts.push(h('p', { class: 't-caption secondary' }, 'Mit dem echten OrcaSlicer in der Cloud (GitHub). Für Bambu-Drucker in Bambu Studio slicen.'));
+      parts.push(h('p', { class: 't-caption secondary' }, `Mit dem echten OrcaSlicer – ${cloud?.worker?.online ? 'auf deinem Mac' : 'in der Cloud (GitHub)'}. Für Bambu-Drucker in Bambu Studio slicen.`));
       if (cloud && !ready) parts.push(h('div', null, ui.plain('Profi-Slicing einrichten …', { cls: 't-subheadline', onClick: () => { location.hash = '#/einstellungen/profi-slicing'; } })));
     } else if (isSendable(item)) {
       parts.push(ui.button('An Drucker senden', { iconName: 'printer-fill', prominent: true, size: 'large', wide: true, disabled: busy, onClick: () => sendItem(item) }));

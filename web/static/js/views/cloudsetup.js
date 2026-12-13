@@ -23,9 +23,22 @@ export function tokenBadge() {
 export function settingsRows() {
   if (!store.session.features?.cloud) return [];
   const c = config();
-  const value = c ? (c.configured ? 'Eingerichtet' : 'Nicht eingerichtet') : (resourceError('cloud') ? '–' : '');
+  const value = c ? (c.worker?.online ? 'Mac bereit' : c.configured ? 'Eingerichtet' : 'Nicht eingerichtet') : (resourceError('cloud') ? '–' : '');
   return [ui.group({ header: 'Slicen' },
     ui.navRow({ iconName: 'cloud', label: 'Profi-Slicing (OrcaSlicer)', value, warn: tokenBadge(), href: '#/einstellungen/profi-slicing' }))];
+}
+
+// The owner's Mac as local slicer (API.md 16.7): jobs go there first, GitHub only when it does not answer.
+export function macPanel(c) {
+  const w = c?.worker;
+  if (!w) return null;
+  const seen = w.lastSeen ? fmt.logDate(w.lastSeen) : 'noch nie';
+  return ui.group({ header: 'Mac als Slicer', footer: 'Ist der Mac an, slict er – meist in Sekunden bis wenigen Minuten. Schläft er oder antwortet nicht, übernimmt GitHub automatisch.' },
+    h('div', { class: 'row' }, h('span', null, 'Status'),
+      h('span', { class: ['value', w.online ? 'c-green' : 'secondary'] }, w.online ? (w.busy ? 'Slict gerade' : 'Bereit') : 'Nicht erreichbar')),
+    h('div', { class: 'row' }, h('span', null, 'OrcaSlicer'), h('span', { class: 'value' }, w.orca || '–')),
+    !w.online && h('div', { class: 'row' }, h('span', null, 'Zuletzt gemeldet'), h('span', { class: 'value' }, seen)),
+    w.jobsDone > 0 && h('div', { class: 'row' }, h('span', null, 'Seit dem Start geslict'), h('span', { class: 'value num' }, String(w.jobsDone))));
 }
 
 export function expiryText(c) {
@@ -97,7 +110,8 @@ export function cloudSetupView({ back }) {
     nav,
     body: h('div', { class: 'settings-page cloud-setup' },
       ui.group({}, h('div', { class: 'row multiline' }, h('p', { class: 't-callout' },
-        'Für knifflige Modelle nutzt MakerSlice den echten OrcaSlicer – er läuft kostenlos auf einem GitHub-Rechner. netzpi lädt das Modell mit deinen Einstellungen hoch, OrcaSlicer rechnet mit den offiziellen Profilen von Snapmaker bzw. Anycubic und der fertige G-Code kommt zurück in die Bibliothek (ca. 1–3 Minuten).'))),
+        'MakerSlice nutzt den echten OrcaSlicer mit den offiziellen Profilen von Snapmaker bzw. Anycubic – zuerst auf deinem Mac, sonst kostenlos auf einem GitHub-Rechner. Der fertige G-Code kommt zurück in die Bibliothek.'))),
+      macPanel(c),
       ui.group({ header: 'GitHub', footer: 'Der Token liegt nur auf netzpi (nur für den Dienst lesbar) und wird nie angezeigt oder an den Browser geschickt.' },
         h('div', { class: 'row' }, field('cloud-repo', {
           type: 'text', placeholder: 'Repository (Besitzer/Name)', 'aria-label': 'Repository (Besitzer/Name)', value: C.repo ?? '', maxlength: '140',

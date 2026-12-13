@@ -630,9 +630,11 @@ export function openSlice(itemId, { onClose }) {
 
   function hints(cfg) {
     return h('div', { class: 'slice-hints' },
-      h('p', { class: 'note-line' }, icon('cloud'), h('span', null, 'Wird mit dem echten OrcaSlicer auf GitHub geslict – meist 1–3 Minuten. Die Seite darf dabei zu sein.')),
+      h('p', { class: 'note-line' }, icon('cloud'), h('span', null, cfg?.worker?.online
+        ? 'Wird mit dem echten OrcaSlicer auf deinem Mac geslict – meist in Sekunden bis wenigen Minuten. Die Seite darf dabei zu sein.'
+        : 'Wird mit dem echten OrcaSlicer auf GitHub geslict – meist 1–3 Minuten. Die Seite darf dabei zu sein.')),
       cfg?.repoPrivate === false && h('p', { class: 'note-line c-orange' }, icon('warn'), h('span', null, 'Das Repository ist öffentlich: Modell, Einstellungen und G-Code sind dort drei Tage lang für alle sichtbar.')),
-      cfg && !cfg.configured && h('div', { class: 'note-line' }, icon('info'), h('span', null, 'Cloud-Slicing ist nicht eingerichtet. ',
+      cfg && !cfg.configured && !cfg.worker?.online && h('div', { class: 'note-line' }, icon('info'), h('span', null, 'Weder der Mac noch GitHub ist bereit. ',
         ui.plain('Profi-Slicing einrichten …', { cls: 't-footnote', onClick: () => { location.hash = '#/einstellungen/profi-slicing'; } }))));
   }
 
@@ -697,7 +699,7 @@ export function openSlice(itemId, { onClose }) {
       h('p', { class: 't-caption secondary' }, `Druckt mit ${matText(item)}`),
       ui.button('In der Cloud slicen', {
         iconName: 'slice', prominent: true, size: 'large', wide: true,
-        disabled: submitting || !cfg?.configured || tooMany || other || !!item.busy || plateBlocked(item), onClick: () => submit(item),
+        disabled: submitting || !(cfg?.configured || cfg?.worker?.online) || tooMany || other || !!item.busy || plateBlocked(item), onClick: () => submit(item),
       }));
   }
 

@@ -133,6 +133,19 @@ class SliceWorkerCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["state"], "failed")
         self.assertIn("leere Platte", job["error"]["message"])
 
+    async def test_crash_on_the_mac_falls_back(self):
+        iid = await self.upload_model()
+        poll = asyncio.create_task(self.call("GET", "/api/slice/worker/next?wait=10"))
+        await asyncio.sleep(0.2)
+        _, data = await self.call("POST", "/api/slice", {"itemId": iid, "printerModel": "snapmakerU1", "filaments": FILAMENTS})
+        _, got = await poll
+        await self.call("POST", f"/api/slice/worker/{got['job']['id']}/done",
+                        {"ok": False, "retry": True, "error": "OrcaSlicer hat keinen G-Code erzeugt (Code -6)."})
+        job = await self.job_until(data["job"]["id"])
+        self.assertEqual(job["state"], "failed")      # no GitHub configured here – otherwise GitHub would take over
+        self.assertIn("Der Mac konnte nicht slicen", job["error"]["message"])
+        self.assertIn("GitHub-Slicing ist nicht eingerichtet", job["error"]["message"])
+
     async def test_without_mac_and_github_slicing_is_refused(self):
         iid = await self.upload_model()
         st, data = await self.call("POST", "/api/slice", {"itemId": iid, "printerModel": "snapmakerU1", "filaments": FILAMENTS})

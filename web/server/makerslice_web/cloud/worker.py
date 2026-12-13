@@ -108,6 +108,9 @@ class WorkerLink:
                     if time.time() - o.beat > BEAT_TIMEOUT:
                         raise WorkerUnavailable("Der Mac meldet sich nicht mehr.") from None
                     continue
+                if isinstance(info, dict) and info.get("retry") is True:
+                    # OrcaSlicer crashed on the Mac (its environment, not the model): GitHub gets a go
+                    raise WorkerUnavailable(f"Der Mac konnte nicht slicen ({str(info.get('error'))[:200]}).")
                 self.jobs_done += 1
                 return info
         finally:

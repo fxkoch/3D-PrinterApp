@@ -15,14 +15,18 @@ from .worker import MAX_GCODE, POLL_MAX
 JOB = r"{id:[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,24}-[0-9a-f]{6}}"
 
 
+def _config(request: web.Request) -> dict:
+    return {**request.app[CLOUD].config_json(), "worker": request.app[SLICES].worker.status_json()}
+
+
 async def get_config(request: web.Request) -> web.Response:
-    return web.json_response(request.app[CLOUD].config_json())
+    return web.json_response(_config(request))
 
 
 async def put_config(request: web.Request) -> web.Response:
     settings = request.app[CLOUD]
     settings.update(await json_body(request))
-    return web.json_response(settings.config_json())
+    return web.json_response(_config(request))
 
 
 async def check(request: web.Request) -> web.Response:
@@ -37,7 +41,7 @@ async def check(request: web.Request) -> web.Response:
         settings.record_check(True, f"Bereit – Workflow gefunden (Branch „{branch}“).", private=info.get("private"),
                               branch=branch)
         settings.daily_warning()
-    return web.json_response(settings.config_json())
+    return web.json_response(_config(request))
 
 
 async def start(request: web.Request) -> web.Response:
