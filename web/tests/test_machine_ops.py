@@ -360,3 +360,97 @@ class DefectTests(unittest.TestCase):
                                                 "clean_bed": {"enable": False, "sensitivity": "high"}}})
         self.assertEqual(s.defect, {"main": True, "noodle": {"enable": True, "sensitivity": "low"},
                                     "clean_bed": {"enable": False, "sensitivity": "high"}})
+
+
+class StopAndBusyTests(unittest.IsolatedAsyncioTestCase):
+    """Review 2026-12-06: long commands could not be stopped, commands queued behind a running macro, a print upload
+    could start behind a calibration."""
+
+    def hub(self, d):
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        log = []
+        hub = PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: log.append(a)),
+                         allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+        return hub, log
+
+    def rt(self, **status):
+        calls = []
+
+        async def estop():
+            calls.append("estop")
+
+        async def restart():
+            calls.append("restart")
+        st = NS(**{"is_active": False, "state": "standby", "klipperBusy": False, **status})
+        rt = NS(conn=NS(id="p1", name="U1"), status=st, command_lock=asyncio.Lock(), long_task=None, busy=None,
+                driver=NS(emergency_stop=estop, firmware_restart=restart), wake=asyncio.Event(), calls=calls)
+        rt.emit = lambda: None
+        return rt
+
+    async def test_stop_cancels_the_long_command_and_emergency_stops(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            hub, log = self.hub(d)
+            rt = self.rt()
+            with self.assertRaises(ApiError) as e:
+                await hub.stop(rt, {"command": "stop"})
+            self.assertEqual(e.exception.status, 400)
+            with self.assertRaises(ApiError) as e:
+                await hub.stop(rt, {"command": "stop", "confirm": True})
+            self.assertEqual(e.exception.code, "nothing_running")
+            rt.long_task = asyncio.create_task(asyncio.sleep(3600))
+            rt.busy = "Kalibrieren"
+            await hub.stop(rt, {"command": "stop", "confirm": True})
+            self.assertTrue(rt.long_task.cancelled())
+            self.assertEqual(rt.calls, ["estop", "restart"])
+            self.assertIn("Gestoppt: Kalibrieren", log[-1][1])
+            rt.status.is_active, rt.status.state = True, "printing"
+            with self.assertRaises(ApiError) as e:
+                await hub.stop(rt, {"command": "stop", "confirm": True})
+            self.assertEqual(e.exception.code, "printing", "a print is ended with Abbrechen")
+
+    async def test_busy_printer_refuses_heat_and_move_but_not_heaters_off(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            hub, _ = self.hub(d)
+            rt = self.rt(klipperBusy=True)
+            for cmd in ("preheat", "extrude", "calibrate", "startFile"):
+                with self.assertRaises(ApiError) as e:
+                    hub._guard_busy(rt, cmd)
+                self.assertEqual(e.exception.code, "printer_working", cmd)
+            hub._guard_busy(rt, "heatersOff")
+            hub._guard_busy(rt, "light")
+            rt.status.klipperBusy = False
+            hub.print_upload_pending = lambda pid: pid == "p1"
+            with self.assertRaises(ApiError) as e:
+                hub._guard_busy(rt, "calibrate")
+            self.assertEqual(e.exception.code, "upload_running")
+            hub._guard_busy(rt, "preheat")
+
+    async def test_print_upload_waits_for_a_running_command(self):
+        from makerslice_web.uploads import UploadManager
+        rt = self.rt()
+        rt.online = True
+        UploadManager._require_printable(rt, "print")
+        await rt.command_lock.acquire()
+        rt.busy = "Düsenversatz messen"
+        with self.assertRaises(ApiError) as e:
+            UploadManager._require_printable(rt, "print")
+        self.assertIn("Düsenversatz messen", str(e.exception))
+        UploadManager._require_printable(rt, "upload")
+        rt.command_lock.release()
+        rt.busy = None
+        rt.status.klipperBusy = True
+        with self.assertRaises(ApiError):
+            UploadManager._require_printable(rt, "print")
+
+    def test_idle_timeout_marks_a_running_macro(self):
+        from makerslice_web.status import PrinterStatus
+        s = PrinterStatus().apply_moonraker({"idle_timeout": {"state": "Printing", "printing_time": 12.0}})
+        self.assertTrue(s.klipperBusy)
+        self.assertTrue(s.to_json()["klipperBusy"])
+        s = PrinterStatus().apply_moonraker({"idle_timeout": {"state": "Printing", "printing_time": 0.4}})
+        self.assertFalse(s.klipperBusy, "a short command is no busy printer")
+        s = PrinterStatus().apply_moonraker({"idle_timeout": {"state": "Ready", "printing_time": 0.0}})
+        self.assertFalse(s.klipperBusy)

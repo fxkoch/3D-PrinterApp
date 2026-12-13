@@ -29,6 +29,8 @@ export function changed() {
   requestAnimationFrame(() => { scheduled = false; for (const fn of listeners) fn(); });
 }
 
+// Owner-only controls (server: users.OWNER_ONLY) are hidden from members and "full" guests instead of failing with 403.
+export const isOwner = () => store.session?.user?.role !== 'member';
 export const printerById = (id) => store.printers.find((p) => p.id === id) ?? null;
 export const modelById = (id) => store.session?.models.find((m) => m.id === id) ?? null;
 export const kindById = (id) => store.session?.kinds.find((k) => k.id === id) ?? null;

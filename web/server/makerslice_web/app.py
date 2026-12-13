@@ -181,6 +181,7 @@ async def _services_ctx(app: web.Application):
     hub = PrinterHub(store, eventlog, allow_loopback=cfg.allow_loopback_printers, broadcast=events.broadcast,
                      watchers=lambda: events.count)
     uploads = UploadManager(hub, cfg.upload_dir, cfg.max_upload_bytes)
+    hub.print_upload_pending = uploads.print_pending
     app[EVENTLOG], app[HUB], app[UPLOADS] = eventlog, hub, uploads
     outbound = Outbound(cfg.test_endpoints)
     app[OUTBOUND], app[VAULT] = outbound, Vault(cfg.state_dir)
@@ -213,7 +214,9 @@ async def _on_shutdown(app: web.Application) -> None:
 
 
 async def events_stream(request: web.Request) -> web.StreamResponse:
-    return await request.app[EVENTS].handle(request)
+    from .users import USERS, still_allowed
+    check = (lambda: still_allowed(request)) if USERS in request.app else None
+    return await request.app[EVENTS].handle(request, check)
 
 
 def create_app(cfg: Config) -> web.Application:

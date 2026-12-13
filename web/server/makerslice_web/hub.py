@@ -68,6 +68,7 @@ class Runtime:
         self.had_success = False
         self.poll_lock = asyncio.Lock()
         self.command_lock = asyncio.Lock()
+        self.long_task: asyncio.Task | None = None      # a detached long command (ACE load, calibration) – "Stopp"
         self.wake = asyncio.Event()
         self.task: asyncio.Task | None = None
         self.last_console = 0.0
@@ -100,6 +101,7 @@ class Runtime:
             "error": self.error,
             "updatedAt": self.updated_at,
             "busy": self.busy,
+            "busyLong": self.long_task is not None,           # a long command runs: the page offers "Stopp"
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
@@ -788,9 +790,13 @@ class PrinterHub:
         rt = self.runtime(pid)
         if not isinstance(body, dict) or not isinstance(body.get("command"), str):
             raise invalid("Ungültige Anfrage.", "command")
+        if body["command"] == "stop":
+            return await self.stop(rt, body)
         if rt.command_lock.locked():
-            raise ApiError(409, "command_running", "Es läuft schon ein Befehl für diesen Drucker.")
+            raise ApiError(409, "command_running", f"Gerade läuft „{rt.busy}“. Zum Abbrechen „Stopp“ antippen."
+                           if rt.long_task is not None and rt.busy else "Es läuft schon ein Befehl für diesen Drucker.")
         title, text, action = self._plan(rt, body)
+        self._guard_busy(rt, body["command"])
         timeout = machine_ops.LONG.get(body["command"], COMMAND_TIMEOUT)
         rt.last_command = (body["command"], time.time())
         if timeout > COMMAND_TIMEOUT:
@@ -800,6 +806,7 @@ class PrinterHub:
             rt.busy = title
             rt.emit()
             task = asyncio.create_task(self._run_long(rt, title, text, action, timeout))
+            rt.long_task = task
             self._long_tasks.add(task)
             task.add_done_callback(self._long_tasks.discard)
             return rt
@@ -830,15 +837,69 @@ class PrinterHub:
             self.eventlog.add("error", f"{title} fehlgeschlagen: {e}", rt.conn.name, rt.conn.id)
         finally:
             rt.busy = None
+            rt.long_task = None
             rt.command_lock.release()
             rt.emit()
             with contextlib.suppress(Exception):
                 await rt.poll()
 
+    # Commands that heat, move or start a print: they must not queue behind something already running on the printer.
+    MOVING = frozenset({"preheat", "setTemperature", "startFile", "extrude", "loadHead", "unloadHead", "calibrate",
+                        "chamber", "aceDry"})
+
+    def _guard_busy(self, rt: Runtime, cmd: str) -> None:
+        if cmd not in self.MOVING:
+            return
+        s = rt.status
+        if s is not None and s.klipperBusy and not s.is_active and s.state not in ("printing", "paused"):
+            raise ApiError(409, "printer_working", "Der Drucker führt gerade einen anderen Befehl aus (zum Beispiel "
+                                                   "vom Display). Bitte warten, bis er fertig ist.")
+        if cmd in ("startFile", "calibrate", "loadHead", "unloadHead", "extrude") and self.print_upload_pending(rt.conn.id):
+            raise ApiError(409, "upload_running", "Gerade wird eine Datei zum Drucken an diesen Drucker gesendet. "
+                                                  "Bitte warten, bis der Druck gestartet ist.")
+
+    def print_upload_pending(self, pid: str) -> bool:
+        """Set by app.py: an upload that will start a print is on its way to this printer (uploads.py)."""
+        return False
+
+    async def stop(self, rt: Runtime, body: dict) -> Runtime:
+        """"Stopp" while a long command (ACE load, calibration) or a macro outside a print runs: the hub stops sending
+        its steps, Klipper gets an emergency stop (motors and heaters off at once, also inside a macro) and a firmware
+        restart so the printer is usable again. Not for prints – those have "Abbrechen"."""
+        if body.get("confirm") is not True:
+            raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+        s = rt.status
+        if s is not None and (s.is_active or s.state in ("printing", "paused")):
+            raise ApiError(409, "printing", "Ein laufender Druck wird mit „Abbrechen“ beendet.")
+        task, title = rt.long_task, rt.busy
+        if task is None and not (s is not None and s.klipperBusy):
+            raise ApiError(409, "nothing_running", "Gerade läuft nichts, das gestoppt werden müsste.")
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), 5)
+        what = title or "Befehl am Drucker"
+        if hasattr(rt.driver, "emergency_stop"):
+            try:
+                await rt.driver.emergency_stop()
+                await asyncio.sleep(1.0)
+                await rt.driver.firmware_restart()
+            except PrinterError as e:
+                self.eventlog.add("error", f"Stopp „{what}“: Not-Aus fehlgeschlagen: {e}", rt.conn.name, rt.conn.id)
+                raise e.api("Stopp fehlgeschlagen") from None
+            self.eventlog.add("warning", f"Gestoppt: {what} – Not-Aus (Motoren und Heizungen aus), Drucker-Software "
+                                         "startet neu", rt.conn.name, rt.conn.id)
+        else:
+            self.eventlog.add("warning", f"Gestoppt: {what} – MakerSlice sendet keine weiteren Schritte",
+                              rt.conn.name, rt.conn.id)
+        rt.emit()
+        rt.wake.set()
+        return rt
+
     def _plan(self, rt: Runtime, body: dict) -> tuple[str, str, Callable]:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
-        known = {"pause", "resume", "cancel", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
+        known = {"pause", "resume", "cancel", "stop", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
                  "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
                  *machine_ops.COMMANDS}
         if cmd not in known:

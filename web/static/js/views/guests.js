@@ -6,7 +6,7 @@ import * as ui from '../ui.js';
 import { del, patch, post } from '../api.js';
 import { changed, resource, resourceError } from '../store.js';
 
-const G = { name: '', days: 90, rights: 'full', saving: false, fresh: null, busy: new Set() };
+const G = { name: '', days: 90, rights: 'full', saving: false, fresh: null, busy: new Set(), rev: 0 };   // rev: see users.js
 const data = () => resource('guests', '/api/guests', { maxAge: 5000 });
 const reload = () => resource('guests', '/api/guests', { maxAge: 0 });
 const date = (t) => new Date(t * 1000).toLocaleDateString('de-DE');
@@ -43,6 +43,7 @@ async function create() {
     const r = await post('/api/guests', { name: G.name.trim(), days: G.days, rights: G.rights });
     G.fresh = { name: r.guest.name, link: r.link, password: r.password };
     G.name = '';
+    G.rev += 1;
   } catch (err) { ui.toast(err.message); }
   G.saving = false; reload(); changed();
 }
@@ -70,9 +71,10 @@ function deviceRows(g) {
   if (!g.devices?.length) return [h('div', { class: 'row' }, h('span', { class: 'secondary' }, 'Noch kein Gerät angemeldet.'))];
   return g.devices.map((d) => h('div', { class: 'row tall' },
     h('span', { class: 'grow' }, h('span', { class: 't-body' }, d.label || 'Gerät'),
-      h('span', { class: ['row-sub', !d.approved && 'c-orange'] }, d.approved ? `Freigegeben · zuletzt ${when(d.lastSeen)}` : `Wartet auf Freigabe · Netz ${d.net || '?'} · ${when(d.createdAt)}`)),
+      h('span', { class: ['row-sub', !d.approved && 'c-orange'] }, d.approved ? `Freigegeben · zuletzt ${when(d.lastSeen)}`
+        : d.expired ? `Freigabe abgelaufen (90 Tage) · zuletzt ${when(d.lastSeen)}` : `Wartet auf Freigabe · Netz ${d.net || '?'} · ${when(d.createdAt)}`)),
     !d.approved && ui.plain('Freigeben', { onClick: () => run(g.id, () => post(`/api/guests/${g.id}/devices/${d.id}/approve`)) }),
-    ui.plain(d.approved ? 'Entfernen' : 'Ablehnen', { onClick: () => run(g.id, () => del(`/api/guests/${g.id}/devices/${d.id}`)) })));
+    ui.plain(d.approved || d.expired ? 'Entfernen' : 'Ablehnen', { onClick: () => run(g.id, () => del(`/api/guests/${g.id}/devices/${d.id}`)) })));
 }
 
 function guestGroup(g) {
@@ -118,7 +120,7 @@ export function guestsView({ back }) {
       freshBox(),
       ...d.guests.flatMap(guestGroup),
       ui.group({ header: 'Neuer Zugang', footer: `${RIGHTS_TEXT[G.rights]} Höchstens 90 Tage. Das Passwort wird zufällig erzeugt (z. B. „Otter-Regen-Linde-4821“).` },
-        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Name (z. B. Lena)', 'aria-label': 'Name', maxlength: '40', value: G.name,
+        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Name (z. B. Lena)', 'aria-label': 'Name', maxlength: '40', value: G.name, 'data-key': `name-${G.rev}`,
           oninput: (e) => { const had = !!G.name.trim(); G.name = e.target.value; if (had !== !!G.name.trim()) changed(); } })),
         h('div', { class: 'row' }, h('span', null, 'Gültig'), ui.segmented(seg(DAYS), G.days, (v) => { G.days = v; changed(); }, { label: 'Gültigkeit' })),
         h('div', { class: 'row' }, h('span', null, 'Darf'), ui.segmented(seg(RIGHTS), G.rights, (v) => { G.rights = v; changed(); }, { label: 'Rechte' })),

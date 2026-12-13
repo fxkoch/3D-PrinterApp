@@ -2,7 +2,7 @@
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
-import { store, unseenErrors } from '../store.js';
+import { store, unseenErrors, isOwner } from '../store.js';
 
 export function logButton(href) {
   return ui.navIcon(unseenErrors() ? 'alert-bubble' : 'list-rect', 'Protokoll', null, { href });
@@ -12,7 +12,7 @@ export function printersView() {
   const nav = ui.navBar({
     title: 'Drucker', large: true,
     left: logButton('#/protokoll'),
-    right: ui.navIcon('plus', 'Drucker hinzufügen', null, { href: '#/neu' }),
+    right: isOwner() ? ui.navIcon('plus', 'Drucker hinzufügen', null, { href: '#/neu' }) : null,
   });
   if (!store.printers.length) {
     return {
@@ -22,7 +22,7 @@ export function printersView() {
         ui.contentUnavailable({
           iconName: 'printer', title: 'Kein Drucker',
           text: 'Füge deinen Snapmaker U1, Anycubic Kobra S1, Bambu Lab P1S oder A1 hinzu. Der Drucker muss im selben Netz wie netzpi sein.',
-          action: h('a', { class: 'btn prominent', href: '#/neu' }, 'Drucker hinzufügen'),
+          action: isOwner() ? h('a', { class: 'btn prominent', href: '#/neu' }, 'Drucker hinzufügen') : null,
         })),
     };
   }

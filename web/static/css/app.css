@@ -363,6 +363,9 @@ button:disabled { cursor: default; }
 .card ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .busy-line { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--label-2); }
 .busy-line .spinner { width: 16px; height: 16px; }
+.busy-line .grow { flex: 1 1 auto; min-width: 0; }
+.cal-saved { display: flex; align-items: center; gap: 8px; }
+.cal-saved .grow { flex: 1 1 auto; min-width: 0; }
 .row-toggle { display: flex; align-items: center; gap: 10px; min-height: 32px; }
 .row-toggle > span { flex: 1; }
 .purifier-title { display: flex; align-items: center; gap: 6px; font-size: 15px; line-height: 20px; font-weight: 600; }

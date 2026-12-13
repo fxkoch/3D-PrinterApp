@@ -7,6 +7,7 @@ import * as ui from '../ui.js';
 import * as act from '../actions.js';
 import { changed, resource, resourceError, store } from '../store.js';
 import { post, del } from '../api.js';
+import { busyLine } from './detail.js';
 
 const MIN_NOZZLE = 170;
 const heatFor = (type) => {
@@ -58,7 +59,8 @@ export function filamentPanel(printer, st) {
     const head = s.activeTool ?? 0;
     const temp = s.tools?.[head]?.temperature ?? 0;
     const cold = temp < MIN_NOZZLE;
-    const type = s.ace?.headSlots?.[head]?.material || s.filaments?.find((f) => f.present)?.type;
+    // the active head's own filament (not the first loaded one: PLA on T1 would heat a PETG head to 215 °C)
+    const type = s.ace?.headSlots?.[head]?.material || (s.filaments?.[head]?.present ? s.filaments[head].type : null);
     const heat = heatFor(type);
     if (content.length) content.push(ui.divider());
     content.push(h('div', { class: 'subtitle' }, icon('chev-ud'), h('span', null, `Von Hand bewegen (Kopf ${head + 1})`)),
@@ -331,7 +333,7 @@ export function filamentCalibrationPanel(printer, st) {
     'Testdrucke wie in der App: Temperatur, Fluss, Pressure Advance, Rückzug und max. Fluss. Danach wählst du die beste Stufe – der Wert gilt ab dann bei jedem Slicen mit diesem Material.')];
   for (const t of d.pending.filter((x) => x.printerModel === printer.model)) {
     const kindName = d.kinds.find((k) => k.id === t.kind)?.name ?? t.kind;
-    const sel = h('select', { class: 'field', 'aria-label': 'Beste Stufe', onchange: (e) => picks.set(t.id, Number(e.target.value)) },
+    const sel = h('select', { class: 'field', 'aria-label': 'Beste Stufe', 'data-key': t.id, onchange: (e) => picks.set(t.id, Number(e.target.value)) },
       h('option', { value: '' }, 'Beste Stufe wählen …'),
       t.steps.map((x) => h('option', { value: String(x.index), selected: picks.get(t.id) === x.index }, `${x.label} (${x.zFrom}–${x.zTo} mm)`)));
     content.push(ui.divider(),
@@ -356,8 +358,18 @@ export function filamentCalibrationPanel(printer, st) {
   const mats = Object.keys(saved).filter((m) => Object.keys(saved[m]).length);
   if (mats.length) {
     content.push(ui.divider(), h('p', { class: 't-caption w600' }, 'Gespeicherte Werte'));
+    // each value can be removed again (a wrong step picked): later slices of that material use the profile again
     for (const m of mats) {
-      content.push(h('p', { class: 't-footnote' }, `${m}: `, Object.entries(saved[m]).map(([k, v]) => fmtValue(k, v.value)).join(' · ')));
+      for (const [k, v] of Object.entries(saved[m])) {
+        content.push(h('div', { class: 'cal-saved', 'data-key': `${m}/${k}` }, h('span', { class: 't-footnote grow' }, `${m}: ${fmtValue(k, v.value)}`),
+          ui.plain('Löschen', { cls: 't-caption', onClick: async () => {
+            const ok = await ui.actionSheet({ title: `${m}: ${fmtValue(k, v.value)} löschen?`, message: 'Danach slict MakerSlice dieses Material wieder mit dem Wert aus dem Profil.',
+              actions: [{ label: 'Löschen', value: true, destructive: true }] });
+            if (!ok) return;
+            try { await del(`/api/calibration/${encodeURIComponent(printer.model)}/${encodeURIComponent(m)}/${encodeURIComponent(k)}`); } catch (err) { ui.showError('Löschen fehlgeschlagen', err.message); }
+            calReload(); changed();
+          } })));
+      }
     }
   }
   content.push(ui.button(starting ? 'Wird vorbereitet …' : 'Testdruck vorbereiten …', { iconName: 'steps', prominent: true, wide: true, disabled: starting, onClick: () => startTest(printer, s, d) }));
@@ -471,7 +483,7 @@ export function careView(printer, back) {
     return { nav, body: st?.error ? h('p', { class: 'callout-line c-red pad' }, icon('xmark-octagon'), h('span', null, st.error)) : ui.spinner('Verbinde …', 'pad') };
   }
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
-  return { nav, body: h('div', { class: 'stack' }, act.busyName(printer.id) && h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${act.busyName(printer.id)} …`)),
+  return { nav, body: h('div', { class: 'stack' }, busyLine(printer),
     safe(todoPanel),
     h('div', { id: 'care-spool' }, safe(spoolPanel)), h('div', { id: 'care-fil' }, safe(filamentPanel)),
     h('div', { id: 'care-auto' }, safe(calibrationPanel)), h('div', { id: 'care-filcal' }, safe(filamentCalibrationPanel)),

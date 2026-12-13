@@ -83,6 +83,28 @@ class UsersCase(unittest.IsolatedAsyncioTestCase):
         status, data = await self.call(OWNER, "DELETE", "/api/users/lena%40example")
         self.assertEqual((status, data["members"]), (200, []))
 
+    async def test_open_live_stream_ends_when_the_member_is_deactivated(self):
+        """Review 2026-12-06: the stream kept delivering printer states and log entries after the owner revoked."""
+        import asyncio
+        from makerslice_web.app import EVENTS
+        r = await self.client.get("/api/events", headers={"Host": f"127.0.0.1:{self.port}", **LENA})
+        self.assertEqual(r.status, 200)
+        head = await r.content.readuntil(b"\n\n")
+        head += await r.content.readuntil(b"\n\n")
+        self.assertIn(b"event: hello", head)
+        status, _ = await self.call(OWNER, "PATCH", "/api/users/lena%40example", {"active": False})
+        self.assertEqual(status, 200)
+        self.app[EVENTS].broadcast("state", {"x": 1})
+
+        async def rest():
+            data = b""
+            while chunk := await r.content.read(4096):
+                data += chunk
+            return data
+        tail = await asyncio.wait_for(rest(), 5)
+        self.assertNotIn(b'"x":1', tail, "nothing more after the revocation")
+        r.close()
+
     async def test_print_start_by_member_is_reported(self):
         req = SimpleRequest("POST", "/api/printers/p1/command", {"command": "startFile", "path": "a.gcode", "confirm": True})
         self.assertEqual(await users_mod._print_start(req), "p1")

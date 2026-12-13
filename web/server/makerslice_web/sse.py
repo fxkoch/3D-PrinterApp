@@ -71,7 +71,9 @@ class EventHub:
         for c in list(self.clients):
             c.close()
 
-    async def handle(self, request: web.Request) -> web.StreamResponse:
+    async def handle(self, request: web.Request, still_allowed: Callable[[], bool] | None = None) -> web.StreamResponse:
+        """still_allowed: checked at every event and ping (at least every 15 s) – a user or guest whose access was
+        revoked, deactivated or changed loses the open stream too, not only new requests."""
         if len(self.clients) >= constants.SSE_MAX_CLIENTS:
             self.clients[0].close()  # the oldest goes; it reconnects when it is still needed
         client = Client()
@@ -88,6 +90,8 @@ class EventHub:
                 except asyncio.TimeoutError:
                     data = b": ping\n\n"
                 if data is None:
+                    break
+                if still_allowed is not None and not still_allowed():
                     break
                 await resp.write(data)
         except (ConnectionResetError, RuntimeError):

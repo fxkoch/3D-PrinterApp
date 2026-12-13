@@ -203,6 +203,17 @@ async def _json(request: web.Request) -> dict:
         return {}
 
 
+def still_allowed(request: web.Request) -> bool:
+    """For a long open request (the live stream): does its login still have the role it was let in with?"""
+    from .app import USER
+    user = request.get(USER)
+    if user is None:
+        return True                      # no user management on this request (tests, local tools)
+    login = user["login"]
+    role = _guest_role(request, login) if login.startswith(GUEST_PREFIX) else request.app[USERS].role(login)
+    return role is not None and role == request.get(ROLE, role)
+
+
 @web.middleware
 async def users_middleware(request: web.Request, handler):
     from .app import USER

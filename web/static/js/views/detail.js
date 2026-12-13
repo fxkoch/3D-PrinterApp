@@ -100,9 +100,14 @@ export function controls(printer, st) {
     ui.button('Abbrechen', { iconName: 'stop', tone: 'destructive', wide: true, disabled: busy, onClick: () => act.confirmCancel(printer) }));
 }
 
+// What runs on the printer right now; a long command (calibration, ACE load) or a macro outside a print can be stopped.
 export function busyLine(printer) {
   const name = act.busyName(printer.id);
-  return name ? h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', null, `${name} …`)) : null;
+  const st = store.states[printer.id];
+  const stoppable = Boolean(st?.status && !st.status.isActive && (st.busyLong || st.status.klipperBusy));
+  if (!name && !stoppable) return null;
+  return h('div', { class: 'busy-line' }, ui.spinnerIcon(), h('span', { class: 'grow' }, `${name || 'Drucker arbeitet'} …`),
+    stoppable && ui.button('Stopp', { iconName: 'stop', size: 'sub', tone: 'destructive', onClick: () => act.confirmStop(printer) }));
 }
 
 function recoveryCard(printer, s) {

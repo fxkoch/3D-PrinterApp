@@ -57,10 +57,14 @@ class GuestAccess:
                 "lastLoginAt": g.get("lastLoginAt") and int(g["lastLoginAt"]),
                 "lastActionAt": g.get("lastActionAt") and int(g["lastActionAt"]),
                 "failTotal": g.get("failTotal", 0), "sessions": self.guests.count(g["id"]),
-                "devices": [{"id": d["id"], "label": d.get("label"), "net": d.get("net"), "approved": bool(d.get("approved")),
+                # approved = may log in now; an approval older than 90 days (store.DEVICE_DAYS) has run out and the
+                # device waits for a new one – shown as "Freigabe abgelaufen" with "Freigeben", counted as waiting
+                "devices": [{"id": d["id"], "label": d.get("label"), "net": d.get("net"),
+                             "approved": bool(self.store.device_ok(d, now)),
+                             "expired": bool(d.get("approved")) and not self.store.device_ok(d, now),
                              "createdAt": int(d.get("createdAt") or 0), "lastSeen": int(d.get("lastSeen") or 0)}
                             for d in g.get("devices", [])],
-                "waiting": sum(1 for d in g.get("devices", []) if not d.get("approved"))}
+                "waiting": sum(1 for d in g.get("devices", []) if not self.store.device_ok(d, now))}
 
     def link(self, token: str) -> str:
         return f"{self.origin}/z/{token}/"

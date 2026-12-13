@@ -114,6 +114,14 @@ class MoonrakerDriver(Driver):
     async def cancel(self) -> None:
         await self._post("/printer/print/cancel", timeout=self.MACRO_TIMEOUT)
 
+    async def emergency_stop(self) -> None:
+        """Klipper M112: motors and heaters off at once, also in the middle of a macro. Klipper then stands in
+        "shutdown" until firmware_restart()."""
+        await self._post("/printer/emergency_stop", timeout=10)
+
+    async def firmware_restart(self) -> None:
+        await self._post("/printer/firmware_restart", timeout=30)
+
     async def run_gcode(self, script: str, timeout: float = 10) -> None:
         await self._post("/printer/gcode/script?script=" + quote(script, safe=""), timeout=timeout)
 

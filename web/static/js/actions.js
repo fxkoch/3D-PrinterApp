@@ -48,6 +48,16 @@ export async function confirmCancel(printer) {
   if (ok) await command(printer, { command: 'cancel', confirm: true });
 }
 
+// "Stopp" for a calibration, an ACE load or a macro outside a print (server: hub.stop – emergency stop + restart).
+export async function confirmStop(printer) {
+  const ok = await ui.actionSheet({
+    title: 'Sofort stoppen?',
+    message: 'Not-Aus: Motoren und Heizungen gehen sofort aus, danach startet die Drucker-Software neu (etwa 30 Sekunden). Eine laufende Kalibrierung wird nicht gespeichert.',
+    actions: [{ label: 'Stoppen', value: true, destructive: true }],
+  });
+  if (ok) await command(printer, { command: 'stop', confirm: true }, 'Stoppen');
+}
+
 export async function confirmHeatersOff(printer) {
   const ok = await ui.actionSheet({ title: 'Alle Heizungen ausschalten?', actions: [{ label: 'Ausschalten', value: true, destructive: true }] });
   if (ok) await command(printer, { command: 'heatersOff', confirm: true });

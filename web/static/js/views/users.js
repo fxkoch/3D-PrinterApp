@@ -7,7 +7,7 @@ import * as ui from '../ui.js';
 import { del, patch, post } from '../api.js';
 import { changed, resource, resourceError, setResource } from '../store.js';
 
-const U = { login: '', name: '', saving: false, busy: new Set() };
+const U = { login: '', name: '', saving: false, busy: new Set(), rev: 0 };   // rev: fields set by code → inputs rebuilt
 const data = () => resource('users', '/api/users', { maxAge: 10000 });
 
 export function settingsRows() {
@@ -48,15 +48,15 @@ export function usersView({ back }) {
           if (ok) save(() => del(`/api/users/${enc(m.login)}`), m.login);
         } })))) : null,
       d.denied?.length ? ui.group({ header: 'Zuletzt abgewiesen', footer: 'Logins, die ohne Freischaltung zugreifen wollten. Antippen übernimmt den Login unten.' },
-        ...d.denied.map((login) => h('button', { type: 'button', class: 'row', onclick: () => { U.login = login; changed(); } },
+        ...d.denied.map((login) => h('button', { type: 'button', class: 'row', onclick: () => { U.login = login; U.rev += 1; changed(); } },
           h('span', { class: 'grow ellipsis' }, login), icon('plus', 'navrow-icon')))) : null,
       ui.group({ header: 'Nutzer freischalten', footer: 'Der Login ist meist die E-Mail-Adresse ihres Tailscale-Kontos. Er erscheint oben unter „Zuletzt abgewiesen“, sobald sie die Seite einmal geöffnet hat.' },
-        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Tailscale-Login', 'aria-label': 'Tailscale-Login', value: U.login, autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
+        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Tailscale-Login', 'aria-label': 'Tailscale-Login', value: U.login, 'data-key': `login-${U.rev}`, autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
           oninput: (e) => { const had = !!U.login.trim(); U.login = e.target.value; if (had !== !!U.login.trim()) changed(); } })),
-        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Name (z. B. Lena)', 'aria-label': 'Name', value: U.name, maxlength: '40',
+        h('div', { class: 'row' }, h('input', { class: 'field', type: 'text', placeholder: 'Name (z. B. Lena)', 'aria-label': 'Name', value: U.name, maxlength: '40', 'data-key': `name-${U.rev}`,
           oninput: (e) => { U.name = e.target.value; } })),
         h('button', { type: 'button', class: 'row accent', disabled: U.saving || !U.login.trim(),
-          onclick: () => save(async () => { const r = await post('/api/users', { login: U.login.trim(), name: U.name.trim() }); U.login = ''; U.name = ''; return r; }) },
+          onclick: () => save(async () => { const r = await post('/api/users', { login: U.login.trim(), name: U.name.trim() }); U.login = ''; U.name = ''; U.rev += 1; return r; }) },
           icon('plus', 'navrow-icon'), h('span', { class: 'grow' }, 'Freischalten'), U.saving && ui.spinnerIcon()))),
   };
 }

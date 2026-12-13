@@ -19,7 +19,7 @@ import { h, icon, morph } from './dom.js';
 import * as ui from './ui.js';
 import { get } from './api.js';
 import { careView } from './views/machine.js';
-import { store, onChange, connect, reconnectIfNeeded, loadPrinters, loadLog, printerById, unseenErrors, reloadResource } from './store.js';
+import { store, onChange, connect, reconnectIfNeeded, loadPrinters, loadLog, printerById, unseenErrors, reloadResource, isOwner } from './store.js';
 import { printersView, logButton } from './views/printers.js';
 import { detailBody } from './views/detail.js';
 import { openLive } from './views/live.js';
@@ -115,12 +115,13 @@ function singlePrinter() {
 }
 
 function detailView(printer, asRoot) {
-  const edit = ui.navText('Bearbeiten', null, { href: `#/drucker/${printer.id}/bearbeiten` });
+  const owner = isOwner();
+  const edit = owner ? ui.navText('Bearbeiten', null, { href: `#/drucker/${printer.id}/bearbeiten` }) : null;
   return {
     nav: ui.navBar({
       title: printer.name,
       left: asRoot ? logButton('#/protokoll') : ui.navBack('Drucker', () => goBack('#/')),
-      right: asRoot ? ui.navGroup(edit, ui.navIcon('plus', 'Drucker hinzufügen', null, { href: '#/neu' })) : edit,
+      right: asRoot && owner ? ui.navGroup(edit, ui.navIcon('plus', 'Drucker hinzufügen', null, { href: '#/neu' })) : edit,
     }),
     body: detailBody(printer),
   };
@@ -164,7 +165,7 @@ function baseView(r) {
 
 function tabBar(r) {
   const badge = unseenErrors();
-  const tokenWarn = tokenBadge();
+  const tokenWarn = isOwner() && tokenBadge();
   const tab = (id, href, iconName, label, extra) => h('a', { class: 'tab', href, 'aria-current': r.tab === id ? 'page' : null },
     icon(iconName), h('span', null, label), extra);
   return h('nav', { class: 'tabbar glass', 'aria-label': 'Bereiche' },

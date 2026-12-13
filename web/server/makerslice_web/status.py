@@ -168,7 +168,7 @@ PURIFIER_MODES = {0: "Leerlauf", 1: "Abluft (kühlt die Kammer)", 2: "Vorheizen 
 # Objects requested from Klipper (PrinterStatus.swift queryObjects + the U1's cavity LED for the light switch).
 QUERY_OBJECTS = ["print_stats", "virtual_sdcard", "display_status", "heater_bed", "extruder", "extruder1", "extruder2",
                  "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led",
-                 "webhooks", "exclude_object", "defect_detection"]
+                 "webhooks", "exclude_object", "defect_detection", "idle_timeout"]
 
 
 @dataclass
@@ -215,6 +215,9 @@ class PrinterStatus:
     y: float | None = None
     klippyState: str | None = None  # noqa: N815
     klippyMessage: str | None = None  # noqa: N815
+    # Klipper works through a command outside a print (a macro from the touchscreen, a load, a calibration): new heat,
+    # move or print commands would only queue behind it. idle_timeout "Printing" for at least 3 s (not a short blip).
+    klipperBusy: bool = False  # noqa: N815
     # Objects of the running print (Klipper exclude_object): each can be stopped alone, the rest goes on.
     objects: list[dict] = field(default_factory=list)
     excludedObjects: list[str] = field(default_factory=list)  # noqa: N815
@@ -258,7 +261,7 @@ class PrinterStatus:
             "purifier": self.purifier.to_json() if self.purifier else None,
             "firmware": self.firmware, "needsAuthorization": self.needsAuthorization,
             "phase": phase(self), "recovery": recovery(self),
-            "z": None if self.z is None else round(self.z, 3), "klippyState": self.klippyState,
+            "z": None if self.z is None else round(self.z, 3), "klippyState": self.klippyState, "klipperBusy": self.klipperBusy and not self.is_active,
             "x": None if self.x is None else round(self.x, 1), "y": None if self.y is None else round(self.y, 1),
             "klippyMessage": self.klippyMessage,
         }
@@ -336,6 +339,8 @@ class PrinterStatus:
                 self.activeTool = int(ext.removeprefix("extruder"))
         if (fan := obj(status, "fan")) is not None and (sp := num(fan.get("speed"))) is not None:
             self.fanPercent = float(round(sp * 100))
+        if (it := obj(status, "idle_timeout")) is not None:
+            self.klipperBusy = sval(it, "state") == "Printing" and (num(it.get("printing_time")) or 0.0) >= 3.0
         if (cfg := obj(status, "print_task_config")) is not None:
             exist, vendors = arr(cfg, "filament_exist"), arr(cfg, "filament_vendor")
             types, subs, colors = arr(cfg, "filament_type"), arr(cfg, "filament_sub_type"), arr(cfg, "filament_color_rgba")

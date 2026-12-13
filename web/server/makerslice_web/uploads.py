@@ -191,6 +191,13 @@ class UploadManager:
             raise ApiError(502, "unreachable", rt.error or "Drucker nicht erreichbar: noch keine Verbindung")
         if rt.status.is_active:
             raise ApiError(409, "printer_busy", "Der Drucker druckt gerade. Die Datei kann nur hochgeladen werden.")
+        if rt.command_lock.locked() or rt.busy:
+            raise ApiError(409, "command_running", f"Gerade läuft „{rt.busy or 'ein Befehl'}“. Drucken geht erst danach – "
+                                                   "die Datei kann solange nur hochgeladen werden.")
+        if rt.status.klipperBusy:
+            raise ApiError(409, "printer_working", "Der Drucker führt gerade einen anderen Befehl aus (zum Beispiel vom "
+                                                   "Display). Drucken geht erst danach – die Datei kann solange nur "
+                                                   "hochgeladen werden.")
 
     # --- 7.2 preflight -----------------------------------------------------------------------------------------------
     def check(self, body: dict) -> dict:
@@ -456,6 +463,11 @@ class UploadManager:
         job.task = asyncio.create_task(self._send(job))
         self._emit(job)
 
+    def print_pending(self, pid: str) -> bool:
+        """An upload that will start a print is queued or on its way to this printer (hub._guard_busy)."""
+        return any(j.printer_id == pid and j.mode == "print" and j.state in ("queued", "sending", "starting")
+                   for j in self.jobs.values())
+
     async def _send(self, job: Job) -> None:
         rt = self.hub.runtimes.get(job.printer_id)
         driver = rt.driver if rt else None
@@ -463,6 +475,9 @@ class UploadManager:
         try:
             if driver is None or job.payload is None:
                 raise PrinterError("Der Drucker wurde entfernt.")
+            if job.mode == "print" and (rt.command_lock.locked() or rt.busy):
+                # started while the file was still waiting: a calibration or ACE load got there first
+                raise PrinterError(f"Gerade läuft „{rt.busy or 'ein Befehl'}“ – der Druck wurde nicht gestartet.")
             job.state, job.text = "sending", "An den Drucker senden … 0 %"
             self._emit(job)
 

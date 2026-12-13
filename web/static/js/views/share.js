@@ -4,7 +4,7 @@
 import { h, icon, morph } from '../dom.js';
 import * as ui from '../ui.js';
 import { get, post, patch, del } from '../api.js';
-import { store, changed, putFeature, putFunnel, printerById } from '../store.js';
+import { store, changed, putFeature, putFunnel, printerById, isOwner } from '../store.js';
 
 const LIVE = ['active', 'ended'];
 const copied = new Map();   // share id -> time of the last copy ("Kopiert" for 2 s)
@@ -56,7 +56,7 @@ function funnelProblem() {
 // Panel "Livestream teilen" (only while printing or paused).
 export function sharePanel(printer, st) {
   const s = st?.status;
-  if (!s || !s.isActive || s.isIdle) return null;
+  if (!s || !s.isActive || s.isIdle || !isOwner()) return null;     // sharing is the owner's (users.OWNER_ONLY)
   const footer = h('p', { class: 't-caption secondary' }, 'Jeder mit dem Link sieht Kamera, Fortschritt und die 3D-Vorschau dieses Drucks – ohne Anmeldung, ohne Druckername und ohne Adresse. Höchstens drei Personen gleichzeitig. Der Link endet 1 Stunde nach dem Druck.');
   if (!enabled()) {
     return ui.panel('Livestream teilen', 'broadcast',

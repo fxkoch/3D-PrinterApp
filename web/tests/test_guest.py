@@ -156,6 +156,24 @@ class GuestServerTests(unittest.IsolatedAsyncioTestCase):
         r, _ = await self.req("GET", f"/z/{self.token}/state.json", cookies={server.COOKIE: sid})
         self.assertEqual(r.status, 404)
 
+    async def test_approval_after_90_days_is_shown_as_expired_and_reported(self):
+        """Review 2026-12-06: the device showed "Freigegeben" but could not get in, and nobody was told."""
+        from makerslice_web.guest import GuestAccess
+        cookies = await self.signed_in()
+        await self.req("POST", f"/z/{self.token}/logout", cookies=cookies)
+        g = self.store.get(self.g["id"])
+        g["devices"][0]["approvedAt"] = time.time() - 91 * 86400
+        r, _ = await self.req("POST", f"/z/{self.token}/login", data={"password": self.pw},
+                              cookies={server.DEVICE_COOKIE: cookies[server.DEVICE_COOKIE]})
+        self.assertNotIn(server.COOKIE, r.cookies, "no session without a new approval")
+        self.assertIn("Freigabe abgelaufen", self.spool.sent[-1]["titel"])
+        fake = SimpleNamespace(store=self.store, funnel=SimpleNamespace(public=True), guests=SimpleNamespace(count=lambda gid: 0))
+        pj = GuestAccess.public_json(fake, g)
+        self.assertEqual((pj["devices"][0]["approved"], pj["devices"][0]["expired"], pj["waiting"]), (False, True, 1))
+        self.store.approve_device(g["id"], g["devices"][0]["id"])
+        pj = GuestAccess.public_json(fake, g)
+        self.assertEqual((pj["devices"][0]["approved"], pj["devices"][0]["expired"], pj["waiting"]), (True, False, 0))
+
     async def test_safari_form_post_with_origin_null(self):
         r, body = await self.req("POST", f"/z/{self.token}/login", origin="null", data={"password": self.pw},
                                  extra={"Sec-Fetch-Site": "same-origin"})

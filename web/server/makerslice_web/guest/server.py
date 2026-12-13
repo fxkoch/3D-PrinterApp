@@ -12,6 +12,7 @@ session (cookie, Path=/, Secure, HttpOnly, SameSite=Strict).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import ipaddress
 import json
@@ -205,9 +206,18 @@ class Guests:
                     out.headers[k] = v
             request[PROXIED] = True
             await out.prepare(request)
+            checked = time.monotonic()
             async for chunk in up.content.iter_any():
+                if time.monotonic() - checked > 1.0:
+                    # revoked, rights changed, device removed or password reset: an open live stream or camera
+                    # image ends as well, not only the next request (the hub pings the stream every 15 s)
+                    checked = time.monotonic()
+                    cur = self.session(request)
+                    if cur is None or cur[0]["id"] != g["id"] or cur[0]["rights"] != "full":
+                        break
                 await out.write(chunk)
-            await out.write_eof()
+            with contextlib.suppress(ConnectionResetError, RuntimeError):
+                await out.write_eof()
             return out
 
 
@@ -374,6 +384,11 @@ async def handle(request: web.Request) -> web.StreamResponse:
                 resp = see_other(f"/z/{token}/")
                 _cookie(resp, DEVICE_COOKIE, dtoken)
                 return resp
+            if d.get("approved") and not d.get("pendingLogin"):
+                # approved once, but the 90 days ran out: the owner has to approve it again – tell them
+                await guests.notify(g, "warnung", "zugang", f"Zugang {g['name']}: Freigabe abgelaufen",
+                                    f"{d['label']} · Netz {net} wartet auf eine neue Freigabe (nach 90 Tagen). "
+                                    "Freigeben in MakerSlice: Einstellungen → Gastzugänge.")
             d["pendingLogin"] = True        # known but not (yet / any more) approved device
             guests.store.save()
             return see_other(f"/z/{token}/")

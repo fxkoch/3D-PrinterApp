@@ -5,7 +5,7 @@ import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
 import { del } from '../api.js';
-import { store, changed, library, putFeature, libraryItem } from '../store.js';
+import { store, changed, library, putFeature, libraryItem, isOwner } from '../store.js';
 import { pickAndUpload, libUploads, dismiss as dismissUpload } from '../libupload.js';
 import { accountNavRow } from './account.js';
 import { namesPanel } from './namesplate.js';
@@ -180,7 +180,7 @@ export function settingsRows() {
   if (!store.session.features?.library && !store.session.features?.discover) return [];
   library();
   return [ui.group({ header: 'Modelle', footer: 'Ist der Platz voll, löscht netzpi die ältesten Einträge.' },
-    accountNavRow(),
+    isOwner() && accountNavRow(),
     h('div', { class: 'row navrow' }, icon('stack', 'navrow-icon'), h('span', { class: 'grow' }, 'Bibliothek'),
       h('span', { class: 'value' }, usageText() ?? '–')))];
 }
