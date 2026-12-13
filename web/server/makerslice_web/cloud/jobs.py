@@ -50,6 +50,7 @@ def fmt_duration(seconds) -> str:
 
 
 RAW_MESH_MAX = 20 * 1024 * 1024
+NAME_OK = re.compile(r"^[\w .,'&+()|-]{1,40}$")      # same rule as tools/cloudslice/name_plate.py
 
 
 @dataclass
@@ -113,6 +114,8 @@ class SliceManager:
         self.poll_interval = 3.0
         self.timeout = TIMEOUT
         self.worker = WorkerLink()
+        self.names_jobs: dict[str, dict] = {}     # 16.8 personalised plates (built on the Mac)
+        self._names_tasks: set[asyncio.Task] = set()
 
     # --- bookkeeping -------------------------------------------------------------------------------------------------
     def restore(self) -> None:
@@ -164,6 +167,8 @@ class SliceManager:
                     self.jobs.pop(job.id, None)
 
     async def close(self) -> None:
+        for t in list(self._names_tasks):
+            t.cancel()
         for job in list(self.jobs.values()):
             if job.task and not job.task.done():
                 job.task.cancel()
@@ -360,6 +365,67 @@ class SliceManager:
         job.task = asyncio.create_task(self._run(job, it, s, busy))
         self.emit(job)
         return job
+
+    # --- 16.8 personalised plate: the Mac builds the 3MF, puts it into the library and starts its slice job ---------
+    def start_names(self, body: dict) -> dict:
+        tid = body.get("template")
+        t = next((x for x in self.worker.templates if x["id"] == tid), None) if self.worker.online() else None
+        if t is None:
+            raise ApiError(409, "mac_offline", "Personalisierte Platten baut der Mac – er ist gerade nicht erreichbar.")
+        raw = body.get("names")
+        names = [n.strip() for n in raw if isinstance(n, str) and n.strip()] if isinstance(raw, list) else []
+        if not names:
+            raise invalid("Bitte mindestens einen Namen eingeben.", "names")
+        if len(names) > t["capacity"]:
+            raise invalid(f"{len(names)} Namen – auf eine Platte passen {t['capacity']}.", "names")
+        for n in names:
+            if len(n) > t["maxLen"] or not NAME_OK.match(n):
+                raise invalid(f"„{n[:30]}“: höchstens {t['maxLen']} Zeichen, nur Buchstaben, Ziffern, Leerzeichen und . , ' & + ( ) - |",
+                              "names")
+        if any(j["state"] == "running" for j in self.names_jobs.values()):
+            raise ApiError(409, "names_running", "Der Mac baut schon eine Platte. Bitte kurz warten.")
+        jid = orcajob.job_id("namen")
+        work = self.work_dir / jid
+        work.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (work / "names.json").write_text(json.dumps({"template": tid, "names": names}, ensure_ascii=False), encoding="utf-8")
+        entry = {"id": jid, "template": tid, "title": t["title"], "count": len(names), "state": "running",
+                 "text": f"Der Mac baut die Platte mit {len(names)} Namen …", "itemId": None, "sliceJobId": None,
+                 "createdAt": round(time.time(), 3)}
+        self.names_jobs[jid] = entry
+        for old in sorted(self.names_jobs.values(), key=lambda e: e["createdAt"])[:-10]:
+            self.names_jobs.pop(old["id"], None)
+
+        async def go() -> None:
+            try:
+                info = await self.worker.run(jid, {"names.json": work / "names.json"}, None, lambda st: None, kind="names")
+                if isinstance(info, dict) and info.get("ok") is True:
+                    entry.update(state="done", itemId=info.get("itemId"), sliceJobId=info.get("sliceJobId"),
+                                 text=f"Platte mit {len(names)} Namen gebaut" + (" – wird geslict." if info.get("sliceJobId")
+                                                                                 else f". {info.get('sliceError') or ''}".rstrip()))
+                    self.eventlog.add("info", f"Platte mit {len(names)} Namen gebaut ({t['title']})", SOURCE)
+                else:
+                    entry.update(state="failed", text=str((info or {}).get("error") or "Der Mac konnte die Platte nicht bauen.")[:500])
+            except WorkerUnavailable as e:
+                entry.update(state="failed", text=f"{e} Personalisierte Platten gehen nur mit dem Mac.")
+            except asyncio.CancelledError:
+                entry.update(state="failed", text=RESTARTED)
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("Namens-Platte fehlgeschlagen")
+                entry.update(state="failed", text="Die Platte ließ sich nicht bauen – Details im Journal.")
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
+                self.broadcast("namesPlate", dict(entry))
+        task = asyncio.create_task(go())
+        self._names_tasks.add(task)
+        task.add_done_callback(self._names_tasks.discard)
+        return dict(entry)
+
+    def names_job(self, jid: str) -> dict:
+        e = self.names_jobs.get(jid)
+        if e is None:
+            raise not_found("Auftrag nicht gefunden.")
+        return dict(e)
 
     # --- the run ---------------------------------------------------------------------------------------------------
     async def _run(self, job: SliceJob, it: dict, s: dict, busy) -> None:

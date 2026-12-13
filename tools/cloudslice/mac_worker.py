@@ -27,6 +27,8 @@ ORCA_APP = Path(os.environ.get("MAKERSLICE_ORCA_APP", "/Applications/OrcaSlicer.
 ORCA = ORCA_APP / "Contents/MacOS/OrcaSlicer"
 RESOURCES = Path(os.environ.get("MAKERSLICE_RESOURCES", str(HERE / "resources")))
 WORK = HERE / "jobs"
+TEMPLATES = HERE / "templates"     # personalised plates (16.8) – private, only on this Mac
+HELLO_EVERY = 300.0
 BEAT = 10.0                 # seconds between "still working" calls while OrcaSlicer runs
 JOB_TIMEOUT = 45 * 60.0
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
@@ -121,9 +123,74 @@ def validate(job_dir: Path) -> list[str]:
     return [ln.strip()[len("FEHLER:"):].strip() for ln in r.stdout.splitlines() if ln.strip().startswith("FEHLER:")][:10]
 
 
+def templates() -> list[dict]:
+    sys.path.insert(0, str(HERE))
+    try:
+        import name_plate
+        return name_plate.templates(TEMPLATES)
+    except Exception as e:  # noqa: BLE001 – a broken template must not stop slicing
+        log(f"Vorlagen nicht lesbar: {e}")
+        return []
+
+
+def handle_names(api: Api, job: dict) -> None:
+    """16.8: build the personalised plate, put the 3MF into the library and start its slice job (comes back to us)."""
+    jid = job["id"]
+    d = WORK / jid
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    started = time.monotonic()
+    try:
+        api.download(f"/api/slice/worker/{jid}/files/names.json", d / "names.json")
+        req = json.loads((d / "names.json").read_text())
+        tdir = TEMPLATES / str(req.get("template", ""))
+        if "/" in str(req.get("template", "")) or not (tdir / "template.json").is_file():
+            raise ValueError("Unbekannte Vorlage.")
+        t = json.loads((tdir / "template.json").read_text())
+        names = req["names"]
+        out = d / f"{t.get('fileName') or 'Platte'}_{len(names)}x.3mf"
+        proc = subprocess.Popen([sys.executable, str(HERE / "name_plate.py"), str(tdir), str(d / "names.json"), str(out)],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(d))
+        while True:
+            try:
+                so, se = proc.communicate(timeout=BEAT)
+                break
+            except subprocess.TimeoutExpired:
+                if api.json("POST", f"/api/slice/worker/{jid}/beat", {}) == 404:
+                    proc.kill()
+                    return
+        if proc.returncode != 0 or not out.is_file():
+            raise ValueError((se or so or "").strip().splitlines()[-1][:300] if (se or so) else "Platte nicht gebaut.")
+        from urllib.parse import quote
+        status, body = api.call("POST", f"/api/library/upload?name={quote(out.name)}", open(out, "rb"),
+                                "application/octet-stream", timeout=300, length=out.stat().st_size)
+        if status not in (200, 201):
+            raise ValueError(f"Bibliothek nimmt die Platte nicht an (HTTP {status}): {body[:200]!r}")
+        item = json.loads(body)["item"]["id"]
+        status, body = api.call("POST", "/api/slice", json.dumps({**t["slice"], "itemId": item}).encode(), "application/json")
+        info = {"ok": True, "itemId": item, "count": len(names)}
+        if status == 201:
+            info["sliceJobId"] = json.loads(body)["job"]["id"]
+        else:
+            try:
+                info["sliceError"] = json.loads(body)["error"]["message"][:300]
+            except (ValueError, KeyError, TypeError):
+                info["sliceError"] = f"Slicen nicht gestartet (HTTP {status})."
+        api.json("POST", f"/api/slice/worker/{jid}/done", info)
+        log(f"Namens-Platte {jid}: {len(names)} Namen in {time.monotonic() - started:.0f} s, Slicen {'gestartet' if info.get('sliceJobId') else 'nicht gestartet'}")
+    except (OSError, ValueError, KeyError) as e:
+        log(f"Namens-Platte {jid}: {e}")
+        api.json("POST", f"/api/slice/worker/{jid}/done", {"ok": False, "error": str(e)[:500]})
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def handle(api: Api, job: dict) -> None:
     jid = job["id"]
     if not jid.replace("-", "").isalnum():
+        return
+    if job.get("kind") == "names":
+        handle_names(api, job)
         return
     d = WORK / jid
     shutil.rmtree(d, ignore_errors=True)
@@ -192,11 +259,16 @@ def main() -> int:
     tunnel, api, version = Tunnel(), None, orca_version()
     log(f"Mac-Slicer gestartet: OrcaSlicer {version}, netzpi {PI}")
     wait = 5.0
+    hello_at: float | None = None      # time.monotonic() starts at 0 with this Python – None = announce now
     while True:
         try:
             tunnel.ensure()
             if api is None:
                 api = Api(owner_login())
+                hello_at = None
+            if hello_at is None or time.monotonic() - hello_at > HELLO_EVERY:
+                if api.json("POST", "/api/slice/worker/hello", {"name": "Mac", "orca": version, "templates": templates()}) == 200:
+                    hello_at = time.monotonic()
             status, body = api.call("GET", f"/api/slice/worker/next?wait=20&name=Mac&orca={version}", timeout=45)
             if status == 204:
                 wait = 5.0
@@ -207,11 +279,13 @@ def main() -> int:
                 continue
             if status in (401, 403):
                 api = None            # owner changed – read again
+            hello_at = None            # the website may have restarted: announce the templates again
             log(f"Website antwortet {status}: {body[:200]!r}")
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
             log(f"Fehler: {e}")
             if isinstance(e, urllib.error.URLError):
                 tunnel.close()
+            hello_at = None
         time.sleep(wait)
         wait = min(wait * 2, 120.0)
 

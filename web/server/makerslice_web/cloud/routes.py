@@ -49,6 +49,14 @@ async def start(request: web.Request) -> web.Response:
     return web.json_response({"job": job.to_json()}, status=201)
 
 
+async def names_start(request: web.Request) -> web.Response:
+    return web.json_response({"job": request.app[SLICES].start_names(await json_body(request))}, status=202)
+
+
+async def names_get(request: web.Request) -> web.Response:
+    return web.json_response({"job": request.app[SLICES].names_job(request.match_info["id"])})
+
+
 async def list_jobs(request: web.Request) -> web.Response:
     return web.json_response({"jobs": request.app[SLICES].list_json()})
 
@@ -76,7 +84,7 @@ async def worker_next(request: web.Request) -> web.Response:
     offer = await request.app[SLICES].worker.poll(q.get("name", "")[:40], q.get("orca", "")[:20], wait)
     if offer is None:
         return web.Response(status=204)
-    return web.json_response({"job": {"id": offer.id, "files": sorted(offer.files)}})
+    return web.json_response({"job": {"id": offer.id, "kind": offer.kind, "files": sorted(offer.files)}})
 
 
 async def worker_file(request: web.Request) -> web.StreamResponse:
@@ -96,6 +104,8 @@ async def worker_result(request: web.Request) -> web.Response:
     """The G-code as a stream straight to disk (the service has 150 MB – a plate's G-code can be several hundred)."""
     worker = request.app[SLICES].worker
     offer = worker.claimed(request.match_info["id"])
+    if offer.gcode is None:
+        raise not_found("Dieser Auftrag liefert keinen G-Code.")
     size = 0
     with offer.gcode.open("wb") as f:
         async for chunk in request.content.iter_chunked(1 << 16):
@@ -105,6 +115,12 @@ async def worker_result(request: web.Request) -> web.Response:
             f.write(chunk)
             offer.beat = time.time()
     return web.json_response({"ok": True, "bytes": size})
+
+
+async def worker_hello(request: web.Request) -> web.Response:
+    body = await json_body(request)
+    request.app[SLICES].worker.hello(str(body.get("name") or "")[:40], str(body.get("orca") or "")[:20], body.get("templates"))
+    return web.json_response({"ok": True})
 
 
 async def worker_done(request: web.Request) -> web.Response:
@@ -121,8 +137,11 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/slice/jobs", list_jobs)
     r.add_get(f"/api/slice/jobs/{JOB}", get_job)
     r.add_delete(f"/api/slice/jobs/{JOB}", cancel_job)
+    r.add_post("/api/names-plate", names_start)
+    r.add_get(f"/api/names-plate/{JOB}", names_get)
     r.add_get("/api/slice/worker", worker_status)
     r.add_get("/api/slice/worker/next", worker_next)
+    r.add_post("/api/slice/worker/hello", worker_hello)
     r.add_get(f"/api/slice/worker/{JOB}/files/{{name:[A-Za-z0-9._-]{{1,40}}}}", worker_file)
     r.add_post(f"/api/slice/worker/{JOB}/beat", worker_beat)
     r.add_put(f"/api/slice/worker/{JOB}/result.gcode", worker_result)

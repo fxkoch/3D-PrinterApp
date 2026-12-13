@@ -29,7 +29,8 @@ class WorkerUnavailable(Exception):
 class Offer:
     id: str
     files: dict[str, Path]
-    gcode: Path
+    gcode: Path | None
+    kind: str = "slice"             # "slice" | "names" (16.8: build a personalised plate, then slice it)
     claimed: asyncio.Event = field(default_factory=asyncio.Event)
     done: asyncio.Future | None = None
     state: str = "offered"          # offered → claimed
@@ -42,7 +43,8 @@ class WorkerLink:
         self.name: str | None = None
         self.orca: str | None = None
         self.jobs_done = 0
-        self.offer: Offer | None = None
+        self.templates: list[dict] = []     # personalised plates the Mac can build (16.8), from its hello
+        self.offers: dict[str, Offer] = {}  # a names job and the slice job it starts run at the same time
         self._wake: asyncio.Event | None = None
 
     def _event(self) -> asyncio.Event:
@@ -55,8 +57,18 @@ class WorkerLink:
 
     def status_json(self) -> dict:
         return {"online": self.online(), "lastSeen": round(self.last_seen, 3) if self.last_seen else None,
-                "name": self.name, "orca": self.orca, "busy": bool(self.offer and self.offer.state == "claimed"),
-                "jobsDone": self.jobs_done}
+                "name": self.name, "orca": self.orca, "busy": any(o.state == "claimed" for o in self.offers.values()),
+                "jobsDone": self.jobs_done, "templates": self.templates if self.online() else []}
+
+    def hello(self, name: str, orca: str, templates: list) -> None:
+        self.last_seen = time.time()
+        self.name, self.orca = name or self.name, orca or self.orca
+        ok = []
+        for t in templates[:20] if isinstance(templates, list) else []:
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and isinstance(t.get("capacity"), int):
+                ok.append({"id": t["id"][:40], "title": str(t.get("title") or t["id"])[:60], "capacity": max(1, min(200, t["capacity"])),
+                           "maxLen": max(1, min(60, int(t.get("maxLen") or 30))), "hint": str(t.get("hint") or "")[:200]})
+        self.templates = ok
 
     async def poll(self, name: str, orca: str, wait: float) -> Offer | None:
         """Long-poll of the worker: returns a job it now owns, or None after `wait` seconds."""
@@ -64,8 +76,8 @@ class WorkerLink:
         deadline = time.monotonic() + max(0.0, min(wait, POLL_MAX))
         while True:
             self.last_seen = time.time()
-            o = self.offer
-            if o is not None and o.state == "offered":
+            o = next((x for x in self.offers.values() if x.state == "offered"), None)
+            if o is not None:
                 o.state, o.beat = "claimed", time.time()
                 o.claimed.set()
                 return o
@@ -79,10 +91,10 @@ class WorkerLink:
 
     def claimed(self, jid: str) -> Offer:
         """The job the worker is working on – 404 once the hub gave it up (cancelled, timed out): the worker stops."""
-        o = self.offer
-        if o is None or o.id != jid or o.state != "claimed":
+        o = self.offers.get(jid)
+        if o is None or o.state != "claimed":
             raise not_found("Auftrag nicht (mehr) vorhanden.")
-        o.beat = time.time()
+        o.beat = self.last_seen = time.time()      # a busy Mac is online
         return o
 
     def finish(self, jid: str, info: dict) -> None:
@@ -90,10 +102,10 @@ class WorkerLink:
         if o.done is not None and not o.done.done():
             o.done.set_result(info)
 
-    async def run(self, jid: str, files: dict[str, Path], gcode: Path, on_state) -> dict:
+    async def run(self, jid: str, files: dict[str, Path], gcode: Path | None, on_state, kind: str = "slice") -> dict:
         """Offers the job and returns the worker's result.json. WorkerUnavailable when it never takes it or goes quiet."""
-        o = Offer(id=jid, files=files, gcode=gcode, done=asyncio.get_running_loop().create_future())
-        self.offer = o
+        o = Offer(id=jid, files=files, gcode=gcode, kind=kind, done=asyncio.get_running_loop().create_future())
+        self.offers[jid] = o
         self._event().set()
         try:
             try:
@@ -114,5 +126,5 @@ class WorkerLink:
                 self.jobs_done += 1
                 return info
         finally:
-            if self.offer is o:
-                self.offer = None
+            if self.offers.get(jid) is o:
+                del self.offers[jid]

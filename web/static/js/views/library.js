@@ -8,6 +8,7 @@ import { del } from '../api.js';
 import { store, changed, library, putFeature, libraryItem } from '../store.js';
 import { pickAndUpload, libUploads, dismiss as dismissUpload } from '../libupload.js';
 import { accountNavRow } from './account.js';
+import { namesPanel } from './namesplate.js';
 
 const ACTIVE = ['queued', 'linking', 'downloading', 'saving'];
 const L = { filter: '', dismissed: new Set() };
@@ -155,7 +156,7 @@ export function libraryView() {
         name: 'library-q', placeholder: 'Bibliothek durchsuchen', value: L.filter,
         onInput: (v) => { L.filter = v; changed(); }, onSubmit: (v) => { L.filter = v; changed(); },
       })),
-      loading, list),
+      loading, namesPanel(), list),
   };
 }
 

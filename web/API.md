@@ -1227,7 +1227,22 @@ LaunchAgent, baut einen SSH-Tunnel zu `127.0.0.1:8095` auf netzpi und fragt als 
 | `GET /api/slice/worker/{id}/files/{name}` | die Datei (job.json = Manifest wie 16.4, Modell) |
 | `POST /api/slice/worker/{id}/beat` | `{"ok": true}` – 404 = Auftrag aufgegeben (abgebrochen, Zeit um): Orca beenden |
 | `PUT /api/slice/worker/{id}/result.gcode` | G-Code als Body (≤ 1 GB) |
-| `POST /api/slice/worker/{id}/done` | Body = `result.json` von `orca_slice.py` (`ok`, `error`, `seconds`, `filament_g`, `layers`, `warnings`) |
+| `POST /api/slice/worker/{id}/done` | Body = `result.json` von `orca_slice.py` (`ok`, `error`, `seconds`, `filament_g`, `layers`, `warnings`); `retry: true` = Orca auf dem Mac abgestürzt → GitHub |
+| `POST /api/slice/worker/hello` | `{name, orca, templates: [{id, title, capacity, maxLen, hint}]}` – beim Start und alle 5 min |
+
+### 16.8 Platte mit Namen (`POST /api/names-plate`, seit 2026-12-13)
+
+Eine Namensliste → eine volle Platte, jedes Teil mit seinem Namen (graviert). Die Vorlagen (OpenSCAD + feste Teile +
+Slice-Einstellungen) liegen **nur auf dem Mac** (`…/slice-worker/templates/<id>/template.json`, siehe
+`tools/cloudslice/name_plate.py`) – das Repository ist öffentlich, die Giveaway-Motive nicht. Nur wenn der Mac online
+ist und Vorlagen gemeldet hat (`/api/cloud` → `worker.templates`).
+
+- Body `{template, names: ["Lena", "Dr. Anna|Schmidt"]}` („|“ = zweite Zeile). Prüfung: 1…`capacity` Namen, je
+  ≤ `maxLen` Zeichen, nur Buchstaben, Ziffern, Leerzeichen und `. , ' & + ( ) - |`. 202 `{"job": {id, state: running, …}}`.
+- Der Mac (Auftrag `kind: "names"`, Datei `names.json`) rendert je Name nur den Schriftzug als **negatives Teil**
+  (Orca zieht ihn ab – 60 Namen in Sekunden statt ~12 min), legt das 3MF in die Bibliothek und startet `POST /api/slice`
+  mit den Einstellungen der Vorlage; der Slice-Auftrag kommt wieder zum Mac. Objektnamen = Namen (Live: „druckt Lena“).
+- `GET /api/names-plate/{id}` → `{"job": {state: running|done|failed, text, itemId (3MF), sliceJobId}}`.
 
 ## 17. Livestream teilen
 

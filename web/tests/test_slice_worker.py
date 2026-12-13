@@ -152,6 +152,47 @@ class SliceWorkerCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(st, 409)
         self.assertIn("Mac-Slicer", data["error"]["message"])
 
+    async def test_names_plate_is_built_on_the_mac_and_sliced(self):
+        tpl = {"id": "anh", "title": "Anhänger mit Namen", "capacity": 3, "maxLen": 20, "hint": "x"}
+        st, _ = await self.call("POST", "/api/slice/worker/hello", {"name": "Mac", "orca": "2.5.3", "templates": [tpl]})
+        self.assertEqual(st, 200)
+        _, cfg = await self.call("GET", "/api/cloud")
+        self.assertEqual(cfg["worker"]["templates"][0]["id"], "anh")
+        for bad, why in ([["A", "B", "C", "D"], "passen 3"], [['Ro"bert'], "höchstens"], [["Ein wirklich sehr langer Name"], "höchstens"], [[], "mindestens"]):
+            st, data = await self.call("POST", "/api/names-plate", {"template": "anh", "names": bad})
+            self.assertEqual(st, 400, bad)
+            self.assertIn(why, data["error"]["message"])
+        st, data = await self.call("POST", "/api/names-plate", {"template": "anh", "names": ["Lena", "Dr. Anna|Schmidt", " "]})
+        self.assertEqual(st, 202, data)
+        nid = data["job"]["id"]
+        self.assertEqual(data["job"]["count"], 2)
+        st, got = await self.call("GET", "/api/slice/worker/next?wait=5")
+        self.assertEqual((got["job"]["id"], got["job"]["kind"], got["job"]["files"]), (nid, "names", ["names.json"]))
+        r = await self.client.get(f"/api/slice/worker/{nid}/files/names.json", headers=self.h())
+        self.assertEqual(json.loads(await r.read()), {"template": "anh", "names": ["Lena", "Dr. Anna|Schmidt"]})
+        # the Mac builds the plate, puts it into the library and starts the slice job – while the names job still runs
+        iid = await self.upload_model()
+        st, sj = await self.call("POST", "/api/slice", {"itemId": iid, "printerModel": "snapmakerU1", "filaments": FILAMENTS})
+        self.assertEqual(st, 201)
+        self.assertEqual(sj["job"]["where"], "mac")
+        await self.call("POST", f"/api/slice/worker/{nid}/done", {"ok": True, "itemId": iid, "sliceJobId": sj["job"]["id"]})
+        for _ in range(50):
+            _, n = await self.call("GET", f"/api/names-plate/{nid}")
+            if n["job"]["state"] != "running":
+                break
+            await asyncio.sleep(0.1)
+        self.assertEqual((n["job"]["state"], n["job"]["itemId"], n["job"]["sliceJobId"]), ("done", iid, sj["job"]["id"]))
+        self.assertIn("wird geslict", n["job"]["text"])
+        # and the slice job is still offered to the Mac
+        st, got = await self.call("GET", "/api/slice/worker/next?wait=5")
+        self.assertEqual((got["job"]["id"], got["job"]["kind"]), (sj["job"]["id"], "slice"))
+        await self.call("DELETE", f"/api/slice/jobs/{sj['job']['id']}")
+
+    async def test_names_plate_needs_the_mac(self):
+        st, data = await self.call("POST", "/api/names-plate", {"template": "anh", "names": ["Lena"]})
+        self.assertEqual(st, 409)
+        self.assertIn("Mac", data["error"]["message"])
+
     async def test_only_the_owner_may_act_as_worker(self):
         for method, path in [("GET", "/api/slice/worker"), ("GET", "/api/slice/worker/next?wait=0")]:
             st, _ = await self.call(method, path, who=LENA)
