@@ -131,6 +131,14 @@ export function tipsFor(r, F, ctx = null) {
       detail: 'Fast nur senkrechte Wände und flache Deckel – dickere Schichten fallen dort nicht auf und sparen rund 15 % Zeit.',
       applied: (f) => f.quality === 'quick', apply: (f) => { f.quality = 'quick'; } });
   }
+  // Thin flat parts (key rings, signs, coasters): the top over sparse infill sags into dents and glossy spots
+  // (giveaway pendants 2026-12-13) – 25 % gyroid carries it, 6 top layers close it.
+  if (sz <= 6 && (r.topFlat ?? 0) >= 300 && !['fast', 'saving', 'light'].includes(goal)) {
+    out.push({ id: 'thin-flat', title: 'Dünnes, flaches Teil: Oberseite ohne Dellen',
+      detail: `Nur ${sz} mm hoch mit ${r.topFlat} mm² flacher Oberseite: über dünner Füllung sackt sie ein (Dellen, Glanzflecken). 25 % Gyroid trägt sie, 6 Deckschichten schließen sie sauber.`,
+      applied: (f) => f.infillDensity >= 25 && Number(f.options?.top_shell_layers ?? 0) >= 6,
+      apply: (f) => { f.infillDensity = Math.max(25, f.infillDensity); f.infillPattern = 'gyroid'; f.options = { ...f.options, top_shell_layers: '6' }; } });
+  }
   // Smooth flat tops: ironed with values for the filament (server: orcajob.IRONING); never TPU.
   const tpu = (ctx?.types ?? []).some((t) => /^TPU/i.test(t));
   if ((r.topFlat ?? 0) >= 250 && !tpu && !['fast', 'saving', 'light'].includes(goal)) {
