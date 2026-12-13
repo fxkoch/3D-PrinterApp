@@ -6,6 +6,9 @@ plate. Never scales. Runs as a child process (childproc.py) with its own memory 
 Usage: meshcut <params.json>
 params: {"input", "format": "stl"|"obj", "matrix": [9] (orientation chosen on the page, optional), "bed": [x, y, z],
          "outDir", "name", "head": 0…3}
+  + manual cuts (the page's "Zerschneiden"): "cuts": [{"axis": 0|1|2, "at": mm from the low side}],
+    "dowels": true|false, "layFlat": true|false (a piece cut sideways is turned so its cut face lies on the bed)
+  {"mode": "bounds", "input", "format", "matrix"?} → {"size": [x, y, z]}
 stdout: {"plates": [{"file", "pieces", "pins"}], "pieces": n, "pins": n}"""
 from __future__ import annotations
 
@@ -329,6 +332,68 @@ def cylinder(axis, center_uv, c, z0, z1, r, seg=32):
     return tris
 
 
+def _cut(part, axis, pos, dowels):
+    """One planar cut through one piece: (lower, upper, pins) with closed cut faces and dowel holes in both."""
+    plo, phi = bounds(part["tris"])
+    lower, upper, segs = split(part["tris"], axis, pos)
+    polys = loops(segs, axis)
+    lower += cap(polys, axis, pos, True)
+    upper += cap(polys, axis, pos, False)
+    rss_guard(RSS_LIMIT_MB)
+    depth = min(DOWEL_DEPTH, pos - plo[axis] - 1, phi[axis] - pos - 1)
+    lh = [h for h in part["holes"] if bounds(h)[1][axis] <= pos + 0.01]
+    uh = [h for h in part["holes"] if bounds(h)[1][axis] > pos + 0.01]
+    pins = 0
+    if dowels and depth >= 3:
+        for p in dowel_points(polys):
+            lh.append(cylinder(axis, p, pos, -depth, 0.01, DOWEL_R + CLEARANCE))
+            uh.append(cylinder(axis, p, pos, -0.01, depth, DOWEL_R + CLEARANCE))
+            pins += 1
+    faces = part.get("faces", [])
+    return ({"tris": lower, "holes": lh, "faces": faces + [(axis, 1)]},
+            {"tris": upper, "holes": uh, "faces": faces + [(axis, -1)]}, pins)
+
+
+def manual_split(tris, cuts, dowels=True):
+    """The cuts chosen on the page: [{"axis": 0|1|2, "at": mm from the model's low side}] → (pieces, pins, pin length)."""
+    lo, hi = bounds(tris)
+    parts = [{"tris": tris, "holes": [], "faces": []}]
+    pins = 0
+    for c in sorted(cuts, key=lambda c: (int(c["axis"]), float(c["at"]))):
+        axis = int(c["axis"])
+        pos = lo[axis] + float(c["at"])
+        nxt = []
+        for part in parts:
+            plo, phi = bounds(part["tris"])
+            if not plo[axis] + 1 < pos < phi[axis] - 1:
+                nxt.append(part)
+                continue
+            lower, upper, n = _cut(part, axis, pos, dowels)
+            nxt += [lower, upper]
+            pins += n
+        parts = nxt
+    return [p for p in parts if p["tris"]], pins, (2 * DOWEL_DEPTH - 0.8)
+
+
+def _rot(tris, f):
+    return [tuple(f(p) for p in t) for t in tris]
+
+
+def lay_flat(piece):
+    """A piece cut sideways (X or Y) is turned so that cut face lies on the bed: a clean, flat joint without supports
+    and round dowel holes. A piece that already stands on a horizontal cut face, or was cut only horizontally,
+    keeps its orientation (its original bottom is usually made for the bed)."""
+    faces = piece.get("faces", [])
+    if (2, -1) in faces:
+        return piece
+    side = next(((a, s) for a, s in faces if a != 2), None)
+    if side is None:
+        return piece
+    f = {(0, 1): lambda p: (p[2], p[1], -p[0]), (0, -1): lambda p: (-p[2], p[1], p[0]),
+         (1, 1): lambda p: (p[0], p[2], -p[1]), (1, -1): lambda p: (p[0], -p[2], p[1])}[side]
+    return {**piece, "tris": _rot(piece["tris"], f), "holes": [_rot(h, f) for h in piece["holes"]]}
+
+
 def auto_split(tris, bed):
     """Pieces [{tris, holes: [cylinder tris]}] and the number of dowel pins."""
     usable = (bed[0] - 10, bed[1] - 10, bed[2] - 2)
@@ -470,11 +535,23 @@ def color_layers(params: dict) -> dict:
 def run(params: dict) -> dict:
     if params.get("changes") is not None:
         return color_layers(params)
-    bed = params["bed"]
     tris = load(params)
     if not tris:
         raise ValueError("Das Modell enthält keine Dreiecke.")
-    pieces, pins, pin_len = auto_split(tris, bed)
+    if params.get("mode") == "bounds":
+        lo, hi = bounds(tris)
+        return {"size": [round(hi[k] - lo[k], 2) for k in range(3)], "triangles": len(tris)}
+    bed = params["bed"]
+    if params.get("cuts"):
+        pieces, pins, pin_len = manual_split(tris, params["cuts"], bool(params.get("dowels", True)))
+        if params.get("layFlat", True):
+            pieces = [lay_flat(p) for p in pieces]
+        for p in pieces:
+            lo, hi = bounds(p["tris"])
+            if hi[0] - lo[0] > bed[0] - 10 or hi[1] - lo[1] > bed[1] - 10 or hi[2] - lo[2] > bed[2] - 2:
+                raise ValueError("Ein Teil ist noch zu groß für das Druckbett – bitte noch einmal schneiden.")
+    else:
+        pieces, pins, pin_len = auto_split(tris, bed)
     head, name = int(params.get("head", 0)), str(params.get("name") or "Modell")
     items = []
     for i, p in enumerate(pieces):

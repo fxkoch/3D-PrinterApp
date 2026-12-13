@@ -67,9 +67,20 @@ async def split_item(request: web.Request) -> web.Response:
     body = await json_body(request)
     if it["kind"] != "model" or it["format"] not in ("stl", "obj"):
         raise ApiError(409, "unsupported", "Teilen geht nur mit STL- oder OBJ-Modellen.")
-    bed = BEDS.get(body.get("printerModel"))
+    bed = BEDS.get(body.get("printerModel") or "snapmakerU1")
     if bed is None:
         raise invalid("Unbekannter Drucker.", "printerModel")
+    # "Zerschneiden" on the page: the cuts chosen there, otherwise the automatic split of a model that is too large
+    cuts = body.get("cuts")
+    if cuts is not None:
+        if not isinstance(cuts, list) or not 1 <= len(cuts) <= 3 or any(
+                not isinstance(c, dict) or c.get("axis") not in ("x", "y", "z") or isinstance(c.get("at"), bool)
+                or not isinstance(c.get("at"), (int, float)) or not math.isfinite(c["at"]) or not 0 < c["at"] < 2000
+                for c in cuts):
+            raise invalid("Ungültige Schnitte (1 bis 3, je Achse und Position in mm).", "cuts")
+        cuts = [{"axis": "xyz".index(c["axis"]), "at": float(c["at"])} for c in cuts]
+    if not isinstance(body.get("dowels", True), bool) or not isinstance(body.get("layFlat", True), bool):
+        raise invalid("Ungültiger Wert.", "dowels")
     m = body.get("matrix")
     if m is not None and (not isinstance(m, list) or len(m) != 9 or any(
             isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > 10 for v in m)):
@@ -85,7 +96,9 @@ async def split_item(request: web.Request) -> web.Response:
         with lib.using(it["id"], "Teilen"):
             params = work / "cut.json"
             params.write_text(json.dumps({"input": str(lib.path_of(it)), "format": it["format"], "matrix": m, "bed": bed,
-                                          "outDir": str(work), "name": it["name"], "head": head}, ensure_ascii=False))
+                                          "outDir": str(work), "name": it["name"], "head": head, "cuts": cuts,
+                                          "dowels": body.get("dowels", True), "layFlat": body.get("layFlat", True)},
+                                         ensure_ascii=False))
             try:
                 out = await childproc.run("meshcut", "cloud.meshcut", [str(params)], timeout=900)
                 result = json.loads(out.strip().splitlines()[-1])
@@ -102,6 +115,27 @@ async def split_item(request: web.Request) -> web.Response:
         shutil.rmtree(work, ignore_errors=True)
     lib.emit()
     return web.json_response({"items": [lib.item_json(x) for x in items], "pieces": result["pieces"], "pins": result["pins"]})
+
+
+async def item_size(request: web.Request) -> web.Response:
+    """Outer size of an STL/OBJ model in mm (for "Zerschneiden": where the cuts can go). Child process like the cut."""
+    lib = request.app[LIBRARY]
+    it = lib.get(request.match_info["id"])
+    if it["kind"] != "model" or it["format"] not in ("stl", "obj"):
+        raise ApiError(409, "unsupported", "Zerschneiden geht nur mit STL- oder OBJ-Modellen.")
+    work = lib.incoming("")
+    work.mkdir(mode=0o700)
+    try:
+        params = work / "size.json"
+        params.write_text(json.dumps({"mode": "bounds", "input": str(lib.path_of(it)), "format": it["format"]}))
+        try:
+            out = await childproc.run("meshcut", "cloud.meshcut", [str(params)], timeout=300)
+            result = json.loads(out.strip().splitlines()[-1])
+        except childproc.ChildError as e:
+            raise ApiError(422, "unreadable", f"Modell nicht lesbar: {e}") from None
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return web.json_response(result)
 
 
 async def put_cover(request: web.Request) -> web.Response:
@@ -285,3 +319,4 @@ def setup(app: web.Application) -> None:
     r.add_post(f"/api/library/{ITEM}/check", check_item)
     r.add_post(f"/api/library/{ITEM}/send", send_item)
     r.add_post(f"/api/library/{ITEM}/split", split_item)
+    r.add_get(f"/api/library/{ITEM}/size", item_size)

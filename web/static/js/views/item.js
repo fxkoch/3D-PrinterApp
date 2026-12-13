@@ -1,6 +1,7 @@
 // Library item sheet (DESIGN.md 3.15, API.md 15.4): picture, facts, slice (models/projects) or send to a printer
 // (G-code / sliced projects), download, rename, delete.
 
+import { openCut } from './cut.js';
 import { gcodePreviewPanel } from './gcodepreview.js';
 import { h, icon, morph } from '../dom.js';
 import * as ui from '../ui.js';
@@ -110,6 +111,10 @@ export function openItem(id, { onClose }) {
       parts.push(ui.button('Slicen', { iconName: 'slice', prominent: true, size: 'large', wide: true, disabled: busy || !ready, onClick: () => { location.hash = `#/bibliothek/${id}/slicen`; } }));
       parts.push(h('p', { class: 't-caption secondary' }, `Mit dem echten OrcaSlicer – ${cloud?.worker?.online ? 'auf deinem Mac' : 'in der Cloud (GitHub)'}. Für Bambu-Drucker in Bambu Studio slicen.`));
       if (cloud && !ready) parts.push(h('div', null, ui.plain('Profi-Slicing einrichten …', { cls: 't-subheadline', onClick: () => { location.hash = '#/einstellungen/profi-slicing'; } })));
+      if (item.kind === 'model' && (item.format === 'stl' || item.format === 'obj')) {
+        // in pieces with dowels, e.g. too large, or to print parts in other colours (views/cut.js)
+        parts.push(h('div', null, ui.plain('Zerschneiden …', { iconName: 'grid', cls: 't-subheadline', disabled: busy, onClick: () => openCut(item) })));
+      }
     } else if (isSendable(item)) {
       parts.push(ui.button('An Drucker senden', { iconName: 'printer-fill', prominent: true, size: 'large', wide: true, disabled: busy, onClick: () => sendItem(item) }));
     }

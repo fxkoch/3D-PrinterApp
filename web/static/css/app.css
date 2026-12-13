@@ -670,3 +670,15 @@ a.row { color: var(--label); }
 .fp-color.on { outline: 2.5px solid var(--accent); outline-offset: 2px; }
 .fp-custom { background: conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935); color: #fff; }
 .fp-custom input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+/* Zerschneiden (views/cut.js): two small views with the cut lines, one panel per cut */
+.cut-views { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; align-items: flex-end; }
+.cut-view { margin: 0; flex: 1 1 140px; max-width: 220px; text-align: center; }
+.cut-view svg { width: 100%; height: auto; display: block; }
+.cut-view figcaption { font-size: 11px; line-height: 13px; color: var(--label-2); margin-top: 2px; }
+.cut-box { fill: var(--fill-2); stroke: var(--label-2); stroke-width: 1; }
+.cut-line { stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; }
+.cut-count { flex-basis: 100%; text-align: center; margin: 0; }
+.cut-row { display: flex; flex-direction: column; gap: 8px; }
+.cut-slider { display: flex; align-items: center; gap: 8px; }
+.cut-slider input[type=range] { flex: 1 1 auto; accent-color: var(--accent); }
