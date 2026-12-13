@@ -226,15 +226,21 @@ class Runtime:
                             self.est_total = t
                 self.hub.spawn(fetch(s.fileName))
         if self.start_offset is None and (s.currentLayer or 0) >= 1 and s.progress > 0:
-            if s.progress < 0.03:
+            kept = self.hub.recall_eta(self.conn.id, s.fileName, s.printDuration) if hasattr(self.hub, "recall_eta") else None
+            if kept is not None:
+                # MakerSlice restarted during this print: what was measured at its start still holds
+                self.start_offset, self.learnable = kept["startOffset"], kept["learnable"]
+            elif s.progress < 0.03:
                 self.start_offset = s.printDuration      # print time spent before the first layer
                 self.learnable = True
             else:
-                # first seen mid-print (MakerSlice restarted): start-up estimated back, nothing learned from it
-                learned = self.hub.pace_factor(self.conn.id) if hasattr(self.hub, "pace_factor") else 1.0
-                self.start_offset = max(0.0, s.printDuration - (self.est_total or 0) * s.progress * learned) \
-                    if self.est_total else None
+                # first seen mid-print: the usual start-up, NOT "whatever makes the pace 1.0" – that hid a print
+                # running 1.5× slower than the slicer said behind 2 h of "start-up" (2026-12-13). Nothing learned.
+                usual = (self.hub.start_up_seconds(self.conn.id) if hasattr(self.hub, "start_up_seconds") else None) or 600
+                self.start_offset = min(s.printDuration, usual)
                 self.learnable = False
+            if hasattr(self.hub, "remember_eta"):
+                self.hub.remember_eta(self.conn.id, s.fileName, self.start_offset, self.learnable, s.printDuration)
         eta = self.eta(s)
         if eta is not None:
             s.reportedRemainingSeconds = eta
@@ -584,6 +590,30 @@ class PrinterHub:
         if pid in self.runtimes:
             self.log("info", f"Tempo gelernt: Druck dauerte {ratio:.0%} der Slicer-Schätzung, Vorbereitung "
                              f"{start_up / 60:.0f} min", self.runtimes[pid].conn)
+
+    # what _track_eta measured at the start of the running print, kept across restarts of the service (deploys)
+    def remember_eta(self, pid: str, file: str, start_offset: float, learnable: bool, print_duration: float) -> None:
+        data = self.__dict__.setdefault("eta_kept", self._load_json("eta.json"))
+        data[pid] = {"file": file, "startOffset": round(start_offset, 1), "learnable": learnable,
+                     "seen": round(print_duration, 1)}
+        with contextlib.suppress(OSError):
+            (self.store.path.parent / "eta.json").write_text(json.dumps(data))
+
+    def recall_eta(self, pid: str, file: str, print_duration: float) -> dict | None:
+        """The kept start of this print – only for the same file and a print time that went on (not a new print)."""
+        k = self.__dict__.setdefault("eta_kept", self._load_json("eta.json")).get(pid)
+        if not isinstance(k, dict) or k.get("file") != file or not isinstance(k.get("startOffset"), (int, float)):
+            return None
+        if print_duration + 1 < float(k.get("seen") or 0):
+            return None
+        return {"startOffset": float(k["startOffset"]), "learnable": bool(k.get("learnable"))}
+
+    def _load_json(self, name: str) -> dict:
+        try:
+            raw = json.loads((self.store.path.parent / name).read_text())
+            return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
     def _load_pace(self) -> dict:
         try:

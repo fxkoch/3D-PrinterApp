@@ -284,6 +284,45 @@ class EtaTests(unittest.TestCase):
         fast = NS(est_total=8 * 3600.0, start_offset=900.0, hub=NS(pace_factor=lambda pid: 0.9), conn=NS(id="p"))
         self.assertAlmostEqual(Runtime.eta(fast, NS(progress=0.01, printDuration=960)) / 3600, 7.13, delta=0.05)
 
+    def test_restart_mid_print_keeps_the_real_pace(self):
+        """2026-12-13: test plate, slicer 672 min, at 39 % after 6.5 h – 1.5× slower. After a restart the start-up was
+        estimated back as 2.2 h and the pace looked like 1.0: 6.8 h left instead of ~10."""
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub, Runtime
+        with tempfile.TemporaryDirectory() as d:
+            def hub_():
+                return PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),
+                                  allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+
+            def runtime(hub):
+                rt = NS(est_file="plate.gcode", est_total=672 * 60.0, start_offset=None, learnable=False, hub=hub,
+                        conn=NS(id="p"), driver=NS(), status=None)
+                rt.eta = lambda s: Runtime.eta(rt, s)
+                return rt
+            hub = hub_()
+            rt = runtime(hub)
+            st = lambda p, t: NS(is_active=True, fileName="plate.gcode", currentLayer=5, progress=p, printDuration=t,
+                                 state="printing", reportedRemainingSeconds=None)
+            Runtime._track_eta(rt, st(0.01, 650))               # seen from the start: start-up 650 s, learnable
+            self.assertEqual((rt.start_offset, rt.learnable), (650, True))
+            # MakerSlice restarts (deploy) at 39 %: a new hub and runtime, the kept start comes back
+            hub2 = hub_()
+            rt2 = runtime(hub2)
+            s = st(0.39, 23516)
+            Runtime._track_eta(rt2, s)
+            self.assertEqual((rt2.start_offset, rt2.learnable), (650, True))
+            self.assertAlmostEqual(s.reportedRemainingSeconds / 3600, 9.9, delta=0.3)
+            # never seen before (no kept start): the usual start-up, not "whatever makes the pace 1.0"
+            rt3 = runtime(hub_())
+            rt3.est_file = "other.gcode"
+            s3 = NS(**{**vars(s), "fileName": "other.gcode"})
+            Runtime._track_eta(rt3, s3)
+            self.assertEqual((rt3.start_offset, rt3.learnable), (600, False))
+            self.assertGreater(s3.reportedRemainingSeconds / 3600, 9.5)
+            # the same file printed again from the start is a new print – the kept start does not apply
+            self.assertIsNone(hub2.recall_eta("p", "plate.gcode", 100))
+
 
 class DefectTests(unittest.TestCase):
     def test_camera_ai_texts_and_status(self):
