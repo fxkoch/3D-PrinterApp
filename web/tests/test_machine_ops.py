@@ -465,3 +465,17 @@ class EditDuringCommandTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApiError) as e:
             PrinterHub._refuse_while_running(rt, "Bearbeiten")
         self.assertIn("Kalibrieren", str(e.exception))
+
+
+class QuietEtaTests(unittest.TestCase):
+    def test_quiet_mode_counts_before_the_real_pace_is_known(self):
+        from makerslice_web.hub import Runtime
+        rt = Runtime.__new__(Runtime)
+        rt.conn = NS(id="p1"); rt.hub = NS(quiet={"p1": "full"}, pace_factor=lambda pid: 1.0, start_up_seconds=lambda pid: 600)
+        rt.est_total, rt.start_offset = 222 * 60, None
+        s = NS(progress=0.0, printDuration=60.0, speedPercent=100.0)
+        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.4 + 540, delta=1, msg="quiet on, not yet applied: 1.4×")
+        rt.hub.quiet = {}
+        self.assertAlmostEqual(rt.eta(s), 222 * 60 + 540, delta=1)
+        s.speedPercent = 50.0
+        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.4 + 540, delta=1, msg="speed set on the display")

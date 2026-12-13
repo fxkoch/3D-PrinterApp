@@ -315,23 +315,33 @@ class Runtime:
         second = (s.printDuration - half[0]) / ((1 - half[1]) * est) if half[1] < 1 else first
         return abs(first / second - 1) < 0.2 if second > 0 else False
 
+    def speed_slowdown(self, s: PrinterStatus) -> float:
+        """How much longer than the slicer's time at the speed set on the printer (or the quiet mode about to set it):
+        at 50 % the U1 took 1.4× (2026-12-12, 36 pendants) – heating, tool changes and accelerations do not slow down."""
+        speed = getattr(s, "speedPercent", None) or 100.0
+        hub, conn = getattr(self, "hub", None), getattr(self, "conn", None)
+        if speed >= 99.5 and hub is not None and conn is not None and (getattr(hub, "quiet", None) or {}).get(conn.id) == "full":
+            speed = 50.0                                    # quiet mode on, applied from layer 1 on (enforce_quiet)
+        return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.4 if speed < 99.5 else 1.0
+
     def eta(self, s: PrinterStatus) -> float | None:
         est, p = self.est_total, max(0.0, min(1.0, s.progress))
         if not est:
             return None
+        slow = Runtime.speed_slowdown(self, s)
         if p <= 0 or self.start_offset is None:
             # still preparing (heating, bed mesh, flow calibration): the slicer's time plus the usual start-up left
             learned = self.hub.pace_factor(self.conn.id) if hasattr(self.hub, "pace_factor") else 1.0
             usual = (self.hub.start_up_seconds(self.conn.id) if hasattr(self.hub, "start_up_seconds") else None) or 600
-            return est * (1 - p) * learned + max(0.0, usual - s.printDuration)
+            return est * (1 - p) * learned * slow + max(0.0, usual - s.printDuration)
         # learned from the last finished prints of this printer (median of real / estimated), 1.0 without history
         learned = self.hub.pace_factor(self.conn.id) if hasattr(self, "hub") and hasattr(self.hub, "pace_factor") else 1.0
-        rem = est * (1 - p) * learned
+        rem = est * (1 - p) * learned * slow
         if self.start_offset is not None and p >= 0.02:
             done = s.printDuration - self.start_offset
             pace = max(0.6, min(1.6, done / (est * p))) if est * p > 0 else 1.0
             w = min(1.0, p / 0.3)                           # trust the real pace more the further the print is
-            rem = est * (1 - p) * (learned * (1 - w) + pace * w)
+            rem = est * (1 - p) * (learned * slow * (1 - w) + pace * w)
         recent = self.recent_pace(s) if hasattr(self, "recent_pace") else None
         if recent is not None:
             rem = est * (1 - p) * recent                    # the pace right now (quiet/normal, speed changes)
