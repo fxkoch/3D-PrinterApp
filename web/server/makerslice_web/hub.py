@@ -246,16 +246,22 @@ class Runtime:
             self.est_file = self.est_total = self.start_offset = None
             self.eta_marks, self.eta_half = [], None
             return
-        if s.fileName != self.est_file:
+        new_file = s.fileName != self.est_file
+        if new_file:
             self.est_file, self.est_total, self.start_offset = s.fileName, None, None
             self.eta_marks, self.eta_half = [], None
-            if hasattr(self.driver, "file_estimate"):
-                async def fetch(name: str) -> None:
-                    with contextlib.suppress(Exception):
-                        t = await asyncio.wait_for(self.driver.file_estimate(name), 15)
-                        if self.est_file == name:
-                            self.est_total = t
-                self.hub.spawn(fetch(s.fileName))
+        # fetch the slicer's estimate – again every 30 s while it is missing (the printer may not answer right after
+        # a start or a MakerSlice restart; one failed try left the page at "0 min" for the whole print, 2026-12-14)
+        if (self.est_total is None and hasattr(self.driver, "file_estimate")
+                and (new_file or time.monotonic() - getattr(self, "est_try", 0.0) >= 30)):
+            self.est_try = time.monotonic()
+
+            async def fetch(name: str) -> None:
+                with contextlib.suppress(Exception):
+                    t = await asyncio.wait_for(self.driver.file_estimate(name), 15)
+                    if self.est_file == name:
+                        self.est_total = t
+            self.hub.spawn(fetch(s.fileName))
         if self.start_offset is None and (s.currentLayer or 0) >= 1 and s.progress > 0:
             kept = self.hub.recall_eta(self.conn.id, s.fileName, s.printDuration) if hasattr(self.hub, "recall_eta") else None
             if kept is not None:
