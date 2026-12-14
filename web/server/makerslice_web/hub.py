@@ -323,12 +323,12 @@ class Runtime:
 
     def speed_slowdown(self, s: PrinterStatus) -> float:
         """How much longer than the slicer's time at the speed set on the printer (or the quiet mode about to set it):
-        at 50 % the U1 took 1.4× (2026-12-12, 36 pendants) – heating, tool changes and accelerations do not slow down."""
+        at 50 % the U1 took 1.62× (2026-12-14, night plate: 361 min for 222 estimated) – heating, tool changes and accelerations do not slow down."""
         speed = getattr(s, "speedPercent", None) or 100.0
         hub, conn = getattr(self, "hub", None), getattr(self, "conn", None)
         if speed >= 99.5 and hub is not None and conn is not None and (getattr(hub, "quiet", None) or {}).get(conn.id) == "full":
             speed = 50.0                                    # quiet mode on, applied from layer 1 on (enforce_quiet)
-        return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.4 if speed < 99.5 else 1.0
+        return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.62 if speed < 99.5 else 1.0
 
     def eta(self, s: PrinterStatus) -> float | None:
         est, p = self.est_total, max(0.0, min(1.0, s.progress))

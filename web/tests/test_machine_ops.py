@@ -474,8 +474,8 @@ class QuietEtaTests(unittest.TestCase):
         rt.conn = NS(id="p1"); rt.hub = NS(quiet={"p1": "full"}, pace_factor=lambda pid: 1.0, start_up_seconds=lambda pid: 600)
         rt.est_total, rt.start_offset = 222 * 60, None
         s = NS(progress=0.0, printDuration=60.0, speedPercent=100.0)
-        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.4 + 540, delta=1, msg="quiet on, not yet applied: 1.4×")
+        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.62 + 540, delta=1, msg="quiet on, not yet applied: 1.62×")
         rt.hub.quiet = {}
         self.assertAlmostEqual(rt.eta(s), 222 * 60 + 540, delta=1)
         s.speedPercent = 50.0
-        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.4 + 540, delta=1, msg="speed set on the display")
+        self.assertAlmostEqual(rt.eta(s), 222 * 60 * 1.62 + 540, delta=1, msg="speed set on the display")
