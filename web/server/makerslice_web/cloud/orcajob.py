@@ -389,7 +389,7 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
 TOP_SPEED = {"PLA": 150, "PETG": 100, "ASA": 120, "ABS": 120, "TPU": 40, "PA": 80, "PC": 80}
 # Ironing per material: flow, speed, line spacing (guides: 8–12 % flow, 0.1 mm spacing, 15–30 mm/s for PLA/PETG on a
 # 0.4 mm nozzle – printago.io, stacksheriff.com). PETG smears and picks up residue when ironed fast: slow, topmost only.
-IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("10%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
+IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("15%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
            "ABS": ("10%", "25", "0.1"), "PA": ("8%", "20", "0.1"), "PC": ("8%", "20", "0.1")}
 
 
@@ -432,6 +432,22 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process.setdefault("ironing_flow", flow)
         process.setdefault("ironing_speed", speed)
         process.setdefault("ironing_spacing", spacing)
+    # PETG mit Bügeln („Glättung“), getestet an den Giveaways 14./15.12.: die Oberseite schnell gedruckt hatte Lücken,
+    # die das Bügeln nicht schloss („Fingerabdruck“-Wellen) – Oberseite höchstens 40 mm/s, Bügeln 15 %. Auf der glatten
+    # PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s, 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
+    ironing_on = ((s.get("options") or {}).get("ironing_type") or process.get("ironing_type") or "no ironing") != "no ironing"
+    if ironing_on and "PETG" in fams.values():
+        process["top_surface_speed"] = _slower(process.get("top_surface_speed"), 40)
+        applied.append("PETG geglättet: Oberseite max. 40 mm/s, Bügeln 15 % (geschlossene, glatte Fläche)")
+        if s.get("plateType") == "High Temp Plate":
+            process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 25)
+            process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
+            process.setdefault("initial_layer_line_width", "0.5")
+            process.setdefault("bottom_surface_pattern", "concentric")
+            bed = min(80, PLATE_MAX_BED.get("High Temp Plate") or 80)
+            for i in fams:
+                per[i].update({k: str(bed) for k in BED_KEYS})
+            applied.append(f"PETG geglättet auf glatter PEI: Sichtseite 25 mm/s, Bahnen 0,5 mm, konzentrisch, Bett {bed} °C")
     if "TPU" in fams.values():
         process["ironing_type"] = "no ironing"
         process["sparse_infill_pattern"] = "gyroid"            # flexible: gyroid gives evenly

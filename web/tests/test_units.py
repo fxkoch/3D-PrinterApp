@@ -450,3 +450,21 @@ class HeadMapTests(unittest.TestCase):
         bad = PrinterStatus()
         bad.apply_moonraker({"print_task_config": {"extruder_map_table": [0, 9, 0, 3]}})
         self.assertIsNone(bad.headMap)
+
+
+class PetgSmoothingTests(unittest.TestCase):
+    def test_petg_ironing_on_smooth_plate_gets_the_tested_package(self):
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"}}
+        process, per, applied, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
+        self.assertEqual(process["top_surface_speed"], "40")
+        self.assertEqual(process["ironing_flow"], "15%")
+        self.assertEqual(process["initial_layer_speed"], "25")
+        self.assertEqual(process["initial_layer_line_width"], "0.5")
+        self.assertEqual(per[0]["hot_plate_temp"], "80")
+    def test_without_ironing_nothing_changes(self):
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
+        process, per, _, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
+        self.assertNotEqual(process.get("top_surface_speed"), "40")
+        self.assertEqual(per[0]["hot_plate_temp"], "75")
