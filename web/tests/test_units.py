@@ -457,8 +457,9 @@ class PetgSmoothingTests(unittest.TestCase):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"}}
         process, per, applied, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
-        self.assertEqual(process["top_surface_speed"], "40")
-        self.assertEqual(process["ironing_flow"], "15%")
+        self.assertEqual(process["top_surface_speed"], "80")
+        self.assertEqual(process["ironing_flow"], "10%")
+        self.assertEqual(process["ironing_speed"], "20")
         self.assertEqual(process["initial_layer_speed"], "25")
         self.assertEqual(process["initial_layer_line_width"], "0.5")
         self.assertEqual(per[0]["hot_plate_temp"], "80")
@@ -466,5 +467,5 @@ class PetgSmoothingTests(unittest.TestCase):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
         process, per, _, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
-        self.assertNotEqual(process.get("top_surface_speed"), "40")
+        self.assertNotEqual(process.get("top_surface_speed"), "80")
         self.assertEqual(per[0]["hot_plate_temp"], "75")

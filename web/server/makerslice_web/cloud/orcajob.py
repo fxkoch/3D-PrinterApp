@@ -389,7 +389,7 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
 TOP_SPEED = {"PLA": 150, "PETG": 100, "ASA": 120, "ABS": 120, "TPU": 40, "PA": 80, "PC": 80}
 # Ironing per material: flow, speed, line spacing (guides: 8–12 % flow, 0.1 mm spacing, 15–30 mm/s for PLA/PETG on a
 # 0.4 mm nozzle – printago.io, stacksheriff.com). PETG smears and picks up residue when ironed fast: slow, topmost only.
-IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("15%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
+IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("10%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
            "ABS": ("10%", "25", "0.1"), "PA": ("8%", "20", "0.1"), "PC": ("8%", "20", "0.1")}
 
 
@@ -432,13 +432,14 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process.setdefault("ironing_flow", flow)
         process.setdefault("ironing_speed", speed)
         process.setdefault("ironing_spacing", spacing)
-    # PETG mit Bügeln („Glättung“), getestet an den Giveaways 14./15.12.: die Oberseite schnell gedruckt hatte Lücken,
-    # die das Bügeln nicht schloss („Fingerabdruck“-Wellen) – Oberseite höchstens 40 mm/s, Bügeln 15 %. Auf der glatten
-    # PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s, 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
+    # PETG mit Bügeln („Glättung“), getestet an den Giveaways 13.–15.12.: am glattesten wurde die Oberseite mit 80 mm/s
+    # und Bügeln 10 % / 20 mm/s / 0,1 mm (zweimal vorn im Vergleich). Langsamer (40 mm/s) mit 15 % schob das zu viele
+    # Material zu „Fingerabdruck“-Wellen. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
+    # 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
     ironing_on = ((s.get("options") or {}).get("ironing_type") or process.get("ironing_type") or "no ironing") != "no ironing"
     if ironing_on and "PETG" in fams.values():
-        process["top_surface_speed"] = _slower(process.get("top_surface_speed"), 40)
-        applied.append("PETG geglättet: Oberseite max. 40 mm/s, Bügeln 15 % (geschlossene, glatte Fläche)")
+        process["top_surface_speed"] = _slower(process.get("top_surface_speed"), 80)
+        applied.append("PETG geglättet: Oberseite max. 80 mm/s, Bügeln 10 % mit 20 mm/s (glatte Fläche ohne Wellen)")
         if s.get("plateType") == "High Temp Plate":
             process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 25)
             process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
