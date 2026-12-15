@@ -328,7 +328,7 @@ class Runtime:
         hub, conn = getattr(self, "hub", None), getattr(self, "conn", None)
         if speed >= 99.5 and hub is not None and conn is not None and (getattr(hub, "quiet", None) or {}).get(conn.id) == "full":
             speed = 50.0                                    # quiet mode on, applied from layer 1 on (enforce_quiet)
-        return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.62 if speed < 99.5 else 1.0
+        return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.78 if speed < 99.5 else 1.0   # 50 %: 1,62× / 1,77× gemessen (14./15.12.)
 
     def eta(self, s: PrinterStatus) -> float | None:
         est, p = self.est_total, max(0.0, min(1.0, s.progress))
