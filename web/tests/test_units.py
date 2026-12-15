@@ -463,9 +463,27 @@ class PetgSmoothingTests(unittest.TestCase):
         self.assertEqual(process["initial_layer_speed"], "25")
         self.assertEqual(process["initial_layer_line_width"], "0.5")
         self.assertEqual(per[0]["hot_plate_temp"], "80")
-    def test_without_ironing_nothing_changes(self):
+    def test_without_ironing_only_the_bed_side_package(self):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
         process, per, _, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
         self.assertNotEqual(process.get("top_surface_speed"), "80")
+        self.assertEqual(process["initial_layer_speed"], "25")
+        self.assertEqual(process["bottom_surface_pattern"], "concentric")
+        self.assertEqual(per[0]["hot_plate_temp"], "80")
+    def test_fast_purpose_and_other_plates_keep_their_first_layer(self):
+        from makerslice_web.cloud import orcajob
+        fast = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "purpose": "fast"}
+        process, per, _, _ = orcajob.material_tips(fast, [{"type": "PETG", "color": "#222222"}], [0])
+        self.assertNotIn("bottom_surface_pattern", process)
         self.assertEqual(per[0]["hot_plate_temp"], "75")
+        textured = {"plateType": "Textured PEI Plate", "printerModel": "snapmakerU1"}
+        process, _, _, _ = orcajob.material_tips(textured, [{"type": "PETG", "color": "#222222"}], [0])
+        self.assertNotIn("bottom_surface_pattern", process)
+    def test_glow_hints(self):
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
+        _, _, _, hints = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"},
+                                                   {"type": "PLA-Glow", "color": "#39FF14"}], [0, 1])
+        self.assertTrue(any("mindestens 1 mm" in h for h in hints))
+        self.assertTrue(any("Hinterschnitt" in h for h in hints))

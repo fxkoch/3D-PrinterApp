@@ -379,6 +379,14 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
                          "PEI-Schicht beschädigen kann. Nicht mit dem Schaber arbeiten, Platte zum Lösen biegen.")
     if any("CF" in t for t in types):
         hints.append("Carbonfaser-Filament nur mit gehärteter Düse drucken – Messingdüsen verschleißen schnell.")
+    if "PLA-GLOW" in types:
+        # Giveaways 12.–15.12.: Glow-Einlagen in schwarzem PETG – 0,6 mm leuchteten schwach, seitdem 1,2 mm;
+        # PLA und PETG verkleben kaum, gehalten hat ein 0,3 mm breiterer Hinterschnitt-Flansch hinter der Sichtfläche.
+        hints.append("Glow-PLA leuchtet umso heller, je dicker es ist – Glow-Flächen mindestens 1 mm dick planen. Es ist "
+                     "leicht abrasiv (gehärtete Düse schont die Messingdüse).")
+        if any(t.startswith("PETG") for t in types):
+            hints.append("Glow-PLA und PETG verkleben kaum: Einlagen formschlüssig einbetten (Hinterschnitt), nicht nur "
+                         "aufeinander drucken.")
     if any(t.startswith("TPU") for t in types):
         hints.append("TPU langsam drucken und möglichst von Hand laden, nicht über den ACE.")
     surface_and_purpose(s, filaments, used, process, per, applied, hints)
@@ -437,18 +445,22 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
     # Material zu „Fingerabdruck“-Wellen. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
     # 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
     ironing_on = ((s.get("options") or {}).get("ironing_type") or process.get("ironing_type") or "no ironing") != "no ironing"
-    if ironing_on and "PETG" in fams.values():
+    petg = "PETG" in fams.values()
+    if ironing_on and petg:
         process["top_surface_speed"] = _slower(process.get("top_surface_speed"), 80)
         applied.append("PETG geglättet: Oberseite max. 80 mm/s, Bügeln 10 % mit 20 mm/s (glatte Fläche ohne Wellen)")
-        if s.get("plateType") == "High Temp Plate":
-            process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 25)
-            process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
-            process.setdefault("initial_layer_line_width", "0.5")
-            process.setdefault("bottom_surface_pattern", "concentric")
-            bed = min(80, PLATE_MAX_BED.get("High Temp Plate") or 80)
-            for i in fams:
-                per[i].update({k: str(bed) for k in BED_KEYS})
-            applied.append(f"PETG geglättet auf glatter PEI: Sichtseite 25 mm/s, Bahnen 0,5 mm, konzentrisch, Bett {bed} °C")
+    # Die Bettseite gilt für jeden PETG-Druck auf glatter PEI, nicht nur mit Bügeln (15.12.: Schrift-Sichtseiten von
+    # Puzzle und Anhänger „sehr gut“). Nur „schnell“ / „sparsam“ behalten die schnellere erste Schicht.
+    if petg and s.get("plateType") == "High Temp Plate" and purpose not in ("fast", "saving"):
+        process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 25)
+        process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
+        process.setdefault("initial_layer_line_width", "0.5")
+        process.setdefault("bottom_surface_pattern", "concentric")
+        bed = min(80, PLATE_MAX_BED.get("High Temp Plate") or 80)
+        for i in fams:
+            per[i].update({k: str(bed) for k in BED_KEYS})
+        applied.append(f"PETG auf glatter PEI: glänzende Unterseite – erste Schicht 25 mm/s, Bahnen 0,5 mm, konzentrisch, "
+                       f"Bett {bed} °C")
     if "TPU" in fams.values():
         process["ironing_type"] = "no ironing"
         process["sparse_infill_pattern"] = "gyroid"            # flexible: gyroid gives evenly
