@@ -4,7 +4,7 @@ import { h } from './dom.js';
 import * as ui from './ui.js';
 import { get, post } from './api.js';
 import { store, putState, changed } from './store.js';
-import { tempPair } from './format.js';
+import { tempPair, printCost } from './format.js';
 
 const pending = {};   // printerId -> verb of a command sent from this page
 
@@ -92,7 +92,7 @@ export async function confirmStartFile(printer, file) {
   }
   const ok = await ui.alertDialog({
     title: `„${file.name}“ drucken?`,
-    message: 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?',
+    message: `${r?.printCost ? `${printCost(r.printCost)}. ` : ''}Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?`,
     build: pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
       choices.map((c) => h('div', { class: 'prow tight' },
         h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),

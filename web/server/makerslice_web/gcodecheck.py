@@ -62,11 +62,30 @@ def stacked(objs: list[dict], share: float = 0.6) -> list[str]:
     return warnings
 
 
+def parts(objs: list[dict], share: float = 0.6) -> int:
+    """Pieces that come off the plate (cost per part): an object lying mostly on a larger one with another name – an
+    inlay or lettering on its body – belongs to that piece; every copy counts."""
+    def area(b) -> float:
+        return (b[2] - b[0]) * (b[3] - b[1])
+
+    def on_body(i: int, o: dict) -> bool:
+        return any(j != i and p["base"] != o["base"] and (area(p["box"]), -j) > (area(o["box"]), -i)
+                   and _overlap(o["box"], p["box"]) >= share for j, p in enumerate(objs))
+    return sum(1 for i, o in enumerate(objs) if not on_body(i, o))
+
+
 def check_file(path) -> list[str]:
     """stacked() for a G-code file, reading only its beginning."""
+    return scan_file(path)[0]
+
+
+def scan_file(path) -> tuple[list[str], int | None]:
+    """(stacked() warnings, pieces on the plate – parts(), None without definitions) of a G-code file, reading only its
+    beginning once."""
     try:
         with open(path, "rb") as f:
             head = f.read(HEAD_BYTES)
     except OSError:
-        return []
-    return stacked(objects(head.decode("utf-8", "replace").splitlines()))
+        return [], None
+    objs = objects(head.decode("utf-8", "replace").splitlines())
+    return stacked(objs), parts(objs) or None

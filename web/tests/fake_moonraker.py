@@ -25,6 +25,7 @@ class FakeMoonraker:
         self.woken_at = 0.0
         self.wake_calls = 0
         self.console: list[dict] = []
+        self.history: list[dict] = []        # /server/history/list jobs (newest first)
         self.tool_targets = [0.0, 0.0]
         self.bed_target = 0.0
         self.runner: web.AppRunner | None = None
@@ -45,6 +46,7 @@ class FakeMoonraker:
         r.add_get("/server/files/camera/monitor.jpg", self.monitor)
         r.add_get("/server/files/gcodes/{name:.+}", self.download)
         r.add_get("/server/files/metadata", self.metadata)
+        r.add_get("/server/history/list", self.history_list)
         r.add_get("/websocket", self.websocket)
         return app
 
@@ -53,7 +55,10 @@ class FakeMoonraker:
         if info is None:
             return web.json_response({"error": {"code": 404, "message": "Metadata not available"}}, status=404)
         return web.json_response({"result": {"filename": info["name"], "size": info["size"],
-                                             "modified": info["modified"]}})
+                                             "modified": info["modified"], **info.get("meta", {})}})
+
+    async def history_list(self, request: web.Request) -> web.Response:
+        return web.json_response({"result": {"count": len(self.history), "jobs": self.history}})
 
     async def download(self, request: web.Request) -> web.StreamResponse:
         """Read-only G-code download (the 3D preview fetches the running file this way)."""
@@ -88,6 +93,7 @@ class FakeMoonraker:
         self.calls.append("query")
         status = {
             "print_stats": {"state": self.state, "filename": self.filename, "message": "", "print_duration": 600.0,
+                            "total_duration": 750.0,
                             "info": {"current_layer": 12 if self.state != "standby" else None, "total_layer": 200}},
             "display_status": {"progress": self.progress}, "virtual_sdcard": {"progress": self.progress},
             "heater_bed": {"temperature": 59.8, "target": self.bed_target},

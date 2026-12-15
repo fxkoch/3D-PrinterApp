@@ -271,7 +271,10 @@ async def check_item(request: web.Request) -> web.Response:
                                                       for f in (rt.status.filaments if rt and rt.status else [])])
         result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
         from .. import gcodecheck
-        result["objectWarnings"] = await asyncio.to_thread(gcodecheck.check_file, Path(lib.path_of(it)))
+        result["objectWarnings"], parts = await asyncio.to_thread(gcodecheck.scan_file, Path(lib.path_of(it)))
+        # material + electricity for the slicer's time (costs.py), per part with more than one object
+        result["printCost"] = hub.costs.estimate(pid, rt.conn.model if rt else it.get("printerModel"), result["cost"],
+                                                 (it.get("estimate") or {}).get("seconds"), parts)
         used_heads = {i for i, g in enumerate(needs or []) if g > 0}
         result["calibrationWarnings"] = hub.offset_warnings(pid, used_heads) + hub.dry_warnings(pid, used_heads)
     return web.json_response(result)

@@ -13,6 +13,7 @@ from aiohttp import web
 
 from . import constants, drivers, machine_ops
 from .camera import Feed
+from .costs import KWH_PRICE_RANGE, WATTS_RANGE, CostStore, check_number, describe, price_text
 from .drivers.base import Driver
 from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
 from .eventlog import EventLog
@@ -52,6 +53,12 @@ def defect_text(message: str) -> str:
     return next((v for k, v in DEFECT_TEXT.items() if k in m), message)
 
 
+def busy_seconds(s: PrinterStatus) -> float:
+    """How long the printer has been busy with its print (electricity, costs.py): Klipper's total_duration with the
+    heat-up and the pauses, else the print time it reports (Kobra), 0 when it reports none (Bambu)."""
+    return s.totalDuration or s.printDuration or 0.0
+
+
 class Runtime:
     """Live side of one configured printer."""
 
@@ -78,6 +85,7 @@ class Runtime:
         self.last_command: tuple[str, float] | None = None
         self.offline_since: float | None = None
         self.was_active = False
+        self.print_started_at: float | None = None      # when the running print started, as the hub saw it (costs)
         # Remaining time (eta()): the slicer's estimate of the file, the print time before the first layer (bed mesh,
         # flow calibration, heating) left out, corrected by the real pace as the print goes on.
         self.est_file: str | None = None
@@ -109,6 +117,7 @@ class Runtime:
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
             "spoolsLive": self.hub.spools.live(self.conn.id) if self.status is not None and self.status.is_active else None,
+            "costs": self.hub.costs.settings(self.conn.id, self.conn.model),   # watts while printing, euro per kWh
             "loaded": self.hub.loaded.get(self.conn.id),     # per head: brand filament {id, vendor, product, …} | None
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
@@ -185,6 +194,10 @@ class Runtime:
 
     def _received(self, new: PrinterStatus) -> None:
         old = self.status
+        was_offline, last_seen = self.offline_since is not None, self.updated_at
+        if new.is_active and (old is None or not old.is_active):
+            # the start as the hub saw it: Bambu printers report no print time, their electricity uses this clock
+            self.print_started_at = time.time() - busy_seconds(new)
         if self.error is not None and self.had_success:
             self.hub.log("info", "Verbindung wiederhergestellt", self.conn)
         self.error = None
@@ -214,9 +227,20 @@ class Runtime:
             else:
                 self.paused_at = self.pause_reason = None
             if old.is_active and new.state in ("complete", "cancelled", "error") and old.fileName:
-                # a print ended: take what it used off the spools (complete: all of it, else up to its progress)
+                # a print ended: take what it used off the spools (complete: all of it, else up to its progress) and
+                # log its cost with the time the printer was busy (its own, the last poll may be a bit behind)
+                same = new.fileName == old.fileName
+                seconds = max(busy_seconds(old), busy_seconds(new) if same else 0.0)
+                end = time.time()
+                if was_offline and last_seen:
+                    # out of reach when it ended: not long after the last poll that saw it printing (Klipper: plus
+                    # the busy time between that poll and the end), else the history row and the month are off
+                    end = min(end, last_seen + (max(0.0, busy_seconds(new) - busy_seconds(old)) if same else 0.0))
+                if not seconds and self.print_started_at is not None:
+                    seconds = max(0.0, end - self.print_started_at)      # Bambu: the hub's own clock
                 self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
-                                                    f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}"))
+                                                    f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}",
+                                                    new.state, seconds, end))
 
     def _track_spools(self, s: PrinterStatus) -> None:
         """While a print runs on a printer that says which head prints which tool (U1): count its grams per head."""
@@ -416,6 +440,7 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.start_prefs = {}
         self.spools = SpoolStore(store.path.parent / "spools.json")
+        self.costs = CostStore(store.path.parent / "costs.json")      # watts, euro per kWh, cost of finished prints
         self.loaded = LoadedStore(store.path.parent / "loaded-filaments.json", CATALOG)   # brand filament per head
         # Head map for the next start (file head → physical head, U1 SET_PRINT_EXTRUDER_MAP) and the one of the
         # running print (spool counting / wear go to the heads that really print).
@@ -574,42 +599,88 @@ class PrinterHub:
         self._long_tasks.add(task)
         task.add_done_callback(self._long_tasks.discard)
 
-    async def take_spools(self, rt: Runtime, file_name: str, fraction: float, key: str) -> None:
-        """A print ended: its grams per head (printer metadata) come off the counted spools and go into the wear
-        counters of the nozzles (maintenance.py)."""
+    async def take_spools(self, rt: Runtime, file_name: str, fraction: float, key: str, state: str | None = None,
+                          seconds: float | None = None, end: float | None = None) -> None:
+        """A print ended (at `end`, default now): its grams per head (printer metadata) come off the counted spools and
+        go into the wear counters of the nozzles (maintenance.py); with `state` its cost goes into the cost log
+        (costs.py)."""
         tracked = self.spools.finish(rt.conn.id, file_name, fraction >= 1.0)
         empty: list[int] = []
+        grams: list[float] | None = None
         if tracked is not None:                                  # counted per head while it ran (spools.track)
             grams, empty = tracked
             fraction = 1.0
-        else:
-            if not hasattr(rt.driver, "file_grams"):
-                return
+        elif hasattr(rt.driver, "file_grams"):
             try:
                 grams = await asyncio.wait_for(rt.driver.file_grams(file_name), POLL_TIMEOUT)
             except (PrinterError, asyncio.TimeoutError) as e:
                 log.warning("Verbrauch von %s nicht abrufbar: %s", file_name, e)
-                return
-            if not grams:
-                return
             m = self.print_map.get(rt.conn.id)
-            if m:                                                # file heads → the heads that really printed
+            if grams and m:                                      # file heads → the heads that really printed
                 phys = [0.0] * len(grams)
                 for i, g in enumerate(grams):
                     j = m[i] if i < len(m) else i
                     if j < len(phys):
                         phys[j] += g
                 grams = phys
-        if self.spools.counted.get(rt.conn.id) != key:          # same print only once (spools.take marks it)
-            fil = rt.status.filaments if rt.status else []
-            mats = [f"{f.type or ''}-{f.subType or ''}" if f.present else None for f in fil]
-            self.maintenance.add_print(rt.conn.id, [g * max(0.0, min(1.0, fraction)) for g in grams], mats)
-        taken = self.spools.take(rt.conn.id, key, grams, fraction, empty)
-        if taken:
-            self.log("info", "Filament verbraucht: " + ", ".join(
-                f"Kopf {h + 1} {u:.0f} g ({'leer gelaufen' if h in empty else f'noch ≈ {left:.0f} g'})"
-                for h, u, left in taken), rt.conn)
-            rt.emit()
+        if grams:
+            if self.spools.counted.get(rt.conn.id) != key:      # same print only once (spools.take marks it)
+                fil = rt.status.filaments if rt.status else []
+                mats = [f"{f.type or ''}-{f.subType or ''}" if f.present else None for f in fil]
+                self.maintenance.add_print(rt.conn.id, [g * max(0.0, min(1.0, fraction)) for g in grams], mats)
+            taken = self.spools.take(rt.conn.id, key, grams, fraction, empty)
+            if taken:
+                self.log("info", "Filament verbraucht: " + ", ".join(
+                    f"Kopf {h + 1} {u:.0f} g ({'leer gelaufen' if h in empty else f'noch ≈ {left:.0f} g'})"
+                    for h, u, left in taken), rt.conn)
+                rt.emit()
+        if state is not None:
+            used = [max(0.0, g) * max(0.0, min(1.0, fraction)) for g in grams] if grams else None
+            self.record_cost(rt, file_name, state, seconds, used, key, end)
+
+    def record_cost(self, rt: Runtime, file_name: str, state: str, seconds: float | None, used: list[float] | None,
+                    key: str, end: float | None = None) -> dict | None:
+        """Cost of a finished print: grams per head it really used × that head's price, the time the printer was busy
+        × its watts × euro per kWh. Logged as „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €)“."""
+        fil = rt.status.filaments if rt.status else []
+        material = self.spools.cost(rt.conn.id, used, [f.type if f.present else None for f in fil]) if used else None
+        entry = self.costs.record(rt.conn.id, rt.conn.model, file_name, state, seconds, used, material, key, end)
+        if entry is not None:
+            self.log("info", f"Druckkosten ≈ {describe(entry)}", rt.conn)
+        return entry
+
+    # --- Druckkosten (API.md 5.6) -------------------------------------------------------------------------------------
+    def costs_json(self, pid: str | None = None) -> dict:
+        """GET /api/costs: euro per kWh, watts per printer, the cost of this and last month (one printer or all)."""
+        return {**{k: v for k, v in self.costs.settings(None, None).items() if k.startswith("kwh")},
+                "printers": {p: {k: v for k, v in self.costs.settings(p, rt.conn.model).items() if k.startswith("watts")}
+                             for p, rt in self.runtimes.items()},
+                "summary": self.costs.summary(pid)}
+
+    def set_costs(self, body: dict) -> dict:
+        """{"kwhPrice": euro per kWh | null} for the hub and/or {"printerId", "watts": W | null} for one printer
+        (null = Richtwert). Everything is checked before anything is saved."""
+        if "kwhPrice" not in body and "watts" not in body:
+            raise invalid("Ungültige Anfrage.")
+        price, watts, rt = body.get("kwhPrice"), body.get("watts"), None
+        if "kwhPrice" in body and price is not None and not check_number(price, *KWH_PRICE_RANGE):
+            raise invalid("Bitte 0,01 bis 2 € pro kWh.", "kwhPrice")
+        if "watts" in body:
+            pid = body.get("printerId")
+            rt = self.runtime(pid if isinstance(pid, str) else "")
+            if watts is not None and not check_number(watts, *WATTS_RANGE):
+                raise invalid(f"Bitte {WATTS_RANGE[0]} bis {WATTS_RANGE[1]} W.", "watts")
+        if "kwhPrice" in body:
+            self.costs.set_kwh_price(price)
+            self.eventlog.add("info", f"Strompreis: {price_text(self.costs.price())} €/kWh"
+                              + ("" if price is not None else " (Richtwert)"), "MakerSlice")
+        if rt is not None:
+            self.costs.set_watts(rt.conn.id, watts)
+            self.log("info", f"Strom beim Drucken: {self.costs.watts_for(rt.conn.id, rt.conn.model):.0f} W"
+                     + ("" if watts is not None else " (Richtwert)"), rt.conn)
+        for r in (list(self.runtimes.values()) if "kwhPrice" in body else [rt]):
+            r.emit()
+        return self.costs_json()
 
     # --- Startoptionen ----------------------------------------------------------------------------------------------
     # sameColor: the U1 refills from another head only with identical material and colour (else it pauses and asks)
@@ -1250,7 +1321,8 @@ class PrinterHub:
                                 and not e["message"].startswith("Meldung an netzpi")][-5:]
             else:
                 j["reasons"] = []
-        return {"jobs": jobs}
+        self.costs.attach(pid, jobs)                  # job.cost from the cost log (costs.py), else null
+        return {"jobs": jobs, "summary": self.costs.summary(pid)}
 
     async def file_check(self, pid: str, path: str) -> dict:
         """Before starting a printer file: objects lying on top of each other (gcodecheck) – the 2026-12-12 midday file
@@ -1268,15 +1340,23 @@ class PrinterHub:
         heads: set[int] = set()
         grams: list[float] = []
         types: list[str] | None = None
+        seconds: float | None = None
         if hasattr(rt.driver, "file_grams"):
             with contextlib.suppress(PrinterError, asyncio.TimeoutError):
                 grams = await asyncio.wait_for(rt.driver.file_grams(path), 15) or []
                 heads = {i for i, g in enumerate(grams) if g > 0}
             with contextlib.suppress(PrinterError, asyncio.TimeoutError, AttributeError):
                 types = await asyncio.wait_for(rt.driver.file_types(path), 15)
-        return {"objectWarnings": gcodecheck.stacked(gcodecheck.objects(lines)),
+        if hasattr(rt.driver, "file_estimate"):
+            with contextlib.suppress(PrinterError, asyncio.TimeoutError):
+                seconds = await asyncio.wait_for(rt.driver.file_estimate(path), 15)
+        objs = gcodecheck.objects(lines)
+        material = self.spools.cost(pid, grams, [f.type if f.present else None
+                                                 for f in (rt.status.filaments if rt.status else [])])
+        return {"objectWarnings": gcodecheck.stacked(objs),
                 "calibrationWarnings": self.offset_warnings(pid, heads) + self.dry_warnings(pid, heads),
-                "filamentNeeds": grams or None, "fileMaterials": types}
+                "filamentNeeds": grams or None, "fileMaterials": types, "cost": material,
+                "printCost": self.costs.estimate(pid, rt.conn.model, material, seconds, gcodecheck.parts(objs) or None)}
 
     async def files(self, pid: str) -> dict:
         rt = self.runtime(pid)
@@ -1356,6 +1436,18 @@ async def printer_history(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].history(request.match_info["id"]))
 
 
+async def get_costs(request: web.Request) -> web.Response:
+    hub = request.app[HUB]
+    pid = request.query.get("printerId")
+    if pid is not None:
+        hub.runtime(pid)
+    return web.json_response(hub.costs_json(pid))
+
+
+async def put_costs(request: web.Request) -> web.Response:
+    return web.json_response(request.app[HUB].set_costs(await _json(request)))
+
+
 async def printer_file_check(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].file_check(request.match_info["id"], request.query.get("path", "")))
 
@@ -1431,6 +1523,8 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/printers/{id}/history", printer_history)
     r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)
     r.add_get("/api/printers/{id}/camera.flv", camera_flv)
+    r.add_get("/api/costs", get_costs)
+    r.add_put("/api/costs", put_costs)
 
 
 __all__ = ["HUB", "PrinterHub", "Runtime", "UnreachableError", "setup"]

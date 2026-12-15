@@ -179,6 +179,9 @@ class PrinterStatus:
     fileName: str | None = None  # noqa: N815
     progress: float = 0.0
     printDuration: float = 0.0  # noqa: N815
+    # Klipper print_stats.total_duration (not in the JSON): heat-up before the first extrusion and pauses included –
+    # the time the heaters ran, for the electricity of a finished print (costs.py)
+    totalDuration: float = 0.0  # noqa: N815
     currentLayer: int | None = None  # noqa: N815
     totalLayers: int | None = None  # noqa: N815
     bed: Heater = field(default_factory=Heater)
@@ -279,6 +282,8 @@ class PrinterStatus:
                 self.fileName = f or None
             if (d := num(ps.get("print_duration"))) is not None:
                 self.printDuration = d
+            if (d := num(ps.get("total_duration"))) is not None:
+                self.totalDuration = d
             info = obj(ps, "info")
             if info is not None:
                 if (cl := num(info.get("current_layer"))) is not None:

@@ -155,6 +155,89 @@ class MoonrakerApiTest(ApiCase):
         for m in ("Düse T2 auf 215 °C", "Heizungen aus", "Licht aus", "Vorheizen PETG"):
             self.assertIn(m, messages)
 
+    # --- print costs (API.md 5.6) ----------------------------------------------------------------------------------
+    async def test_print_costs_planned_settings_logged_and_in_history(self):
+        from makerslice_web.hub import HUB
+        from makerslice_web.users import _owner_only
+        hub = self.app[HUB]
+        # planned: 74.5 g PETG at 20 €/kg + 7 h × 150 W (U1 Richtwert) × 0.35 €/kWh, three objects on the plate
+        g = self.fake_dir / "plate.gcode"
+        g.write_text("".join(f"EXCLUDE_OBJECT_DEFINE NAME=part_{k} CENTER={20 + 40 * k},50 POLYGON=[[{10 + 40 * k},40],"
+                             f"[{30 + 40 * k},40],[{30 + 40 * k},60],[{10 + 40 * k},60]]\n" for k in range(3)) + ";LAYER_CHANGE\nG1 X1\n")
+        self.fake.uploads["plate.gcode"] = {"name": "plate.gcode", "size": g.stat().st_size, "modified": time.time(), "path": str(g),
+                                            "meta": {"estimated_time": 7 * 3600, "filament_weight": [74.5, 0, 0, 0]}}
+        status, _ = await self.command(command="spool", head=0, price=20)
+        self.assertEqual(status, 200)
+        status, data = await self.call("GET", f"/api/printers/{self.pid}/files/check?path=plate.gcode")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["printCost"], {"total": 1.86, "material": 1.49, "electricity": 0.37, "kWh": 1.05, "watts": 150,
+                                             "kwhPrice": 0.35, "hours": 7.0, "parts": 3, "perPart": 0.62})
+        # settings: defaults, validation, owner only
+        status, data = await self.call("GET", "/api/costs")
+        self.assertEqual((status, data["kwhPrice"], data["kwhPriceDefault"], data["printers"][self.pid]),
+                         (200, 0.35, True, {"watts": 150, "wattsDefault": True, "wattsTypical": 150}))
+        self.assertEqual(set(data["summary"]), {"month", "previous"})
+        for body, field in (({"kwhPrice": 5}, "kwhPrice"), ({"kwhPrice": True}, "kwhPrice"), ({"kwhPrice": "0,3"}, "kwhPrice"),
+                            ({"kwhPrice": 0}, "kwhPrice"), ({"printerId": self.pid, "watts": 5}, "watts"),
+                            ({"printerId": self.pid, "watts": 2001}, "watts"), ({"printerId": self.pid, "watts": "100"}, "watts"),
+                            ({"kwhPrice": 0.3, "printerId": self.pid, "watts": 9}, "watts"), ({}, None)):
+            status, data = await self.call("PUT", "/api/costs", body)
+            self.assertEqual((status, data["error"]["code"], data["error"]["field"]), (400, "invalid", field), body)
+        self.assertEqual(hub.costs.kwh_price, None, "nothing saved when one field is wrong")
+        status, _ = await self.call("PUT", "/api/costs", {"printerId": "6C1F2B8E-0B1A-4C55-9E0A-3F2D1C0B9A87", "watts": 100})
+        self.assertEqual(status, 404)
+        status, _ = await self.call("PUT", "/api/costs", {"printerId": 7, "watts": 100})
+        self.assertEqual(status, 404)
+        self.assertTrue(_owner_only("PUT", "/api/costs"))
+        self.assertFalse(_owner_only("GET", "/api/costs"))
+        status, data = await self.call("PUT", "/api/costs", {"kwhPrice": 0.4, "printerId": self.pid, "watts": 1200})
+        self.assertEqual((status, data["kwhPrice"], data["kwhPriceDefault"], data["printers"][self.pid]["watts"]),
+                         (200, 0.4, False, 1200))
+        state = await self.refresh()
+        self.assertEqual(state["costs"], {"watts": 1200, "wattsDefault": False, "wattsTypical": 150, "kwhPrice": 0.4,
+                                          "kwhPriceDefault": False, "kwhPriceTypical": 0.35})
+        stored = json.loads((self.cfg.state_dir / "costs.json").read_text())
+        self.assertEqual((stored["kwhPrice"], stored["watts"]), (0.4, {self.pid: 1200}))
+        self.assertEqual((self.cfg.state_dir / "costs.json").stat().st_mode & 0o777, 0o600)
+        # a print ends (cancelled): logged with the time the printer was busy (total_duration: heat-up and pauses
+        # included) – 750 s × 1200 W = 0.25 kWh × 0.40 €
+        self.fake.state, self.fake.filename, self.fake.progress = "printing", "cube.gcode", 0.5
+        await self.refresh()
+        self.fake.state = "cancelled"
+        await self.refresh()
+        for _ in range(100):
+            if hub.costs.entries:
+                break
+            await asyncio.sleep(0.05)
+        e = hub.costs.entries[-1]
+        self.assertEqual({k: e[k] for k in ("printerId", "file", "status", "seconds", "grams", "material", "kWh", "electricity", "total")},
+                         {"printerId": self.pid, "file": "cube.gcode", "status": "cancelled", "seconds": 750, "grams": None,
+                          "material": None, "kWh": 0.25, "electricity": 0.1, "total": 0.1})
+        self.assertEqual(e["end"] - e["start"], 750)
+        _, log = await self.call("GET", f"/api/log?printer={self.pid}")
+        self.assertIn("Druckkosten ≈ 0,10 € (Strom 0,10 €)", [x["message"] for x in log["entries"]])
+        # history rows get their cost (same file, end within 15 min), the month its sum
+        end = e["end"]
+        row = {"status": "cancelled", "print_duration": 600, "total_duration": 680, "filament_used": 0, "exists": True, "metadata": {}}
+        self.fake.history = [{**row, "filename": "cube.gcode", "start_time": end - 690, "end_time": end - 10},
+                             {**row, "filename": "cube.gcode", "start_time": end - 90000, "end_time": end - 89320},
+                             {**row, "filename": "other.gcode", "start_time": end - 700, "end_time": end - 20}]
+        status, data = await self.call("GET", f"/api/printers/{self.pid}/history")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["jobs"][0]["cost"], {"total": 0.1, "material": None, "electricity": 0.1, "kWh": 0.25,
+                                                   "grams": None, "seconds": 750, "status": "cancelled"})
+        self.assertEqual([j["cost"] for j in data["jobs"][1:]], [None, None], "older print of the same file, other file")
+        self.assertEqual({k: data["summary"]["month"][k] for k in ("count", "total", "material", "electricity")},
+                         {"count": 1, "total": 0.1, "material": 0.0, "electricity": 0.1})
+        status, data = await self.call("GET", f"/api/costs?printerId={self.pid}")
+        self.assertEqual((status, data["summary"]["month"]["count"]), (200, 1))
+        status, _ = await self.call("GET", "/api/costs?printerId=6C1F2B8E-0B1A-4C55-9E0A-3F2D1C0B9A87")
+        self.assertEqual(status, 404)
+        # back to the Richtwerte
+        status, data = await self.call("PUT", "/api/costs", {"kwhPrice": None, "printerId": self.pid, "watts": None})
+        self.assertEqual((status, data["kwhPrice"], data["kwhPriceDefault"], data["printers"][self.pid]["wattsDefault"]),
+                         (200, 0.35, True, True))
+
     # --- uploads ---------------------------------------------------------------------------------------------------
     async def test_gzip_upload_print_and_control_while_printing(self):
         raw = support.gcode_text("Snapmaker U1", layers=400).encode()

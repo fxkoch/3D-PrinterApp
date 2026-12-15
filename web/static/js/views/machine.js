@@ -6,7 +6,7 @@ import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as act from '../actions.js';
 import { changed, resource, resourceError, setResource, store } from '../store.js';
-import { post, del } from '../api.js';
+import { post, put, del } from '../api.js';
 import { busyLine } from './detail.js';
 import { filamentName } from './filamentpick.js';
 
@@ -202,6 +202,53 @@ export function spoolPanel(printer, st) {
   }
   return ui.panel('Füllstand der Rollen', 'gauge', [...rows, ...notes,
     h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);
+}
+
+// ---------- print costs (server: costs.py): this printer's watts while printing, euro per kWh for all printers ----------
+// Material comes from the roll prices above (per head), electricity = print hours × watts × price per kWh.
+const comma = (v) => String(v).replace('.', ',');
+const kwh = (v) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 });   // 0,30 – 0,3215
+export function costPanel(printer, st) {
+  const c = st.costs;
+  if (!c) return null;
+  const owner = store.session.user?.role !== 'member';
+  const save = async (body, label) => {
+    try {
+      const res = await put('/api/costs', body);
+      for (const [id, p] of Object.entries(res?.printers ?? {})) {
+        if (store.states[id]) store.states[id] = { ...store.states[id], costs: { ...p, kwhPrice: res.kwhPrice, kwhPriceDefault: res.kwhPriceDefault, kwhPriceTypical: res.kwhPriceTypical } };
+      }
+      changed();
+    } catch (err) {
+      await ui.showError(err.title || `${label} fehlgeschlagen`, err.message);
+    }
+  };
+  const setWatts = async () => {
+    const v = await ui.promptDialog({ title: `Strom beim Drucken · ${printer.name}`, message: `Wie viel Watt zieht der Drucker im Schnitt, während er druckt? Ein Strommessgerät an der Steckdose zeigt es. „-“ = Richtwert (${c.wattsTypical} W).`,
+      value: c.wattsDefault ? '' : comma(c.watts), placeholder: 'Watt', maxLength: 6, okLabel: 'Übernehmen' });
+    if (v == null) return;
+    const t = String(v).trim().replace(',', '.').replace(/\s*w$/i, '');
+    const watts = t === '-' ? null : Number(t);
+    if (watts != null && !(watts >= 10 && watts <= 2000)) { ui.showError('Ungültige Wattzahl', 'Bitte 10 bis 2000 W.'); return; }
+    save({ printerId: printer.id, watts }, 'Wattzahl');
+  };
+  const setPrice = async () => {
+    const v = await ui.promptDialog({ title: 'Strompreis', message: `Was kostet eine Kilowattstunde? Steht auf der Stromrechnung als „Arbeitspreis“, meist in Cent: 32 ct = 0,32 €. Gilt für alle Drucker. „-“ = Richtwert (${kwh(c.kwhPriceTypical)} €/kWh).`,
+      value: c.kwhPriceDefault ? '' : kwh(c.kwhPrice), placeholder: '€ pro kWh', maxLength: 8, okLabel: 'Übernehmen' });
+    if (v == null) return;
+    const t = String(v).trim().replace(',', '.').replace(/\s*(€|ct)$/i, '');
+    const price = t === '-' ? null : Number(t);
+    const eur = price != null && price >= 5 && price <= 200 ? price / 100 : price;   // typed in cent, as on the bill
+    if (eur != null && !(eur >= 0.01 && eur <= 2)) { ui.showError('Ungültiger Strompreis', 'Bitte in Euro (z. B. 0,35) oder in Cent (z. B. 35).'); return; }
+    save({ kwhPrice: eur }, 'Strompreis');
+  };
+  const row = (title, value, onClick) => h('div', { class: 'spool-row' },
+    h('span', { class: 't-subheadline grow' }, title),
+    owner ? ui.plain(value, { cls: 't-footnote', onClick }) : h('span', { class: 't-footnote secondary' }, value));
+  return ui.panel('Druckkosten', 'bulb', [
+    row('Strom beim Drucken', `${Math.round(c.watts)} W${c.wattsDefault ? ' (Richtwert)' : ''}`, setWatts),
+    row('Strompreis', `${kwh(c.kwhPrice)} €/kWh${c.kwhPriceDefault ? ' (Richtwert)' : ''}`, setPrice),
+    h('p', { class: 't-caption2 tertiary' }, `Der Strompreis gilt für alle Drucker. Druckkosten = Material (${printer.model === 'snapmakerU1' ? 'Gramm je Kopf × Preis der Rolle, oben unter „Füllstand der Rollen“' : 'Gramm × Richtwert fürs Material, z. B. PLA/PETG 20 €/kg'}) + Strom (Druckzeit × Watt × Strompreis). Zu sehen nach dem Slicen, beim Senden und unter „Letzte Drucke“ mit der Summe des Monats.`)]);
 }
 
 // ---------- camera AI of the U1 (defect_detection): spaghetti, plate not empty, residue ----------
@@ -498,7 +545,7 @@ export function careView(printer, back) {
   const safe = (fn) => { try { return fn(printer, st); } catch (err) { console.error(err); return null; } };
   return { nav, body: h('div', { class: 'stack' }, busyLine(printer),
     safe(todoPanel),
-    h('div', { id: 'care-spool' }, safe(spoolPanel)), h('div', { id: 'care-fil' }, safe(filamentPanel)),
+    h('div', { id: 'care-spool' }, safe(spoolPanel)), h('div', { id: 'care-cost' }, safe(costPanel)), h('div', { id: 'care-fil' }, safe(filamentPanel)),
     h('div', { id: 'care-auto' }, safe(calibrationPanel)), h('div', { id: 'care-filcal' }, safe(filamentCalibrationPanel)),
     h('div', { id: 'care-maint' }, safe(maintenancePanel)), h('div', { id: 'care-ai' }, safe(defectPanel))) };
 }

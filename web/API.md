@@ -336,7 +336,8 @@ Fehlt `confirm: true` bei `cancel`, `heatersOff` oder `startFile` → `400 confi
   druckende Datei-Köpfe auf derselben Spule → `400 invalid` (`field: "headMap"`). Füllstand und Verschleiß zählen
   auf die tatsächlich benutzten Köpfe. `…/check` liefert dafür `filamentNeeds` und `fileMaterials`.
 - **Startprüfung einer Druckerdatei:** `GET /api/printers/{id}/files/check?path=` → `objectWarnings` (Objekte
-  übereinander), `calibrationWarnings` (neue Düse ungemessen, zu feucht), `filamentNeeds`, `fileMaterials`.
+  übereinander), `calibrationWarnings` (neue Düse ungemessen, zu feucht), `filamentNeeds`, `fileMaterials`, `cost`
+  (nur Material) und `printCost` (5.6).
 - **Wartung:** `PrinterState.maintenance` = `[{id, title, detail, due, what, head?}]`; Befehl
   `{"command": "maintenance", "what": "nozzle" | "clean" | "lube", "head"}` setzt einen Zähler zurück.
 - **Kamera-KI (U1):** `PrinterStatus.defect` = `{main, noodle, clean_bed, residue, nozzle: {enable, sensitivity}}`;
@@ -364,6 +365,65 @@ derselbe Druck nur einmal. Protokoll: „Filament verbraucht: Kopf 1 77 g (noch 
 `POST /api/library/{id}/check` liefert zusätzlich `filamentNeeds` (g je Kopf aus dem G-Code-Kopf) und
 `spoolWarnings` (Texte, wenn eine gezählte Rolle mit 10 % Reserve nicht reicht). `PrinterStatus.replenish` /
 `replenishIgnoresColor`: automatisches Nachladen des U1 (an / ignoriert die Farbe).
+
+### 5.6 Druckkosten (`costs.py`, seit 2026-12-16)
+
+**Kosten = Material + Strom.** Material = Gramm je Kopf × Preis der Rolle dieses Kopfes (`{"command": "spool", "head",
+"price": €/kg | null}`, ohne Preis der Richtwert fürs Material: PLA/PETG 20 €, Glow 35 €, sonst `spools.PRICE_PER_KG`).
+Strom = Druckstunden × mittlere Leistung des Druckers beim Drucken (W) / 1000 × Strompreis (€/kWh). Richtwerte:
+Snapmaker U1 150 W, Kobra S1 120 W, Bambu 110 W, sonst 120 W; Strompreis 0,35 €/kWh. Geplante Kosten rechnen mit der
+Druckzeit des Slicers, ein beendeter Druck mit der Zeit, in der der Drucker damit beschäftigt war: Klipper
+`print_stats.total_duration` (mit Aufheizen vor der ersten Extrusion und Pausen – die Heizungen laufen), Kobra seine
+Druckzeit, Bambu (meldet keine) die Uhr des Hubs vom gesehenen Start bis zum Ende.
+
+Objekt `PrintCost` (Euro auf 2 Stellen; `total` ist die Summe der gerundeten Teile, die Seite rechnet nichts nach):
+
+```json
+{ "total": 1.86, "material": 1.49, "electricity": 0.37, "kWh": 1.05, "watts": 150, "kwhPrice": 0.35, "hours": 7.0,
+  "parts": 23, "perPart": 0.08 }
+```
+
+- `material` `null` = Gramm unbekannt (z. B. Bambu), `electricity`/`kWh`/`hours` `null` = Druckzeit unbekannt; beides
+  unbekannt → kein `PrintCost` (`null`). `parts`/`perPart` nur bei mehr als einem Teil auf der Platte: jedes Objekt/jede
+  Kopie aus `EXCLUDE_OBJECT_DEFINE` im G-Code, wobei ein Objekt, das zu mindestens 60 % auf einem größeren mit anderem
+  Namen liegt (Einleger/Schrift auf seinem Körper), mit diesem ein Teil ist; ohne Definitionen beim Slicen die
+  platzierten Objekte, wenn alle mit einem Kopf drucken; unbekannt → fehlt.
+- Geliefert in `SliceJob.result.printCost` (16.5), `POST /api/library/{id}/check` → `printCost` (G-Code, Zeit aus
+  `estimate.seconds`) und `GET /api/printers/{id}/files/check` → `printCost` (Zeit aus Moonraker `estimated_time`).
+  `cost` (nur Material, Zahl) steht daneben (Slicen und Bibliothek: wie bisher).
+- Anzeige: „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €) · je Teil ≈ 0,08 €“.
+
+**Einstellungen.** `PrinterState.costs` = `{"watts": 150, "wattsDefault": true, "wattsTypical": 150, "kwhPrice": 0.35,
+"kwhPriceDefault": true, "kwhPriceTypical": 0.35}` (`…Default`: Richtwert in Gebrauch, `…Typical`: der Richtwert).
+
+| Methode und Pfad | Antwort |
+|---|---|
+| `GET /api/costs[?printerId=]` | 200 `{"kwhPrice", "kwhPriceDefault", "kwhPriceTypical", "printers": {id: {"watts", "wattsDefault", "wattsTypical"}}, "summary": Summary}` – `summary` für einen Drucker oder alle; unbekannter Drucker `404` |
+| `PUT /api/costs` (nur Besitzer) | Körper `{"kwhPrice": 0.01…2 \| null}` und/oder `{"printerId", "watts": 10…2000 \| null}` (`null` = Richtwert) → 200 wie `GET`. Falscher Wert → `400 invalid` mit `field` `kwhPrice` / `watts` („Bitte 0,01 bis 2 € pro kWh.“ / „Bitte 10 bis 2000 W.“), leerer Körper `400`, unbekannter Drucker `404`; es wird erst gespeichert, wenn alles stimmt. SSE `state` danach mit neuem `costs`. Protokoll „Strompreis: 0,32 €/kWh“, „Strom beim Drucken: 140 W“ |
+
+**Kostenbuch.** Endet ein Druck (complete / cancelled / error – dort, wo auch der Rollen-Füllstand abzieht), schreibt der
+Hub einen Eintrag nach `costs.json` im Zustandsverzeichnis (0600, atomar, höchstens 1000 Einträge, älteste fallen weg;
+dasselbe Ende nur einmal – gleicher `key` binnen 10 min, ein Nachdruck derselben Datei ist ein eigener Druck; unter
+1 Cent, z. B. beim Aufheizen abgebrochen, kein Eintrag):
+
+```json
+{ "printerId": "6C1F…", "file": "plate.gcode", "start": 1765870000, "end": 1765895200, "status": "completed",
+  "seconds": 25200, "grams": [74.5, 0.0, 0.0, 0.0], "material": 1.49, "kWh": 1.05, "electricity": 0.37, "total": 1.86,
+  "key": "plate.gcode|420|complete" }
+```
+
+`grams` = tatsächlich verbraucht je Kopf (mitgezählt bzw. Datei × Fortschritt wie beim Füllstand), `status` wie im
+Moonraker-Verlauf (`completed | cancelled | error`), `end` = als der Hub das Ende sah (war der Drucker da nicht
+erreichbar: der letzte Abruf, der ihn drucken sah, bei Klipper plus die `total_duration` bis zum Ende), `start` =
+`end` − `seconds`. Protokoll: „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €)“.
+
+- `GET /api/printers/{id}/history` (8) gibt jedem Auftrag `cost` = `{"total", "material", "electricity", "kWh", "grams",
+  "seconds", "status"}` oder `null` (gleiche Datei, Ende des Druckers höchstens 15 min neben dem Ende im Kostenbuch,
+  nächstes Paar zuerst; laufende Aufträge ohne Ende haben keine Kosten) und zusätzlich `"summary"`.
+- `Summary` = `{"month": Monat, "previous": Vormonat}`, je `{"label": "Dezember", "year": 2026, "month": 12, "count": 18,
+  "total": 12.34, "material": 9.80, "electricity": 2.54, "kWh": 7.26}` (Ortszeit des Hubs, nach Druckende).
+- Verlauf in der Oberfläche: je Zeile „≈ 1,23 €“, oben „Dezember: 12,34 € für 18 Drucke (Material 9,80 € + Strom
+  2,54 €)“, darunter grau der Vormonat.
 
 ## 6. Dateien auf dem Drucker
 
@@ -498,7 +558,7 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 
 | Methode und Pfad | Antwort |
 |---|---|
-| `GET /api/printers/{id}/history` | 200 `{"jobs": [{file, status, start, end, printSeconds, totalSeconds, filamentMm, exists, layers, reasons[]}]}` – letzte 30 Druckaufträge (Moonraker-Verlauf); `reasons`: Warnungen/Fehler/Meldungen dieses Druckers von 4 min vor bis 1 min nach dem Ende abgebrochener oder fehlgeschlagener Aufträge. `409 unsupported` ohne Verlauf. |
+| `GET /api/printers/{id}/history` | 200 `{"jobs": [{file, status, start, end, printSeconds, totalSeconds, filamentMm, exists, layers, reasons[], cost}], "summary": Summary}` – letzte 30 Druckaufträge (Moonraker-Verlauf); `reasons`: Warnungen/Fehler/Meldungen dieses Druckers von 4 min vor bis 1 min nach dem Ende abgebrochener oder fehlgeschlagener Aufträge; `cost` und `summary` aus dem Kostenbuch (5.6). `409 unsupported` ohne Verlauf. |
 | `GET /api/printers/{id}/camera.jpg` | 200 `image/jpeg` (neuestes Bild), Köpfe `ETag: "<nr>"`, `X-Frame-Time: <unix>`; 304 bei `If-None-Match` mit derselben Nummer; 204, solange noch kein Bild da ist (bis 10 s nach dem ersten Abruf); `503 camera_unavailable` danach oder bei Fehler; `409 unsupported` ohne Schnappschuss-Kamera |
 | `GET /api/printers/{id}/camera.flv` | nur `camera: "flv"` (Kobra S1): leitet den FLV-Strom des Druckers durch (`video/x-flv`), höchstens ein Zuschauer je Drucker (`409 unsupported` „Die Kamera wird schon angezeigt.“). Die Oberfläche zeigt ihn, wenn der Browser es kann, sonst „Die Kobra-Kamera lässt sich in diesem Browser nicht abspielen.“ |
 
@@ -1190,7 +1250,8 @@ Fehler: 401/403 → `502 cloud_denied`; 404 Repository → `502 cloud_failed` �
   GitHub-Rechner …“ → `slicing` „OrcaSlicer rechnet …“ → `downloading` „G-Code wird geladen …“ (jeweils + „ ‹n› s“) →
   `done` „Fertig geslict.“ | `failed` (Meldung) | `cancelled` „Slicen abgebrochen.“
 - `progress` = `min(0.95, 0.05 + elapsed/300)` bis `done` (1.0), wie die App (GitHub meldet keinen Prozentwert).
-- `result`: `{"itemId": "l…", "fileName": "KLAMMA_0.20mm.gcode", "seconds": 3712, "grams": 12.4, "layers": 120, "bytes": 1234567, "warnings": []}`.
+- `result`: `{"itemId": "l…", "fileName": "KLAMMA_0.20mm.gcode", "seconds": 3712, "grams": 12.4, "layers": 120, "bytes": 1234567, "warnings": [], "cost": 0.25, "printCost": PrintCost}`
+  (`cost` = nur Material, `printCost` mit Strom und je Teil, 5.6; ohne Hub `null`).
 - Protokoll: „In der Cloud geslict: ‹Name› (‹1 h 5 min›, ‹12 g›)“ (info, Quelle „Cloud“) bzw. „Cloud-Slicen fehlgeschlagen:
   ‹Meldung›“ (warning). Nach einem Neustart des Dienstes wird ein laufender Auftrag nicht fortgesetzt (`failed` „Der Dienst
   wurde neu gestartet. Bitte erneut slicen.“).

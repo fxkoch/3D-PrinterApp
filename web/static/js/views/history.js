@@ -1,5 +1,6 @@
-// "Letzte Drucke" on the printer page (API.md 5.4): the printer's job history with status, duration and filament,
-// for aborted or failed jobs what MakerSlice logged around the end, and "Nochmal drucken" (with the usual confirmation).
+// "Letzte Drucke" on the printer page (API.md 5.4): the printer's job history with status, duration, filament and cost
+// (API.md 5.6), the cost of this and last month, for aborted or failed jobs what MakerSlice logged around the end, and
+// "Nochmal drucken" (with the usual confirmation).
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
@@ -8,7 +9,7 @@ import { get } from '../api.js';
 import { changed } from '../store.js';
 import * as act from '../actions.js';
 
-const state = new Map();   // printerId → {open, loading, jobs, error}
+const state = new Map();   // printerId → {open, loading, jobs, summary, error}
 const STATUS = {
   completed: ['Fertig', 'c-green'], cancelled: ['Abgebrochen', 'c-red'], error: ['Fehler', 'c-red'],
   klippy_shutdown: ['Firmware angehalten', 'c-red'], klippy_disconnect: ['Verbindung verloren', 'c-red'],
@@ -18,11 +19,25 @@ const STATUS = {
 async function load(printer) {
   const s = state.get(printer.id);
   s.loading = true; changed();
-  try { s.jobs = (await get(`/api/printers/${printer.id}/history`)).jobs; s.error = null; } catch (err) { s.error = err.message; }
+  try {
+    const res = await get(`/api/printers/${printer.id}/history`);
+    s.jobs = res.jobs; s.summary = res.summary ?? null; s.error = null;
+  } catch (err) { s.error = err.message; }
   s.loading = false; changed();
 }
 
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '–');
+const prints = (n) => `${n} ${n === 1 ? 'Druck' : 'Drucke'}`;
+
+// "Dezember: 12,34 € für 18 Drucke (Material 9,80 € + Strom 2,54 €)", last month below in grey.
+const monthLine = (x) => `${x.label}: ${fmt.euro(x.total)} für ${prints(x.count)} (Material ${fmt.euro(x.material)} + Strom ${fmt.euro(x.electricity)})`;
+function costLines(sum) {
+  if (!sum?.month) return null;
+  const m = sum.month, p = sum.previous;
+  return h('div', { class: 'hist-cost' },
+    h('p', { class: 't-caption w600' }, m.count ? monthLine(m) : `${m.label}: noch keine Druckkosten erfasst`),
+    p?.count > 0 && h('p', { class: 't-caption secondary' }, monthLine(p)));
+}
 
 export function historyPanel(printer, st) {
   if (!['snapmakerU1', 'kobraS1'].includes(printer.model) || !st?.status) return null;
@@ -39,7 +54,7 @@ export function historyPanel(printer, st) {
     return h('div', { class: 'hist-row' },
       h('div', { class: 'prow tight' },
         h('span', { class: ['t-caption', 'w600', cls] }, label),
-        h('span', { class: 't-caption secondary grow num' }, `${when(j.start)} · ${j.printSeconds ? fmt.duration(j.printSeconds) : '–'}${j.filamentMm ? ` · ${(j.filamentMm / 1000).toFixed(1).replace('.', ',')} m` : ''}`)),
+        h('span', { class: 't-caption secondary grow hist-meta' }, `${when(j.start)} · ${j.printSeconds ? fmt.duration(j.printSeconds) : '–'}${j.filamentMm ? ` · ${(j.filamentMm / 1000).toFixed(1).replace('.', ',')} m` : ''}${j.cost?.total != null ? ` · ≈ ${fmt.euro(j.cost.total)}` : ''}`)),
       h('div', { class: 't-body ellipsis' }, name),
       (j.reasons ?? []).map((r) => h('p', { class: 't-caption c-orange' }, '• ', r)),
       j.status !== 'completed' && j.status !== 'in_progress' && !(j.reasons ?? []).length
@@ -48,6 +63,7 @@ export function historyPanel(printer, st) {
         onClick: () => act.confirmStartFile(printer, { name, path: j.file }) })));
   });
   return ui.panel('Verlauf', 'clock', head,
+    costLines(s.summary),
     s.loading && ui.spinner(null, 'pad'),
     s.error && h('p', { class: 't-footnote c-orange' }, s.error),
     rows.length ? rows : (!s.loading && !s.error && h('p', { class: 't-caption secondary' }, 'Noch keine Drucke.')),

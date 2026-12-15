@@ -423,7 +423,7 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
       mode = await ui.alertDialog({
         title: `„${item.name}“ senden?`,
         message: canPrint
-          ? `${fmt.size(item.size ?? 0)} an ${printer.name}.${check?.cost != null ? ` Material ≈ ${check.cost.toFixed(2).replace('.', ',')} €.` : ''} Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
+          ? `${fmt.size(item.size ?? 0)} an ${printer.name}.${check?.printCost ? ` ${fmt.printCost(check.printCost)}.` : check?.cost != null ? ` Material ≈ ${fmt.euro(check.cost)}.` : ''} Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
           : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
         build: canPrint && pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows()) : undefined,
         buttons,

@@ -538,7 +538,8 @@ class SliceManager:
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
             # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
             from .. import gcodecheck
-            hints[:0] = await asyncio.to_thread(gcodecheck.check_file, gcode)
+            stacked, objects = await asyncio.to_thread(gcodecheck.scan_file, gcode)
+            hints[:0] = stacked
             if len(used) > 1:
                 # Snapmaker U1 forum: prints with several hundred head changes stalled half way (~600 changes).
                 changes = await asyncio.to_thread(count_tool_changes, gcode)
@@ -568,10 +569,19 @@ class SliceManager:
             spools = getattr(self, "spools", None)
             per_head = await asyncio.to_thread(needs_from_header, gcode) if spools else None
             cost = spools.cost(s.get("printerId"), per_head, [f["type"] for f in s["filaments"]]) if spools else None
+            # + electricity for the slicer's time; per part: the pieces the G-code defines (EXCLUDE_OBJECT_DEFINE, an
+            # inlay on its body is one piece), without definitions the placed objects when they all print with one
+            # head (an inlay always has a head of its own)
+            costs = getattr(self, "costs", None)
+            placed = s.get("placement")
+            parts = objects if objects is not None else \
+                len(placed) if placed and len({o["head"] for o in placed}) == 1 else None
+            print_cost = costs.estimate(s.get("printerId"), s["printerModel"], cost, estimate["seconds"], parts) \
+                if costs else None
             item = await self.library.add_file(gcode, name=name, file_name=file_name, source="cloud", parent_id=it["id"],
                                                estimate=estimate if any(estimate.values()) else None)
             warnings = [str(w)[:300] for w in info.get("warnings") or [] if isinstance(w, str)][:20]
-            job.result = {"cost": cost, "itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
+            job.result = {"cost": cost, "printCost": print_cost, "itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
                           "grams": grams, "layers": layers, "bytes": item["size"], "warnings": warnings,
                           "tips": tips, "hints": hints}
         except asyncio.CancelledError:

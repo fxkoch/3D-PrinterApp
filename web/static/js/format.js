@@ -61,5 +61,17 @@ const dayTime = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-dig
 export const shortDate = (unix) => dayTime.format(new Date(unix * 1000));        // "29.11.26"
 export const clockTime = (unix) => clock.format(new Date(unix * 1000));         // "15:42"
 
+// Money: "1,86 €" (no line break before the sign).
+export const euro = (v) => `${decimal(v, 2)} €`;
+
+// Print cost (server: costs.py, API.md 5.6): "Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €)", with more than one
+// piece on the plate " · je Teil ≈ 0,08 €". null without a cost.
+export function printCost(c) {
+  if (c?.total == null) return null;
+  const parts = [c.material != null && `Material ${euro(c.material)}`, c.electricity != null && `Strom ${euro(c.electricity)}`].filter(Boolean);
+  return `Druckkosten ≈\u00a0${euro(c.total)}${parts.length === 2 ? ` (${parts.join(' + ')})` : c.material == null ? ' (nur Strom, Material unbekannt)' : ' (nur Material, Druckzeit unbekannt)'}`
+    + (c.perPart != null ? ` · je Teil ≈\u00a0${euro(c.perPart)}` : '');
+}
+
 // Grams: "12,4 g" (one digit below 100 g, else whole grams).
 export const grams = (g) => (g == null ? null : g < 100 ? `${decimal(g, 1).replace(/,0$/, '')} g` : `${Math.round(g)} g`);
