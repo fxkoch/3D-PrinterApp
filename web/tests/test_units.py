@@ -484,6 +484,9 @@ class PetgSmoothingTests(unittest.TestCase):
             self.assertEqual(f["hot_plate_temp"], "70")
             self.assertEqual(f["textured_plate_temp"], "70")
         self.assertTrue(any("ab Schicht 2 70 °C" in a for a in applied))
+        # glow strings between the letters (16.12.): 0.8 mm retraction instead of Snapmaker's 0.4 mm, PETG unchanged
+        self.assertEqual(per[1]["filament_retraction_length"], "0.8")
+        self.assertEqual(per[0]["filament_retraction_length"], "0.6")
     def test_fast_purpose_and_other_plates_keep_their_first_layer(self):
         from makerslice_web.cloud import orcajob
         fast = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "purpose": "fast"}

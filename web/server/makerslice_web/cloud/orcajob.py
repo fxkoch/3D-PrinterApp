@@ -387,6 +387,13 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
         if any(t.startswith("PETG") for t in types):
             hints.append("Glow-PLA und PETG verkleben kaum: Einlagen formschlüssig einbetten (Hinterschnitt), nicht nur "
                          "aufeinander drucken.")
+        # Snapmakers Glow-Profil zieht nur 0,4 mm zurück (normales PLA am U1: 1,5 mm). Bei Glow-Schrift mit vielen kleinen
+        # Inseln in Schicht 1 blieben Fäden stehen, die die Sichtseite störten (16.12.) → 0,8 mm, bleibt unter der
+        # Grenze, ab der Glow-Partikel in der Düse eher stauen. Eine gespeicherte Kalibrierung ersetzt den Wert.
+        for i in used:
+            if i < len(filaments) and filaments[i]["type"].upper() == "PLA-GLOW":
+                per[i].setdefault("filament_retraction_length", "0.8")
+        applied.append("Glow-PLA: Rückzug 0,8 mm statt 0,4 mm (weniger Fäden zwischen den Buchstaben)")
     if any(t.startswith("TPU") for t in types):
         hints.append("TPU langsam drucken und möglichst von Hand laden, nicht über den ACE.")
     surface_and_purpose(s, filaments, used, process, per, applied, hints)
