@@ -11,6 +11,9 @@ Each such section of an OrcaSlicer G-code is wrapped with Klipper built-ins:
     RESTORE_GCODE_STATE NAME=MS_FIX  ; back to the tempo from before
     G1 F<last feed rate>             ; the feed rate the slicer expects to continue with
 
+On the U1 RESTORE_GCODE_STATE also puts back every fan speed saved with SAVE_GCODE_STATE (Snapmaker's Klipper,
+gcode_move.py): the fan commands of the slicer inside a section (overhang fan, fans off at the end of the print) are
+written again right after the restore, so the fans end up as the slicer meant.
 101 instead of 100 % lets the hub see that a protected section is running (it must not set quiet mode then). Sections
 never span a layer change or a head change, so a head change macro always runs at the printer's tempo; a travel longer
 than 2 mm inside a section is cut out of it the same way.
@@ -22,7 +25,7 @@ import math
 import os
 from pathlib import Path
 
-MARK = "; MakerSlice speedlock 2"                  # in the file once: already wrapped (any version)
+MARK = "; MakerSlice speedlock 3"                  # in the file once: already wrapped (any version)
 PERCENT = 101
 # OrcaSlicer feature types that end up visible, plus the whole first layer
 PROTECTED = frozenset({"Outer wall", "Overhang wall", "Bridge", "Bottom surface", "Top surface", "Ironing", "Gap infill"})
@@ -48,6 +51,12 @@ def apply(path: Path) -> int:
     tmp = path.with_name(path.name + ".speedlock")
     layer, typ, inside, feed, count = 0, None, False, None, 0
     x = y = 0.0
+    fans: dict[str, str] = {}             # fan → its last M106/M107 inside the open section (written again after it)
+
+    def close() -> str:
+        text = CLOSE + "".join(fans.values()) + (f"G1 F{feed}\n" if feed else "")
+        fans.clear()
+        return text
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as src:
         head = src.read(4096)
         if "; MakerSlice speedlock" in head:
@@ -67,7 +76,7 @@ def apply(path: Path) -> int:
                     tool = s[:1] == "T"
                     want = not end and not tool and (layer == 1 or typ in PROTECTED)
                     if inside and (not want or tool or s.startswith(";LAYER_CHANGE")):
-                        out.write(CLOSE + (f"G1 F{feed}\n" if feed else ""))
+                        out.write(close())
                         inside = False
                     out.write(line)
                     if want and not inside and layer >= 1:
@@ -91,7 +100,7 @@ def apply(path: Path) -> int:
                             f = tok[1:]
                     if inside and not has_e and math.hypot(nx - x, ny - y) > TRAVEL_MM:
                         # a travel is no surface: it follows the printer's tempo (quiet at night), the section goes on
-                        out.write(CLOSE + (f"G1 F{feed}\n" if feed else "") + line + OPEN)
+                        out.write(close() + line + OPEN)
                         count += 1
                     else:
                         out.write(line)
@@ -99,12 +108,16 @@ def apply(path: Path) -> int:
                     if f is not None:
                         feed = f
                     continue
+                if inside and s.startswith(("M106", "M107")):
+                    cmd = s.split(";", 1)[0].strip()
+                    fan = next((tok for tok in cmd.split()[1:] if tok[:1] == "P"), "P0")
+                    fans[fan] = cmd + "\n"
                 f = _feed(s)
                 if f is not None:
                     feed = f
                 out.write(line)
             if inside:
-                out.write(CLOSE + (f"G1 F{feed}\n" if feed else ""))
+                out.write(close())
     if not count:
         tmp.unlink(missing_ok=True)
         return 0

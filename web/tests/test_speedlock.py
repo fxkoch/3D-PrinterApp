@@ -28,7 +28,9 @@ G1 X4 Y4 E.1 F4800
 G1 X40 Y40 F30000
 G1 X41 Y40 E.1 F4800
 ;TYPE:Ironing
+M106 S255
 G1 X5 Y5 E.01 F1200
+M106 P2 S0
 ;TYPE:Sparse infill
 G1 X6 Y6 E.1
 ;TYPE:Top surface
@@ -68,7 +70,7 @@ class SpeedlockTests(unittest.TestCase):
         self.assertNotIn("MS_FIX", "\n".join(lines[lines.index(";TYPE:Inner wall"):j]))
         self.assertEqual(lines[j + 1:j + 3], ["SAVE_GCODE_STATE NAME=MS_FIX", "M220 S101"])
         k = lines.index(";TYPE:Sparse infill", j)
-        self.assertEqual(lines[k - 2:k], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F1200"])
+        self.assertEqual(lines[k - 4], "RESTORE_GCODE_STATE NAME=MS_FIX")
         self.assertNotIn("M220", "\n".join(lines[k:k + 3]))
         # closed at the layer change, the travel and the end G-code are not protected
         m = len(lines) - 1 - lines[::-1].index(";LAYER_CHANGE")
@@ -81,6 +83,13 @@ class SpeedlockTests(unittest.TestCase):
         i = lines.index("G1 X40 Y40 F30000")
         self.assertEqual(lines[i - 2:i], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F4800"])
         self.assertEqual(lines[i + 1:i + 3], ["SAVE_GCODE_STATE NAME=MS_FIX", "M220 S101"])
+
+    def test_fan_commands_inside_a_section_survive_the_restore(self):
+        # the U1's RESTORE_GCODE_STATE also restores the fans saved at the start of the section
+        _, out = self.run_on(GCODE)
+        lines = out.splitlines()
+        k = lines.index(";TYPE:Sparse infill", lines.index(";TYPE:Ironing"))
+        self.assertEqual(lines[k - 4:k], ["RESTORE_GCODE_STATE NAME=MS_FIX", "M106 S255", "M106 P2 S0", "G1 F1200"])
 
     def test_second_run_and_foreign_files_change_nothing(self):
         d = Path(tempfile.mkdtemp())
