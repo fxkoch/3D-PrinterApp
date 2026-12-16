@@ -389,7 +389,7 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
                          "aufeinander drucken.")
     if any(t.startswith("TPU") for t in types):
         hints.append("TPU langsam drucken und möglichst von Hand laden, nicht über den ACE.")
-    surface_and_purpose(s, filaments, used, process, per, applied, hints, on_bed)
+    surface_and_purpose(s, filaments, used, process, per, applied, hints)
     return process, per, applied, hints
 
 
@@ -402,7 +402,7 @@ IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("10%", "20", "0.1"), "ASA": ("1
 
 
 def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process: dict, per: list[dict],
-                        applied: list[str], hints: list[str], on_bed: list[int] | None = None) -> None:
+                        applied: list[str], hints: list[str]) -> None:
     """Smooth walls and tops tuned to the filament, and what the print goal (PrintPurpose) changes per filament.
     Everything here is a default: the user's own expert options are applied after it and win."""
     purpose = s.get("purpose") or "balanced"
@@ -459,11 +459,7 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         # 80 °C nur für die erste Schicht: danach die normale Betttemperatur. Lief das Bett den ganzen Druck auf 80 °C
         # (≈ Glasübergang von PETG), blieben dünne Teile weich und die gebügelte Oberseite wurde löchrig und rau
         # (Test3 15.12. und Nachtplatte 16.12.; P1/D mit 70–75 °C ab Schicht 2 waren die schönsten).
-        # Liegt PLA mit auf dem Bett (Glow-Schrift), nur 75 °C: PLA wird über ~70 °C weich, die dünnen Buchstaben druckt
-        # Orca zuerst und die PETG-Düse fährt gleich danach dicht daran entlang (16.12.: ein „L“ in TELIX haftete nicht).
-        # 75 °C gaben am 14.12. (G1) die schönste Sichtseite.
-        pla_on_bed = any(bed_family(filaments[i]["type"]) == "PLA" for i in (on_bed or []) if i < len(filaments))
-        bed = min(75 if pla_on_bed else 80, PLATE_MAX_BED.get("High Temp Plate") or 80)
+        bed = min(80, PLATE_MAX_BED.get("High Temp Plate") or 80)
         for i in fams:
             per[i].update({k: str(bed) for k in BED_KEYS if k.endswith("_initial_layer")})
         later = next((per[i].get("hot_plate_temp") for i in fams if per[i].get("hot_plate_temp")), None)
