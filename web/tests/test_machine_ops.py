@@ -110,6 +110,15 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DryDuringPrintTests(unittest.TestCase):
+    def test_the_ace_dries_during_a_print_but_nothing_else_moves(self):
+        # user OK 16.12.2026: „ACE darf auch während drucken trocknen“
+        self.assertTrue(run(runtime(state="printing"), {"command": "aceDry", "unit": 0, "on": True, "temperature": 45,
+                                                         "minutes": 240})[0].startswith("ACE_DRY ACE=0 TEMP=45"))
+        with self.assertRaises(ApiError):
+            machine_ops.plan(runtime(state="printing"), {"command": "loadHead", "head": 0})
+
+
 class ChamberTests(unittest.TestCase):
     def test_chamber_preheat_and_off(self):
         self.assertEqual(run(runtime(), {"command": "chamber", "on": True}),

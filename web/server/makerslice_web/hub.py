@@ -1237,8 +1237,8 @@ class PrinterHub:
         if not mats:
             self._plan_done(rt, p, f"{what} entfällt: keine Spule mehr in der Box")
             return
-        if s.state in ("printing", "paused") or self.print_upload_pending(pid):
-            return                          # machine_ops refuses during a print, and an upload is about to start one
+        if self.print_upload_pending(pid):
+            return                          # a print is about to start: dry once it runs (drying during prints is OK)
         surplus = self.solar.surplus_now()
         if now > p["at"] + self.DRY_LATE and not (surplus is not None and surplus >= self.DRYER_WATTS):
             # held up (a print, offline): the cheapest start from now on instead of whatever hour it is now – unless

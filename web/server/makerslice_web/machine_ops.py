@@ -66,7 +66,9 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
     caps = capabilities(rt.conn, s)
     if caps["filament"] is None:
         raise _unsupported("Dieser Drucker lässt sich über MakerSlice nicht beim Filament bedienen.")
-    if s.is_active or s.state in ("printing", "paused"):
+    # Drying is passive and the ACE dries while it feeds (user OK 16.12.2026: „ACE darf auch während drucken
+    # trocknen“) – everything that moves filament or the machine waits for the end of the print.
+    if cmd != "aceDry" and (s.is_active or s.state in ("printing", "paused")):
         raise _not_now("Während eines Drucks bewegt MakerSlice kein Filament und kalibriert nicht.")
     if s.ace is not None and s.ace.swapInProgress:
         raise _not_now("multiACE wechselt gerade Filament. Bitte warten, bis der Wechsel fertig ist.")

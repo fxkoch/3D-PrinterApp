@@ -1833,8 +1833,10 @@ Wünsche vom 16.12.2026:
 - Entfällt, wenn ab `at` keine Spule mehr in der Box ist.
 - Meldet sich die Box nicht (nicht verbunden, kein ACE, Klipper nicht bereit), wartet der Plan. Ist das 24 h nach
   `at` noch so, wird er gestrichen.
-- Wartet während eines Drucks und solange eine Datei zum Drucken an diesen Drucker unterwegs ist. Der Knopf
-  „Trocknen“ wartet darauf nicht.
+- Läuft auch während eines Drucks. Die ACE trocknet, während sie fördert (Freigabe 16.12.2026: „ACE darf auch während
+  drucken trocknen“), mit der Temperatur der empfindlichsten Rolle in der Box. Der Plan wartet nur, solange eine Datei
+  zum Drucken an diesen Drucker unterwegs ist. Auch der Knopf „Trocknen“ geht während eines Drucks. Alles, was Filament
+  bewegt (Laden, Entladen, Vorschieben) oder kalibriert, wartet weiter auf das Druckende.
 - Mehr als 30 min zu spät: neuer günstigster Start der nächsten 20 h, wenn er mehr als 15 min später liegt.
 - Beim Start nie heißer, als jede Spule in der Box verträgt (23.3).
 

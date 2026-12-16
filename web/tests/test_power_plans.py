@@ -463,12 +463,17 @@ class PlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.plans(), [])
             self.assertEqual(len(r.driver.sent), 1)
             self.assertTrue(any("entfällt: die Box trocknet schon" in m for m in r.messages()))
-            # due during a print: waits, never next to a running command, then the cheapest start from then on
+            # due during a print: the ACE dries while it feeds (user OK 16.12.2026 „ACE darf auch während drucken trocknen“)
             r.unit.drying = False
             r.prices()
             r.hub.plans.add(PID, {"kind": "dry", "unit": 0, "temp": 65, "minutes": 240, "at": r.clock[0], "avg": None})
             await r.tick(state="printing")
-            self.assertEqual(len(r.driver.sent), 1)
+            self.assertEqual(len(r.driver.sent), 2)
+            self.assertEqual(r.driver.sent[-1], "ACE_DRY ACE=0 TEMP=45 DURATION=540")
+            self.assertEqual(r.plans(), [])
+            # never next to a running command; held up for long, then the cheapest start from then on
+            del r.driver.sent[-1]
+            r.hub.plans.add(PID, {"kind": "dry", "unit": 0, "temp": 65, "minutes": 240, "at": r.clock[0], "avg": None})
             await r.rt.command_lock.acquire()
             await r.tick(state="complete")
             self.assertEqual(len(r.driver.sent), 1, "never next to a running command")

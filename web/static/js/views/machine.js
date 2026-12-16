@@ -94,8 +94,8 @@ export function filamentPanel(printer, st) {
       const top = ['v2', 'ace2k'].includes((u.kind || '').toLowerCase()) ? 65 : 55;
       content.push(h('div', { class: 'row-toggle' }, h('span', null, `${u.model} ${u.index + 1}`, u.drying ? h('span', { class: 't-caption secondary' }, ` · ${Math.round(u.dryingTarget ?? 0)} °C, noch ${Math.round(u.dryingRemainingMinutes ?? 0)} min`) : null),
         u.drying
-          ? ui.button('Aus', { size: 'sub', tone: 'gray', disabled: busy || printing, onClick: () => act.command(printer, { command: 'aceDry', unit: u.index, on: false }, 'Trocknen aus') })
-          : ui.button('4 h trocknen', { size: 'sub', tone: 'gray', disabled: busy || printing, onClick: async () => {
+          ? ui.button('Aus', { size: 'sub', tone: 'gray', disabled: busy, onClick: () => act.command(printer, { command: 'aceDry', unit: u.index, on: false }, 'Trocknen aus') })
+          : ui.button('4 h trocknen', { size: 'sub', tone: 'gray', disabled: busy, onClick: async () => {
             const t = Math.min(45, top);
             if (await ask(`${u.model} ${u.index + 1} trocknen?`, `${t} °C für 4 Stunden (PLA/PETG). Die Box wird warm.`, 'Trocknen')) act.command(printer, { command: 'aceDry', unit: u.index, on: true, temperature: t, minutes: 240 }, 'Trocknen');
           } })));
