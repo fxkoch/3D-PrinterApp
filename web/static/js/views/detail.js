@@ -264,6 +264,8 @@ async function chooseLoaded(printer, st, i) {
 export function speedLabel(s) {
   const modes = store.session.limits.speedModes;
   if (s.speedMode != null && modes[s.speedMode]) return modes[s.speedMode];
+  // 101 %: a section at the slicer's tested speed (first layer, top surface, ironing – speedlock, API.md 22)
+  if (s.speedPercent != null && Math.abs(s.speedPercent - 101) < 0.5) return '100 % (getestete Werte)';
   if (s.speedPercent != null) return `${Math.round(s.speedPercent)} %`;
   return null;
 }
@@ -324,8 +326,21 @@ function devicePanel(printer, st) {
       h('p', { class: 't-caption secondary' }, {
         off: 'Normales Tempo, Haube wie vom Drucker vorgegeben.',
         hood: 'Nur die Haubenlüfter laufen mit 30 % – leiser bei vollem Tempo. Wird es in der Kammer zu warm, dreht die Haube selbst hoch.',
-        full: 'Haube 30 % und halbes Tempo – am leisesten, ein Druck dauert etwa doppelt so lange.',
+        full: 'Haube 30 % und halbes Tempo – am leisesten. Erste Schicht, Oberseiten und Bügeln laufen weiter mit den getesteten Werten.',
       }[q]));
+    // Nachts automatisch leise (API.md 22.2): "Ganz leise" from–to, afterwards back to the mode from before.
+    const night = st.quietNight;
+    const setNight = (from, to) => act.command(printer, { command: 'quietNight', from, to }, 'Leise-Modus');
+    content.push(h('label', { class: 'row-toggle' }, h('span', null, 'Nachts automatisch ganz leise'),
+      ui.toggle({ checked: !!night, disabled: act.isBusy(printer.id), label: 'Nachts automatisch ganz leise',
+        onChange: (v) => (v ? setNight('23:00', '06:30') : setNight(null, null)) })));
+    if (night) {
+      const time = (value, other, first) => h('input', { type: 'time', value, class: 'pm-time', disabled: act.isBusy(printer.id),
+        'aria-label': first ? 'leise ab' : 'leise bis',
+        onchange: (e) => e.target.value && (first ? setNight(e.target.value, other) : setNight(other, e.target.value)) });
+      content.push(h('div', { class: 'prow tight' }, h('span', { class: 't-caption secondary grow' }, 'von'), time(night.from, night.to, true),
+        h('span', { class: 't-caption secondary' }, 'bis'), time(night.to, night.from, false)));
+    }
   }
   if (printer.model === 'snapmakerU1' && st.startPrefs) {
     // Start options of the printer's own print dialog, kept per printer and set right before every start.

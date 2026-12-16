@@ -170,6 +170,67 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             await again.enforce_quiet(rt)
             self.assertEqual(sent, [], "hood mode keeps the speed")
 
+    async def test_night_window_and_tested_sections(self):
+        import tempfile
+        from datetime import datetime
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub, in_night
+        night = {"from": "23:00", "to": "06:30"}
+        self.assertEqual([in_night(night, datetime(2026, 12, 16, h, m)) for h, m in ((22, 59), (23, 0), (3, 0), (6, 29), (6, 30))],
+                         [False, True, True, True, False])
+        self.assertTrue(in_night({"from": "13:00", "to": "15:00"}, datetime(2026, 12, 16, 14, 0)))
+        with tempfile.TemporaryDirectory() as d:
+            mk = lambda: PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),  # noqa: E731
+                                    allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            hub = mk()
+            sent, hood = [], []
+
+            async def setp(p):
+                sent.append(p)
+
+            async def gcode(script, timeout=10):
+                hood.append(script)
+            rt = NS(conn=NS(id="p1", name="U1"), command_lock=asyncio.Lock(),
+                    driver=NS(capabilities=lambda s: {"speed": "percent"}, set_speed_percent=setp, run_gcode=gcode),
+                    status=NS(state="printing", speedPercent=100.0, speedMode=None, currentLayer=5,
+                              purifier=NS(modeId=1, exhaustBase=0.3, innerBase=0.0, desiredTemp=45.0, criticalTemp=51.0)))
+            clock = [datetime(2026, 12, 16, 19, 30)]
+            hub.now = lambda: clock[0]
+            hub.set_night("p1", night)
+            hub.night_tick("p1", "U1", clock[0])
+            self.assertIsNone(hub.quiet.get("p1"), "evening: normal")
+            clock[0] = datetime(2026, 12, 16, 23, 0)
+            hub.night_tick("p1", "U1")
+            self.assertEqual(hub.quiet.get("p1"), "full")
+            self.assertEqual(mk().night["p1"]["auto"], True, "kept across restarts")
+            # a protected section (first layer / top surface / ironing at 101 %) is never slowed down
+            rt.status.speedPercent = 101.0
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [])
+            rt.status.speedPercent = 100.0          # the section restored the tempo from before
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [50])
+            # morning inside a protected section: the section restores 50 % – the tempo goes back right after it
+            rt.status.speedPercent = 101.0
+            clock[0] = datetime(2026, 12, 17, 6, 30)
+            hub.night_tick("p1", "U1")
+            self.assertIsNone(hub.quiet.get("p1"))
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [50])
+            rt.status.speedPercent = 50.0
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, [50, 100])
+            self.assertEqual(len(hood), 1, "cover fan back to 60 %")
+            self.assertIn("FAN_SPEED=0.6", hood[0])
+            # quiet chosen by hand at night stays in the morning
+            clock[0] = datetime(2026, 12, 17, 23, 5)
+            hub.night_tick("p1", "U1")
+            hub.night["p1"]["auto"] = False      # what the quiet command does
+            clock[0] = datetime(2026, 12, 18, 7, 0)
+            hub.night_tick("p1", "U1")
+            self.assertEqual(hub.quiet.get("p1"), "full")
+
 
 class ReplenishTests(unittest.IsolatedAsyncioTestCase):
     async def test_same_colour_refill_is_kept_on(self):

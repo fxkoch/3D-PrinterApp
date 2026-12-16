@@ -1742,3 +1742,33 @@ Groß-/Kleinschreibung verglichen (Bibliothek und Drucker bereinigen gleich, 7.6
   (Slice-Ergebnis und Bibliothekseintrag: Block „Vorab-Check“).
 - `preflightWarnings` (= `hints`) in `POST /api/library/{id}/check` und `GET /api/printers/{id}/files/check` – der
   Druckdialog „Vor dem Druck prüfen“ zeigt sie orange (Drucken bleibt möglich).
+
+## 22. Getestete Geschwindigkeiten und Leise-Modus nachts
+
+### 22.1 Feste Abschnitte (`speedlock.py`)
+
+Erste Schicht, Oberseiten (`;TYPE:Top surface`) und Bügeln (`;TYPE:Ironing`) laufen in jedem Tempo mit den Werten
+des Slicers – also mit den getesteten. Der Leise-Modus (50 %), „Schnell“ oder ein Tempo von Hand ändern nur den Rest.
+Wunsch vom 16.12.2026: „die Einstellungen für Bügeln sollten egal ob leise oder normal identisch sein“.
+
+- Jeder U1-G-Code wird nach dem Slicen umschlossen (Website: `cloud/jobs.py`, nicht bei Kalibriertests; lokal:
+  `tools/cloudslice/local_slice.py`). Vorn steht einmal `; MakerSlice speedlock 1`, ein zweiter Lauf ändert nichts.
+  - **Anfang:** `SAVE_GCODE_STATE NAME=MS_FIX` und `M220 S101`.
+  - **Ende:** `RESTORE_GCODE_STATE NAME=MS_FIX` und `G1 F<letzter Vorschub>`.
+- Abschnitte reichen nie über einen Schicht- oder Kopfwechsel. Die Wechsel-Makros laufen also im Tempo des Druckers.
+- **101 % markiert den Abschnitt für den Hub:** In dieser Zeit stellt er nie das Tempo um. Der Abschnitt stellt am Ende
+  selbst das Tempo von vorher wieder her. Die Live-Ansicht zeigt dann „100 % (getestete Werte)“.
+- **Bekannte Grenze:** Setzt ein Druck nach Stromausfall mitten in einem Abschnitt fort, fehlt der gespeicherte Zustand.
+  `RESTORE_GCODE_STATE` meldet dann einen Fehler.
+
+### 22.2 Nachts automatisch leise
+
+- **Befehl** `quietNight` (`POST /api/printers/{id}/command`): `{"from": "23:00", "to": "06:30"}`, mit `from: null` aus.
+  Ungültige Uhrzeiten → `400`.
+- **Zustand:** `PrinterState.quietNight` = `{from, to}` oder `null`, gespeichert in `quiet_night.json` im
+  Zustandsordner.
+- **Ab `from`:** Der Leise-Modus geht auf „Ganz leise“, also Haube 30 % und halbes Tempo, außer er ist es schon.
+- **Ab `to`:** Zurück auf den Modus von vorher, mit 100 % Tempo und Haube 60 %. Das passiert nur, wenn die Nacht den
+  Leise-Modus selbst eingeschaltet hat. Ein nachts von Hand gewählter Modus bleibt.
+- Läuft beim Umschalten gerade ein fester Abschnitt (22.1), stellt der Hub das Tempo direkt nach dem Abschnitt um.
+- Die Seite zeigt beim Leise-Modus den Schalter „Nachts automatisch ganz leise“ mit „von“ und „bis“.

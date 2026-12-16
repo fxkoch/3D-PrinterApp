@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
+from datetime import datetime
 from collections.abc import Callable
 
 from aiohttp import web
@@ -30,6 +32,20 @@ log = logging.getLogger("makerslice.hub")
 
 FAST_POLL, SLOW_POLL = 2.0, 30.0
 POLL_TIMEOUT = 20.0
+
+
+def hhmm(v) -> int | None:
+    """'23:00' → minutes after midnight, None for anything else."""
+    m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", v) if isinstance(v, str) else None
+    return int(m[1]) * 60 + int(m[2]) if m else None
+
+
+def in_night(cfg: dict, now: datetime) -> bool:
+    """Inside the window from–to (over midnight when from > to)."""
+    a, b, t = hhmm(cfg.get("from")), hhmm(cfg.get("to")), now.hour * 60 + now.minute
+    if a is None or b is None or a == b:
+        return False
+    return a <= t < b if a < b else (t >= a or t < b)
 CONSOLE_INTERVAL = 30.0
 EMIT_MIN_INTERVAL = 1.0
 COMMAND_TIMEOUT = 150.0
@@ -116,6 +132,8 @@ class Runtime:
             "capabilities": self.driver.capabilities(self.status),
             "status": self.status.to_json() if self.status else None,
             "quiet": self.hub.quiet.get(self.conn.id),     # None | "hood" | "full"
+            "quietNight": ({k: v for k, v in self.hub.night[self.conn.id].items() if k in ("from", "to")}
+                           if self.conn.id in self.hub.night else None),   # {"from": "23:00", "to": "06:30"} | None
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
             "spoolsLive": self.hub.spools.live(self.conn.id) if self.status is not None and self.status.is_active else None,
@@ -428,6 +446,20 @@ class PrinterHub:
         except (OSError, ValueError, AttributeError):
             self.quiet = {}
         self._quiet_applied: dict[str, float] = {}
+        # Nachts automatisch leise (16.12.2026, „etwa ab 23 Uhr … ab 6:30 wieder schnell“): per printer
+        # {"from", "to"} plus the last check ("inside") and whether the night switched quiet on itself ("auto",
+        # then it switches back in the morning to "before"). quiet_night.json in the state dir.
+        self.night_path = store.path.parent / "quiet_night.json"
+        try:
+            raw = json.loads(self.night_path.read_text())
+            self.night: dict[str, dict] = {k: v for k, v in raw.items() if isinstance(v, dict)
+                                           and hhmm(v.get("from")) is not None and hhmm(v.get("to")) is not None}
+        except (OSError, ValueError, AttributeError):
+            self.night = {}
+        # quiet "full" ended during a print inside a protected section (speedlock): the section restores half speed
+        # at its end, so the poll loop sets the normal tempo (and cover fan) right after it
+        self._speed_back: dict[str, dict] = {}
+        self.now = datetime.now                     # local time of netzpi (tests set their own)
         self._replenish_set: dict[str, float] = {}
         # Start options per printer (Snapmaker U1, like the printer's own print dialog): calibrate the flow (pressure
         # advance) and the vibration compensation before the print, timelapse. start_prefs.json in the state dir.
@@ -724,12 +756,74 @@ class PrinterHub:
             tmp.write_text(json.dumps(self.quiet))
             tmp.replace(self.quiet_path)
 
+    # speedlock.py: first layer, top surfaces and ironing run at 101 % (the slicer's tested speeds + a marker) and
+    # restore the tempo from before at their end – the hub never changes the tempo while such a section runs.
+    FIXED_PERCENT = 101
+
+    def in_fixed(self, s: PrinterStatus | None) -> bool:
+        return s is not None and s.speedPercent is not None and abs(s.speedPercent - self.FIXED_PERCENT) < 0.5
+
+    def _save_night(self) -> None:
+        with contextlib.suppress(OSError):
+            tmp = self.night_path.with_name(".quiet_night.json.tmp")
+            tmp.write_text(json.dumps(self.night))
+            tmp.replace(self.night_path)
+
+    def set_night(self, pid: str, cfg: dict | None) -> None:
+        if cfg:
+            self.night[pid] = {"from": cfg["from"], "to": cfg["to"]}      # checked again at the next poll
+        else:
+            self.night.pop(pid, None)
+        self._save_night()
+
+    def night_tick(self, pid: str, name: str, now: datetime | None = None) -> None:
+        """At the start of the night window quiet goes to "full" (unless it already is); at its end back to the mode
+        from before – only when the night switched it on itself (a mode chosen by hand at night stays)."""
+        cfg = self.night.get(pid)
+        if not cfg:
+            return
+        inside = in_night(cfg, now or self.now())
+        if cfg.get("inside") == inside:
+            return
+        first = "inside" not in cfg
+        cfg["inside"] = inside
+        cur = self.quiet.get(pid)
+        if inside and cur != "full":
+            cfg["auto"], cfg["before"] = True, cur
+            self.set_quiet(pid, "full")
+            self._quiet_applied.pop(pid, None)
+            self._speed_back.pop(pid, None)
+            self.eventlog.add("info", f"Nachts leise ab {cfg['from']}: Haube leise und halbes Tempo", name, pid)
+        elif not inside and not first and cfg.get("auto"):
+            before = cfg.pop("before", None)
+            cfg["auto"] = False
+            if cur == "full":
+                self.set_quiet(pid, before if before in self.QUIET_MODES else None)
+                self._speed_back[pid] = {"speed": before != "full", "hood": before is None}
+                self._quiet_applied.pop(pid, None)
+                self.eventlog.add("info", f"Ab {cfg['to']} wieder normales Tempo", name, pid)
+        self._save_night()
+
+    async def _hood_normal(self, s: PrinterStatus, d: Driver) -> None:
+        """Top cover fan back to the start G-code's 60 % (cooling mode keeps its temperature control)."""
+        p = s.purifier
+        if p is not None and p.modeId in (1, 2, 3) and hasattr(d, "run_gcode"):
+            extra = (f" ALARM_TEMP={p.criticalTemp or 51:g} DYNAMIC_FAN_CONTROL=1" if p.modeId == 1 else "")
+            await d.run_gcode(f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp or 45:g} "
+                              f"FAN_SPEED=0.6{extra}", timeout=30)
+
     async def enforce_quiet(self, rt: Runtime) -> None:
         """While a quiet mode is on and a print runs: "full" keeps half speed (Bambu: speed mode "Leise"), both
-        modes keep the top cover fan quiet."""
+        modes keep the top cover fan quiet. Also switches the night window and, after quiet ended, the tempo back."""
         s = rt.status
-        mode = self.quiet.get(rt.conn.id)
-        if not mode or s is None or s.state != "printing" or rt.command_lock.locked():
+        if s is None:
+            return
+        pid = rt.conn.id
+        self.night_tick(pid, rt.conn.name)
+        if s.state not in ("printing", "paused"):
+            self._speed_back.pop(pid, None)
+        mode = self.quiet.get(pid)
+        if (not mode and pid not in self._speed_back) or s.state != "printing" or rt.command_lock.locked():
             return
         # Not during the start sequence (heating, bed mesh, flow calibration): the printer's G-code queue is blocked,
         # every try timed out and still stayed queued – eight identical commands piled up (2026-12-12 00:03).
@@ -739,7 +833,20 @@ class PrinterHub:
         if time.monotonic() - self._quiet_applied.get(rt.conn.id, 0) < 20:
             return
         speed = rt.driver.capabilities(s)["speed"]
+        if self.in_fixed(s):
+            return                                  # a protected section runs at the slicer's speed – after it
         try:
+            back = self._speed_back.pop(pid, None)
+            if back:
+                self._quiet_applied[pid] = time.monotonic()
+                if back.get("speed") and speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - 100) > 2):
+                    await rt.driver.set_speed_percent(100)
+                elif back.get("speed") and speed == "modes" and s.speedMode != 2:
+                    await rt.driver.set_speed_mode(2)
+                if back.get("hood"):
+                    await self._hood_normal(s, rt.driver)
+                self.eventlog.add("info", "Leise-Modus beendet: normales Tempo", rt.conn.name, pid)
+                return
             if mode != "full":
                 pass
             elif speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - self.QUIET_PERCENT) > 2):
@@ -1063,7 +1170,7 @@ class PrinterHub:
         """Checks a command against API.md 5; returns (busy/title, log text, action)."""
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "stop", "filament", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
-                 "speedPercent", "startFile", "quiet", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
+                 "speedPercent", "startFile", "quiet", "quietNight", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
                  *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
@@ -1188,23 +1295,49 @@ class PrinterHub:
             async def quiet(d: Driver) -> None:
                 self.set_quiet(rt.conn.id, new)
                 self._quiet_applied.pop(rt.conn.id, None)
+                self._speed_back.pop(rt.conn.id, None)
+                night = self.night.get(rt.conn.id)
+                if night and night.get("auto"):          # chosen by hand: the morning does not switch it back
+                    night["auto"] = False
+                    night.pop("before", None)
+                    self._save_night()
                 if s.state == "printing" or s.state == "paused":
                     if new == "full" or prev == "full":
-                        if caps["speed"] == "percent":
+                        if self.in_fixed(rt.status):
+                            # a protected section restores its tempo from before at its end – the poll loop sets
+                            # half speed (quiet on) or 100 % (quiet off) right after it
+                            if new != "full":
+                                self._speed_back[rt.conn.id] = {"speed": True, "hood": False}
+                        elif caps["speed"] == "percent":
                             await d.set_speed_percent(self.QUIET_PERCENT if new == "full" else 100)
                         elif caps["speed"] == "modes":
                             await d.set_speed_mode(1 if new == "full" else 2)
-                    p = s.purifier
-                    if new is None and prev and p is not None and p.modeId in (1, 2, 3) and hasattr(d, "run_gcode"):
-                        # back to the start G-code's 60 % (cooling mode keeps its temperature control)
-                        extra = (f" ALARM_TEMP={p.criticalTemp or 51:g} DYNAMIC_FAN_CONTROL=1" if p.modeId == 1 else "")
-                        await d.run_gcode(f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp or 45:g} "
-                                          f"FAN_SPEED=0.6{extra}", timeout=30)
+                    if new is None and prev:
+                        await self._hood_normal(s, d)
             text = {"off": "Leise-Modus aus", "hood": "Leise-Modus: nur Haube leise, normales Tempo",
                     "full": "Leise-Modus: Haube leise und halbes Tempo"}[mode]
             return "Leise-Modus", text, quiet
+        if cmd == "quietNight":
+            a, b = body.get("from"), body.get("to")
+            if a is None:
+                cfg = None
+            elif hhmm(a) is None or hhmm(b) is None or hhmm(a) == hhmm(b):
+                raise invalid("Bitte Uhrzeiten wie 23:00 angeben.", "from")
+            elif caps["speed"] == "none":
+                raise ApiError(409, "unsupported", "Dieser Drucker lässt sich nicht langsamer stellen.")
+            else:
+                cfg = {"from": f"{hhmm(a) // 60:02d}:{hhmm(a) % 60:02d}", "to": f"{hhmm(b) // 60:02d}:{hhmm(b) % 60:02d}"}
+
+            async def night(d: Driver) -> None:
+                self.set_night(rt.conn.id, cfg)
+                self.night_tick(rt.conn.id, rt.conn.name)
+
+            return "Leise-Modus", (f"Nachts automatisch leise: {cfg['from']}–{cfg['to']} Uhr" if cfg
+                                   else "Nachts automatisch leise: aus"), night
         if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id) == "full":
             self.set_quiet(rt.conn.id, "hood")   # a speed chosen by hand keeps only the quiet cover
+        if cmd in ("speedPercent", "speedMode"):
+            self._speed_back.pop(rt.conn.id, None)
 
         def not_now(message: str) -> ApiError:
             return ApiError(409, "not_allowed_now", message)

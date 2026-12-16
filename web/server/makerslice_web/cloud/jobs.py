@@ -536,8 +536,12 @@ class SliceManager:
                     if not moved:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
+            # first layer, top surfaces and ironing keep the slicer's (tested) speed in quiet mode or any other tempo
+            # (speedlock.py, API.md 22) – Klipper on the U1; calibration tests set their own speeds
+            from .. import gcodecheck, preflight, speedlock
+            if s["printerModel"] == "snapmakerU1" and not calib:
+                await asyncio.to_thread(speedlock.apply, gcode)
             # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
-            from .. import gcodecheck, preflight
             from ..library.store import run_check
             stacked, objects = await asyncio.to_thread(gcodecheck.scan_file, gcode)
             hints[:0] = stacked

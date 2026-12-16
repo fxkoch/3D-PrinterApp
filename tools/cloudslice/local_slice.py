@@ -121,7 +121,9 @@ def main() -> int:
     out_name, file_name = orcajob.result_name(name, s["quality"], "+".join(mats))
     print(f"Gesliced in {time.monotonic() - t0:.0f} s: {file_name} · {round((info.get('seconds') or 0) / 60)} min · "
           f"{info.get('filament_g')} g")
-    from makerslice_web import gcodecheck, preflight
+    from makerslice_web import gcodecheck, preflight, speedlock
+    if s["printerModel"] == "snapmakerU1":            # first layer, tops, ironing: same speed in every tempo (API.md 22)
+        print("Feste Geschwindigkeit (erste Schicht, Oberseiten, Bügeln):", speedlock.apply(gcode), "Abschnitte")
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)
     check = preflight.scan(gcode)                     # Vorab-Check (API.md 21): rules from real prints

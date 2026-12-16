@@ -697,3 +697,5 @@ a.row { color: var(--label); }
 .cut-row { display: flex; flex-direction: column; gap: 8px; }
 .cut-slider { display: flex; align-items: center; gap: 8px; }
 .cut-slider input[type=range] { flex: 1 1 auto; accent-color: var(--accent); }
+/* Nachts automatisch leise: von / bis (detail.js) */
+.pm-time { font: inherit; font-size: 16px; color: var(--label); background: var(--fill-3, transparent); border: 1px solid var(--separator); border-radius: 8px; padding: 4px 8px; min-width: 0; }
