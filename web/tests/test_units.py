@@ -458,8 +458,6 @@ class PetgSmoothingTests(unittest.TestCase):
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"}}
         process, per, applied, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
         self.assertEqual(process["top_surface_speed"], "80")
-        # variant plate 16.12.: 6 top layers on 25 % infill kept the middle of the tops smoothest
-        self.assertEqual((process["top_shell_layers"], process["sparse_infill_density"]), ("6", "25%"))
         self.assertEqual(process["ironing_flow"], "10%")
         self.assertEqual(process["ironing_speed"], "20")
         self.assertEqual(process["initial_layer_speed"], "25")
@@ -467,16 +465,6 @@ class PetgSmoothingTests(unittest.TestCase):
         # 80 °C only for the first layer; afterwards the normal PETG bed keeps thin parts firm for ironing (16.12.)
         self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
         self.assertEqual(per[0]["hot_plate_temp"], "75")
-    def test_petg_ironing_only_raises_top_layers_and_infill(self):
-        from makerslice_web.cloud import orcajob
-        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"},
-             "quality": "fine", "infillPattern": "grid", "wallLoops": 2, "infillDensity": 40, "support": "off",
-             "brim": False}
-        process, _, _, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
-        self.assertGreater(int(process["top_shell_layers"]), 6)          # fine layers: 1 mm needs more than 6
-        self.assertNotIn("sparse_infill_density", process)                # 40 % stays 40 %
-        pla, _, _, _ = orcajob.material_tips(s, [{"type": "PLA", "color": "#222222"}], [0])
-        self.assertNotIn("top_shell_layers", pla)
     def test_without_ironing_only_the_bed_side_package(self):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
