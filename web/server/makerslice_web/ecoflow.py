@@ -44,6 +44,9 @@ log = logging.getLogger("makerslice.ecoflow")
 
 HOST = "https://api-e.ecoflow.com"            # EU
 QUOTA_PATH = "/iot-open/sign/device/quota/all"
+LIST_PATH = "/iot-open/sign/device/list"
+LIST_TTL = 1800.0                             # the account's device list is asked every 30 min
+MAX_DEVICES = 8
 SECRET_FILE = "ecoflow.json"                  # vault: {"accessKey", "secretKey", "serial"}
 POLL = 60.0                                   # every minute while configured …
 MAX_BACKOFF = 900.0                           # … while failing 2, 4, 8 … min, at most every 15 min
@@ -172,6 +175,18 @@ def parse_quota(data) -> dict:
             "keys": sorted(flat)}
 
 
+def combine(parts: list[dict]) -> dict:
+    """The values of all devices of a STREAM system: only one device (the system's main unit, 16.12.2026 the STREAM AC
+    „Bad links“, not the STREAM Ultra) reports the system's battery level, grid and load – the others report 0. So the
+    largest value per field counts (grid: the largest by amount), which never adds a system total twice."""
+    def top(k):
+        vals = [p[k] for p in parts if p.get(k) is not None]
+        return max(vals) if vals else None
+    grids = [p["gridW"] for p in parts if p.get("gridW") is not None]
+    return {"solarW": top("solarW"), "socPercent": top("socPercent"), "gridW": max(grids, key=abs) if grids else None,
+            "loadW": top("loadW"), "keys": sorted(set().union(*[set(p["keys"]) for p in parts])) if parts else []}
+
+
 def mask(serial: str) -> str:
     return f"{serial[:4]}…{serial[-2:]}" if len(serial) > 8 else "…"
 
@@ -291,6 +306,8 @@ class EcoFlow:
         self.version = 0                           # changes with every new value (caches)
         self._keys_logged = False
         self._fails = 0                            # failed calls in a row (the poll pause doubles)
+        self._devices: list[str] = []              # serials of the account (device list), asked every 30 min
+        self._devices_at = 0.0
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
 
@@ -397,20 +414,44 @@ class EcoFlow:
     def url(self, serial: str) -> str:
         return f"{HOST}{QUOTA_PATH}?{urlencode({'sn': serial})}"
 
+    async def _serials(self, fetch: Fetch, cred: dict) -> list[str]:
+        """The entered serial first, then every other online device of the account (a STREAM system has several and
+        only its main unit reports battery, grid and load). Falls back to the entered serial."""
+        now = self.clock()
+        if not self._devices or now - self._devices_at >= LIST_TTL:
+            try:
+                ans = await fetch(f"{HOST}{LIST_PATH}", signed_headers({}, cred["accessKey"], cred["secretKey"]))
+                rows = ans.get("data") if isinstance(ans, dict) and str(ans.get("code")) == "0" else None
+                if isinstance(rows, list):
+                    sns = [d["sn"] for d in rows if isinstance(d, dict) and isinstance(d.get("sn"), str)
+                           and SERIAL_RE.match(d["sn"]) and d.get("online", 1) in (1, True, "1")]
+                    self._devices = sns[:MAX_DEVICES]
+                    self._devices_at = now
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 – the list is optional: the entered serial still works
+                self._devices_at = now
+        others = [sn for sn in self._devices if sn != cred["serial"]]
+        return [cred["serial"], *others]
+
     async def refresh(self, fetch: Fetch) -> bool:
         cred = self.credentials()
         if cred is None:
             return False
-        params = {"sn": cred["serial"]}
         unknown = None
         try:
-            answer = await fetch(self.url(cred["serial"]),
-                                 signed_headers(params, cred["accessKey"], cred["secretKey"]))
-            code = answer.get("code") if isinstance(answer, dict) else None
-            if str(code) != "0":
-                msg = answer.get("message") if isinstance(answer, dict) and isinstance(answer.get("message"), str) else ""
-                raise ValueError(f"EcoFlow meldet: {msg[:120] or 'Fehler'} (Code {str(code)[:12]})")
-            values = parse_quota(answer.get("data"))
+            parts, first_error = [], None
+            for sn in await self._serials(fetch, cred):
+                answer = await fetch(self.url(sn), signed_headers({"sn": sn}, cred["accessKey"], cred["secretKey"]))
+                code = answer.get("code") if isinstance(answer, dict) else None
+                if str(code) != "0":
+                    msg = answer.get("message") if isinstance(answer, dict) and isinstance(answer.get("message"), str) else ""
+                    first_error = first_error or f"EcoFlow meldet: {msg[:120] or 'Fehler'} (Code {str(code)[:12]})"
+                    continue
+                parts.append(parse_quota(answer.get("data")))
+            if not parts:
+                raise ValueError(first_error or "EcoFlow meldet keine Werte")
+            values = combine(parts)
             names = key_names(values["keys"], cred["serial"])
             if not self._keys_logged:
                 # once (per set of credentials), before anything is decided about the values: which names came –

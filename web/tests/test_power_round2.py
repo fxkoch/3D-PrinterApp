@@ -697,7 +697,8 @@ class EcoFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cm.records[0].levelname, "INFO", "INFO: it reaches the journal")
             self.assertIn("cmsBattSoc, powGetPvSum", cm.output[0])
             self.assertNotIn("420", cm.output[0])
-            url, headers = calls[0]
+            self.assertEqual(calls[0][0], "https://api-e.ecoflow.com/iot-open/sign/device/list", "the account's devices first")
+            url, headers = calls[1]
             self.assertEqual(url, "https://api-e.ecoflow.com/iot-open/sign/device/quota/all?sn=TESTSERIAL0001")
             self.assertEqual(headers["accessKey"], FAKE_CRED["accessKey"])
             self.assertNotIn(FAKE_CRED["secretKey"], url + json.dumps(headers))
@@ -1046,6 +1047,34 @@ class CheapStartJsTests(unittest.TestCase):
         self.assertEqual(r["thrown"], "Die Strompreise haben sich geändert", "the caller shows it")
         self.assertEqual(r["bodyNow"], {"command": "plan", "kind": "start", "path": "a.gcode", "finishBy": "07:30",
                                         "confirm": True, "expectAt": None})
+
+
+
+class StreamSystemTests(unittest.IsolatedAsyncioTestCase):
+    def test_a_stream_system_takes_battery_grid_and_load_from_the_device_that_reports_them(self):
+        # 16.12.2026 on the real STREAM: only the AC unit „Bad links“ reported SoC 31 %, grid and load 334 W
+        parts = [ecoflow.parse_quota({"cmsBattSoc": 0.0, "powGetPvSum": 0.0, "powGetSysGrid": 0.0, "powGetSysLoad": 0.0}),
+                 ecoflow.parse_quota({"cmsBattSoc": 31.0, "powGetPvSum": 0.0, "powGetSysGrid": 334.0, "powGetSysLoad": 334.0})]
+        v = ecoflow.combine(parts)
+        self.assertEqual((v["socPercent"], v["gridW"], v["loadW"], v["solarW"]), (31.0, 334.0, 334.0, 0.0))
+
+    async def test_all_online_devices_of_the_account_are_asked(self):
+        with tempfile.TemporaryDirectory() as d:
+            from makerslice_web.vault import Vault
+            ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: T0)
+            ef.store(dict(FAKE_CRED))
+            asked = []
+
+            async def fetch(url, headers):
+                asked.append(url)
+                if url.endswith("/device/list"):
+                    return {"code": "0", "data": [{"sn": "TESTSERIAL0001", "online": 1}, {"sn": "OTHERSERIAL02", "online": 1},
+                                                  {"sn": "OFFLINESER03", "online": 0}]}
+                soc = 31.0 if "OTHERSERIAL02" in url else 0.0
+                return quota_answer({"cmsBattSoc": soc, "powGetPvSum": 0.0})
+            self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(ef.live["socPercent"], 31.0)
+            self.assertFalse(any("OFFLINESER03" in u for u in asked))
 
 
 if __name__ == "__main__":
