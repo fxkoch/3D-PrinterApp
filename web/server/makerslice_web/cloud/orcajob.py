@@ -456,11 +456,15 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
         process.setdefault("initial_layer_line_width", "0.5")
         process.setdefault("bottom_surface_pattern", "concentric")
+        # 80 °C nur für die erste Schicht: danach die normale Betttemperatur. Lief das Bett den ganzen Druck auf 80 °C
+        # (≈ Glasübergang von PETG), blieben dünne Teile weich und die gebügelte Oberseite wurde löchrig und rau
+        # (Test3 15.12. und Nachtplatte 16.12.; P1/D mit 70–75 °C ab Schicht 2 waren die schönsten).
         bed = min(80, PLATE_MAX_BED.get("High Temp Plate") or 80)
         for i in fams:
-            per[i].update({k: str(bed) for k in BED_KEYS})
+            per[i].update({k: str(bed) for k in BED_KEYS if k.endswith("_initial_layer")})
+        later = next((per[i].get("hot_plate_temp") for i in fams if per[i].get("hot_plate_temp")), None)
         applied.append(f"PETG auf glatter PEI: glänzende Unterseite – erste Schicht 25 mm/s, Bahnen 0,5 mm, konzentrisch, "
-                       f"Bett {bed} °C")
+                       f"Bett {bed} °C" + (f", ab Schicht 2 {later} °C (feste Oberseite zum Bügeln)" if later else ""))
     if "TPU" in fams.values():
         process["ironing_type"] = "no ironing"
         process["sparse_infill_pattern"] = "gyroid"            # flexible: gyroid gives evenly

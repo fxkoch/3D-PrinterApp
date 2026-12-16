@@ -462,7 +462,9 @@ class PetgSmoothingTests(unittest.TestCase):
         self.assertEqual(process["ironing_speed"], "20")
         self.assertEqual(process["initial_layer_speed"], "25")
         self.assertEqual(process["initial_layer_line_width"], "0.5")
-        self.assertEqual(per[0]["hot_plate_temp"], "80")
+        # 80 °C only for the first layer; afterwards the normal PETG bed keeps thin parts firm for ironing (16.12.)
+        self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
+        self.assertEqual(per[0]["hot_plate_temp"], "75")
     def test_without_ironing_only_the_bed_side_package(self):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
@@ -470,7 +472,18 @@ class PetgSmoothingTests(unittest.TestCase):
         self.assertNotEqual(process.get("top_surface_speed"), "80")
         self.assertEqual(process["initial_layer_speed"], "25")
         self.assertEqual(process["bottom_surface_pattern"], "concentric")
-        self.assertEqual(per[0]["hot_plate_temp"], "80")
+        self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
+        self.assertEqual(per[0]["hot_plate_temp"], "75")
+    def test_glow_on_the_bed_drops_to_the_shared_temperature_after_layer_one(self):
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"}}
+        fil = [{"type": "PETG", "color": "#222222"}, {"type": "PLA-Glow", "color": "#ccffaa"}]
+        _, per, applied, _ = orcajob.material_tips(s, fil, [0, 1])
+        for f in per:
+            self.assertEqual(f["hot_plate_temp_initial_layer"], "80")
+            self.assertEqual(f["hot_plate_temp"], "70")
+            self.assertEqual(f["textured_plate_temp"], "70")
+        self.assertTrue(any("ab Schicht 2 70 °C" in a for a in applied))
     def test_fast_purpose_and_other_plates_keep_their_first_layer(self):
         from makerslice_web.cloud import orcajob
         fast = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "purpose": "fast"}
