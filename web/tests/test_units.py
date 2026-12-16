@@ -480,10 +480,14 @@ class PetgSmoothingTests(unittest.TestCase):
         fil = [{"type": "PETG", "color": "#222222"}, {"type": "PLA-Glow", "color": "#ccffaa"}]
         _, per, applied, _ = orcajob.material_tips(s, fil, [0, 1])
         for f in per:
-            self.assertEqual(f["hot_plate_temp_initial_layer"], "80")
+            # PLA on the bed: 75 °C in the first layer (PLA softens above ~70 °C), then the shared 70 °C
+            self.assertEqual(f["hot_plate_temp_initial_layer"], "75")
             self.assertEqual(f["hot_plate_temp"], "70")
             self.assertEqual(f["textured_plate_temp"], "70")
-        self.assertTrue(any("ab Schicht 2 70 °C" in a for a in applied))
+        self.assertTrue(any("Bett 75 °C, ab Schicht 2 70 °C" in a for a in applied))
+        # glow only above the bed (black PETG face): the full 80 °C first layer stays
+        _, per, _, _ = orcajob.material_tips(s, fil, [0, 1], touching=[0])
+        self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
     def test_fast_purpose_and_other_plates_keep_their_first_layer(self):
         from makerslice_web.cloud import orcajob
         fast = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "purpose": "fast"}
