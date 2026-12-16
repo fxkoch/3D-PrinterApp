@@ -537,12 +537,17 @@ class SliceManager:
                         raise cloud_failed("Im Rückzug-Test fand sich keine Rückzugsbewegung zum Anpassen.")
                 await asyncio.to_thread(gcode.write_text, text, encoding="utf-8")
             # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
-            from .. import gcodecheck
+            from .. import gcodecheck, preflight
+            from ..library.store import run_check
             stacked, objects = await asyncio.to_thread(gcodecheck.scan_file, gcode)
             hints[:0] = stacked
+            # Vorab-Check (preflight.py): rules from real prints + the difference to the print marked good – not for
+            # calibration tests, they change such values on purpose (retraction tower without lift)
+            check = await run_check(gcode) if not calib else {"v": preflight.VERSION}
             if len(used) > 1:
                 # Snapmaker U1 forum: prints with several hundred head changes stalled half way (~600 changes).
-                changes = await asyncio.to_thread(count_tool_changes, gcode)
+                changes = check["toolChanges"] if isinstance(check.get("toolChanges"), int) else \
+                    await asyncio.to_thread(count_tool_changes, gcode)
                 if changes > 400:
                     hints.append(f"{changes} Kopfwechsel in diesem Druck – sehr viele. Bei mehreren hundert Wechseln ist der "
                                  "U1 schon stehen geblieben: Farben möglichst auf wenige Schichten legen (z. B. Schrift nur "
@@ -579,11 +584,12 @@ class SliceManager:
             print_cost = costs.estimate(s.get("printerId"), s["printerModel"], cost, estimate["seconds"], parts) \
                 if costs else None
             item = await self.library.add_file(gcode, name=name, file_name=file_name, source="cloud", parent_id=it["id"],
-                                               estimate=estimate if any(estimate.values()) else None)
+                                               estimate=estimate if any(estimate.values()) else None, check=check)
             warnings = [str(w)[:300] for w in info.get("warnings") or [] if isinstance(w, str)][:20]
             job.result = {"cost": cost, "printCost": print_cost, "itemId": item["id"], "fileName": item["fileName"], "seconds": estimate["seconds"],
                           "grams": grams, "layers": layers, "bytes": item["size"], "warnings": warnings,
-                          "tips": tips, "hints": hints}
+                          "tips": tips, "hints": hints,
+                          "check": preflight.public(check, getattr(self.library, "good", None), item["id"])}
         except asyncio.CancelledError:
             release()
             self._finish(job, "cancelled", "Slicen abgebrochen.")

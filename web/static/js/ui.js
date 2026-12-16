@@ -366,6 +366,25 @@ export function priceDetails(c, cls = 't-caption secondary', remember = true) {
     h('p', { class: 'calc-note' }, 'Werte ändern: Drucker → Filament & Kalibrierung → Druckkosten & Kalkulation'));
 }
 
+// Vorab-Check of a G-code (preflight.py, API.md 21): hints from rules learned on real prints, and what differs from the
+// print marked „Gut geworden“ with the same printer, plate and materials. null without a check.
+export function preflightBlock(c) {
+  if (!c) return null;
+  const g = c.good;
+  const day = (t) => new Date(t * 1000).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+  const hints = c.hints ?? [];
+  return h('div', { class: 'slice-tips' },
+    h('p', { class: 't-caption w600' }, 'Vorab-Check'),
+    hints.length ? hints.map((t) => h('p', { class: 't-caption c-orange' }, '• ', t))
+      : h('p', { class: 't-caption secondary' }, '✓ Keine bekannte Fehlerquelle gefunden'),
+    c.isGood && h('p', { class: 't-caption c-green' }, '✓ Dieser Druck ist das Vorbild für neue Drucke'),
+    g && g.same && h('p', { class: 't-caption secondary' }, `✓ Gleiche Einstellungen wie der gute Druck „${g.file}“ vom ${day(g.time)}`),
+    g && !g.same && h('p', { class: 't-caption secondary' }, `Anders als beim guten Druck „${g.file}“ vom ${day(g.time)}:`),
+    g && !g.same && (g.lines ?? []).map((l) => h('p', { class: 't-caption secondary' }, '– ', l)),
+    !g && !c.isGood && h('p', { class: 't-caption2 tertiary' },
+      `Noch kein Vorbild für ${c.label}: nach einem gelungenen Druck unter „Verlauf“ auf „Gut geworden“ tippen – dann zeigt MakerSlice hier jede Abweichung.`));
+}
+
 // "Druckkosten ≈ … (Material … + Strom …)" (or, without printCost, "Material ≈ …") and below it priceDetails – after
 // slicing, when sending and before a start (dialogs: remember false). null without any cost.
 export function printCostInfo(c, { material = null, cls = 't-caption secondary', suffix = '', remember = true } = {}) {

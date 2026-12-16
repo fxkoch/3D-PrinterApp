@@ -15,7 +15,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from .. import filecheck, threemf
+from .. import filecheck, preflight, threemf
 from ..errors import ApiError, not_found
 from ..eventlog import EventLog
 from ..store import write_atomic
@@ -272,6 +272,16 @@ def _small(z: zipfile.ZipFile, name: str, limit: int) -> bytes | None:
 
 # --- the library -------------------------------------------------------------------------------------------------------
 
+async def run_check(path: Path) -> dict:
+    """The Vorab-Check (preflight.scan) in a thread – {"v": …} alone for G-code it cannot read (no slicer settings), so
+    it is not tried again. A failing check never stops an upload."""
+    try:
+        return await asyncio.to_thread(preflight.scan, path) or {"v": preflight.VERSION}
+    except Exception:  # noqa: BLE001
+        log.exception("Vorab-Check fehlgeschlagen: %s", path.name)
+        return {"v": preflight.VERSION}
+
+
 def gcode_thumbnail(path: Path, head: int = 3 * 1024 * 1024) -> bytes | None:
     """The largest PNG thumbnail (`; thumbnail begin WxH LEN` … `; thumbnail end`) in the first MB of a G-code."""
     import base64
@@ -309,6 +319,7 @@ class Library:
         self.broadcast = broadcast
         self.items: dict[str, dict] = {}
         self.busy: dict[str, str] = {}
+        self.good: preflight.GoodPrints | None = None   # set by the library service (the hub's prints marked good)
 
     # --- loading and saving ----------------------------------------------------------------------------------------
     def load(self) -> None:
@@ -380,6 +391,32 @@ class Library:
             raise item_not_found()
         return it
 
+    def find_gcode(self, file: str, job: dict | None = None) -> dict | None:
+        """The library G-code that is this printer file: same name (folder and cleaning aside) and – with a job
+        {estimate, start} of the printer – the same version (printmarks.same_version: a later slice under the same name
+        is another G-code). The newest when several fit."""
+        from .printmarks import same_version
+        hits = [i for i in self.items.values() if i["format"] == "gcode" and preflight.same_file(i["fileName"], file)
+                and (job is None or same_version(i, job))]
+        return max(hits, key=lambda i: i["added"]) if hits else None
+
+    @staticmethod
+    def can_be_good(it: dict | None) -> bool:
+        """A G-code whose settings can become the comparison: checked with a fingerprint, or not checked yet."""
+        c = (it or {}).get("check")
+        return it is not None and (c is None or c.get("v") != preflight.VERSION or isinstance(c.get("fp"), dict))
+
+    async def ensure_check(self, it: dict) -> dict | None:
+        """The item's Vorab-Check – run now for G-code that came before the check (or an older check version)."""
+        c = it.get("check")
+        if it["format"] != "gcode" or (c and c.get("v") == preflight.VERSION):
+            return c
+        c = await run_check(self.path_of(it))
+        if it["id"] in self.items:
+            it["check"] = c
+            self.save()
+        return c
+
     def used_bytes(self) -> int:
         return sum(it["size"] + it.get("coverSize", 0) for it in self.items.values())
 
@@ -401,6 +438,7 @@ class Library:
                 "printerModel": it.get("printerModel"), "estimate": it.get("estimate"), "plates": plates,
                 "projectFilaments": it.get("projectFilaments"), "projectProcess": it.get("projectProcess"),
                 "parentId": it.get("parentId"),
+                "check": preflight.public(it.get("check"), self.good, iid),    # Vorab-Check (G-code)
                 "busy": self.busy.get(iid)}
 
     def list_json(self) -> dict:
@@ -450,8 +488,10 @@ class Library:
 
     async def add_file(self, tmp: Path, *, name: str, file_name: str, source: str, source_id: str | None = None,
                        page_url: str | None = None, author: str | None = None, license: str | None = None,  # noqa: A002
-                       cover: bytes | None = None, parent_id: str | None = None, estimate: dict | None = None) -> dict:
-        """Checks the arrived file, makes room and moves it into the library. The temp file is gone afterwards."""
+                       cover: bytes | None = None, parent_id: str | None = None, estimate: dict | None = None,
+                       check: dict | None = None) -> dict:
+        """Checks the arrived file, makes room and moves it into the library. The temp file is gone afterwards. G-code
+        gets its Vorab-Check (preflight.py) – `check` when the caller already ran it."""
         try:
             ext = extension(file_name)
             if ext is None:
@@ -469,6 +509,8 @@ class Library:
                 # Orca CLI could not) – G-code uploaded without its model had no picture at all (2026-12-13)
                 cover = await asyncio.to_thread(gcode_thumbnail, tmp)
             cover = cover if cover and len(cover) <= COVER_LIMIT else None
+            if fmt == "gcode" and check is None:
+                check = await run_check(tmp)
             self.make_room(size + (len(cover) if cover else 0))
             iid = "l" + secrets.token_hex(8)
             it = {"id": iid, "name": clean_name(name) or Path(file_name).stem[:120] or "Modell",
@@ -478,7 +520,7 @@ class Library:
                   "printerModel": meta["printerModel"], "estimate": estimate or meta["estimate"],
                   "plates": meta["plates"], "projectFilaments": meta["projectFilaments"],
                   "projectProcess": meta.get("projectProcess"), "parentId": parent_id,
-                  "coverSize": 0}
+                  "coverSize": 0, **({"check": check} if check else {})}
             target = self.path_of(it)
             os.chmod(tmp, 0o600)
             os.replace(tmp, target)

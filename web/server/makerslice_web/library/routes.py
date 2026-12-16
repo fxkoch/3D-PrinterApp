@@ -277,6 +277,7 @@ async def check_item(request: web.Request) -> web.Response:
                                                  (it.get("estimate") or {}).get("seconds"), parts)
         used_heads = {i for i, g in enumerate(needs or []) if g > 0}
         result["calibrationWarnings"] = hub.offset_warnings(pid, used_heads) + hub.dry_warnings(pid, used_heads)
+        result["preflightWarnings"] = ((await lib.ensure_check(it)) or {}).get("hints") or []     # Vorab-Check
     return web.json_response(result)
 
 

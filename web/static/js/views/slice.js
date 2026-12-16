@@ -705,6 +705,7 @@ export function openSlice(itemId, { onClose }) {
           res.tips?.length ? h('p', { class: 't-caption w600' }, 'Automatisch berücksichtigt') : null,
           (res.tips ?? []).map((t) => h('p', { class: 't-caption secondary' }, '✓ ', t)),
           (res.hints ?? []).map((t) => h('p', { class: 't-caption c-orange' }, '• ', t))) : null,
+        ui.preflightBlock(res.check),
         res.itemId && libSendCard(res.itemId),
         printer
           ? h('div', { class: 'btn-row' },

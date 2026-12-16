@@ -381,12 +381,14 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
     let mode = wanted;
     // Counted spools (Filament & Kalibrierung → Füllstand): warn before a print that would run a spool dry.
     // Objects lying on top of each other (inlays arranged away from their bodies): stop and say why.
-    if (wanted !== 'upload' && (check?.objectWarnings?.length || check?.calibrationWarnings?.length)) {
+    // Vorab-Check (preflight.py): rules learned on real prints, e.g. a bed too warm under PETG tops.
+    if (wanted !== 'upload' && (check?.objectWarnings?.length || check?.calibrationWarnings?.length || check?.preflightWarnings?.length)) {
       const go = await ui.alertDialog({
         title: check.objectWarnings?.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
         build: () => h('div', { class: 'stack-s' },
           (check.objectWarnings ?? []).map((w) => h('p', { class: 't-footnote c-red' }, w)),
-          (check.calibrationWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w))),
+          (check.calibrationWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w)),
+          (check.preflightWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w))),
         buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
       });
       if (!go) return clearLib(item.id);

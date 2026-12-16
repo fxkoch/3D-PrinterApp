@@ -140,6 +140,7 @@ export function openItem(id, { onClose }) {
       item.kind === 'gcode' ? gcodePreviewPanel(item.id) : ui.image(cover, { cls: ['item-cover', !item.cover && 'contain'].filter(Boolean).join(' '), lazy: false }),
       libSendCard(id),
       facts(item),
+      item.check && h('div', { class: 'item-check' }, ui.preflightBlock(item.check)),   // Vorab-Check (G-code)
       actions(item));
   }
 

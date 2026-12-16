@@ -620,7 +620,8 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 
 | Methode und Pfad | Antwort |
 |---|---|
-| `GET /api/printers/{id}/history` | 200 `{"jobs": [{file, status, start, end, printSeconds, totalSeconds, filamentMm, exists, layers, reasons[], cost}], "summary": Summary}` – letzte 30 Druckaufträge (Moonraker-Verlauf); `reasons`: Warnungen/Fehler/Meldungen dieses Druckers von 4 min vor bis 1 min nach dem Ende abgebrochener oder fehlgeschlagener Aufträge; `cost` und `summary` aus dem Kostenbuch (5.6). `409 unsupported` ohne Verlauf. |
+| `GET /api/printers/{id}/history` | 200 `{"jobs": [{file, status, start, end, printSeconds, totalSeconds, filamentMm, exists, layers, reasons[], cost, good, canMarkGood}], "summary": Summary}` – letzte 30 Druckaufträge (Moonraker-Verlauf); `reasons`: Warnungen/Fehler/Meldungen dieses Druckers von 4 min vor bis 1 min nach dem Ende abgebrochener oder fehlgeschlagener Aufträge; `cost` und `summary` aus dem Kostenbuch (5.6); `good`: als „Gut geworden“ gemerkt, `canMarkGood`: fertig und der G-Code liegt in der Bibliothek (21). `409 unsupported` ohne Verlauf. |
+| `POST /api/printers/{id}/history/good` | Body `{"file": "<Pfad aus dem Verlauf>", "end": <Ende des Auftrags>, "good": true\|false}` → 200 `{"good": true, "label"}` bzw. `{"good": false}` – „Gut geworden“ / „Zurücknehmen“ (21.3); `409 not_finished` für Aufträge, die nicht fertig im Verlauf stehen; `404 no_settings`, wenn die gedruckte Fassung nicht in der Bibliothek liegt oder keine Slicer-Einstellungen hat (Kalibrier-Tests) |
 | `GET /api/printers/{id}/camera.jpg` | 200 `image/jpeg` (neuestes Bild), Köpfe `ETag: "<nr>"`, `X-Frame-Time: <unix>`; 304 bei `If-None-Match` mit derselben Nummer; 204, solange noch kein Bild da ist (bis 10 s nach dem ersten Abruf); `503 camera_unavailable` danach oder bei Fehler; `409 unsupported` ohne Schnappschuss-Kamera |
 | `GET /api/printers/{id}/camera.flv` | nur `camera: "flv"` (Kobra S1): leitet den FLV-Strom des Druckers durch (`video/x-flv`), höchstens ein Zuschauer je Drucker (`409 unsupported` „Die Kamera wird schon angezeigt.“). Die Oberfläche zeigt ihn, wenn der Browser es kann, sonst „Die Kobra-Kamera lässt sich in diesem Browser nicht abspielen.“ |
 
@@ -1700,3 +1701,44 @@ Zuschauer-Pfad haben beide die Datei daneben) und enthält keine Texte oder Pfad
 - Funnel: Tests prüfen nur die `wanted`-Datei und lesen eine Attrappe der Zustandsdatei; `tailscale` wird in Tests nie
   aufgerufen. Auf netzpi schaltet allein der Root-Helfer, und nur 8443.
 - Untrusted Daten (Downloads, G-Code, 3MF) in eigenen Ordnern, Python mit `-I`.
+
+## 21. Vorab-Check (`preflight.py`)
+
+Ziel: Fehler, die wir schon einmal gedruckt haben, vor dem nächsten Druck erkennen – ohne Einstellung, ohne Testdruck.
+
+### 21.1 Wann er läuft
+
+Für jeden G-Code, der in die Bibliothek kommt (Cloud-/Mac-Slicen, `tools/cloudslice/local_slice.py`, Hochladen), einmal
+beim Ankommen; das Ergebnis liegt am Eintrag (`library.json`, Feld `check` mit `v`, `key`, `label`, `hints`, `fp`,
+`toolChanges`, `bed`). Ältere Einträge prüft `Library.ensure_check` beim ersten Bedarf nach. G-Code ohne Einstellungsblock
+(`; CONFIG_BLOCK_START`) bekommt nur `{"v"}` – keine Hinweise. Kalibrier-Tests werden nicht geprüft (sie ändern Werte
+absichtlich), G-Code ohne Schichtmarken (`;LAYER_CHANGE`, Bambu `; CHANGE_LAYER`) auch nicht. Ein Fehler im Check
+hält nie ein Hochladen auf.
+
+### 21.2 Regeln (aus echten Drucken, gelesen aus dem G-Code statt aus dem Profil)
+
+| Regel | Auslöser | gelernt an |
+|---|---|---|
+| Bett unter Oberseiten | Bett-Sollwert (M140/M190) beim Drucken von `Top surface`/`Ironing` ab Schicht 2 über 75 °C (PETG) bzw. 65 °C (PLA) | Nachtplatte 16.12.: 80 °C durchgehend, gebügelte Oberseiten narbig; 70–75 °C gut |
+| Rückzug bei vielen Inseln | ≥ 25 Rückzüge eines Kopfes in Schicht 1 und wirksamer Rückzug unter 0,8 mm (Glow-PLA) bzw. 0,5 mm (PETG) | Glow-Faden am „I“ von TELIX, 16.12. |
+| Düse hebt nicht an | wirksames z-hop 0 bei einem druckenden Kopf, ab 10 Schichten | Ausstecher-Wände umgestoßen, 6.12. |
+
+Wirksam = Filamentwert, sonst Druckerwert (`filament_retraction_length`/`retraction_length`, `filament_z_hop`/`z_hop`).
+
+### 21.3 Vergleich mit „Gut geworden“
+
+`POST /api/printers/{id}/history/good` merkt den Fingerabdruck (`fp`: Bett erste Schicht/ab Schicht 2 aus dem G-Code,
+Temperaturen, Tempi, Deckschichten, Füllung, Bügeln, Rückzug, Anheben, Lüfter, Fluss, Profile – je benutztem Filament;
+Filamentwerte je Filament, Prozess- und Druckerwerte je Kopf über `filament_map`) als Vorbild für `key` = Druckermodell +
+Platte + Materialien (`good-prints.json` im Zustandsordner, eines je `key`, mit Drucker, Auftragsende und
+Bibliotheks-ID). Gemerkt wird die gedruckte Fassung: gleicher Name und gleiche Slicer-Schätzung wie der Auftrag
+(`printmarks.same_version`). Jeder andere G-Code mit gleichem `key` – auch ein neues Slicen unter gleichem Namen – zeigt
+die Unterschiede („Bett ab Schicht 2: 80 °C statt 70 °C“, höchstens 8). Namen werden ohne Ordner, Endung und
+Groß-/Kleinschreibung verglichen (Bibliothek und Drucker bereinigen gleich, 7.6); Namen ohne Buchstaben/Ziffern nie.
+
+### 21.4 Wo es erscheint
+
+- `SliceJob.result.check` und `LibraryItem.check` = `{label, hints[], good: null | {file, time, label, same, lines[]}, isGood}`
+  (Slice-Ergebnis und Bibliothekseintrag: Block „Vorab-Check“).
+- `preflightWarnings` (= `hints`) in `POST /api/library/{id}/check` und `GET /api/printers/{id}/files/check` – der
+  Druckdialog „Vor dem Druck prüfen“ zeigt sie orange (Drucken bleibt möglich).

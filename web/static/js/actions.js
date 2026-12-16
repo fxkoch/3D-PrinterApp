@@ -68,7 +68,7 @@ export async function confirmStartFile(printer, file) {
   let warn = [], cal = [], r = null;
   try {
     r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
-    warn = r.objectWarnings ?? []; cal = r.calibrationWarnings ?? [];
+    warn = r.objectWarnings ?? []; cal = [...(r.calibrationWarnings ?? []), ...(r.preflightWarnings ?? [])];   // + Vorab-Check
   } catch { /* no check */ }
   // Spool per head of the file (U1): same material, the file's own head preselected.
   const headMap = [0, 1, 2, 3];

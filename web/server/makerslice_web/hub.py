@@ -18,6 +18,7 @@ from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTE
 from .drivers.base import Driver
 from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
 from .eventlog import EventLog
+from .preflight import GoodPrints
 from .models import PrinterConnection, check_host, parse_input, require_id
 from .maintenance import Maintenance
 from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_filament_gcode
@@ -444,6 +445,10 @@ class PrinterHub:
         self.costs = CostStore(store.path.parent / "costs.json")      # watts, euro per kWh, cost of finished prints
         self.costs.backfill({c.id: c.model for c in store.printers})   # older log entries: their machine part, once
         self.loaded = LoadedStore(store.path.parent / "loaded-filaments.json", CATALOG)   # brand filament per head
+        # Vorab-Check (preflight.py): prints marked „Gut geworden“ in the history; the library (its G-codes and their
+        # checks) is set by the library service
+        self.good = GoodPrints(store.path.parent / "good-prints.json")
+        self.library = None
         # Head map for the next start (file head → physical head, U1 SET_PRINT_EXTRUDER_MAP) and the one of the
         # running print (spool counting / wear go to the heads that really print).
         self.next_map: dict[str, list[int]] = {}
@@ -1327,8 +1332,57 @@ class PrinterHub:
                                 and not e["message"].startswith("Meldung an netzpi")][-5:]
             else:
                 j["reasons"] = []
+            # „Gut geworden“ (Vorab-Check, API.md 21.3): this very job, and only finished ones with their G-code (this
+            # version) in the library
+            name = j["file"].rsplit("/", 1)[-1]
+            done = j["status"] == "completed"
+            j["good"] = done and self.good.is_good_job(pid, name, j.get("end"))
+            j["canMarkGood"] = done and self.library is not None and \
+                self.library.can_be_good(self.library.find_gcode(name, j))
         self.costs.attach(pid, jobs)                  # job.cost from the cost log (costs.py), else null
         return {"jobs": jobs, "summary": self.costs.summary(pid)}
+
+    async def mark_good(self, pid: str, body: dict) -> dict:
+        """„Gut geworden“ on a finished print (API.md 21.3): the settings of the G-code it printed become the comparison
+        for every new G-code with the same printer, plate and materials (Vorab-Check, preflight.py); good=false takes it
+        back. The job is named by file and end time as the history lists them."""
+        rt = self.runtime(pid)
+        file, end = body.get("file"), body.get("end")
+        if not isinstance(file, str) or not file.strip() or len(file) > 255:
+            raise invalid("Ungültige Datei.", "file")
+        if not isinstance(end, (int, float)) or isinstance(end, bool):
+            raise invalid("Ungültiger Auftrag.", "end")
+        name = file.rsplit("/", 1)[-1]
+        if body.get("good") is False:
+            if self.good.unmark(pid, name, end):
+                self.log("info", f"Nicht mehr Vorbild: {name}", rt.conn)
+                if self.library is not None:
+                    self.library.emit()
+            return {"good": False}
+        if not hasattr(rt.driver, "history"):
+            raise ApiError(409, "unsupported", "Dieser Drucker liefert keinen Verlauf.")
+        try:
+            jobs = await asyncio.wait_for(rt.driver.history(30), POLL_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise PrinterTimeout().api() from None
+        except PrinterError as e:
+            raise e.api() from None
+        job = next((j for j in jobs if j["file"] == file and isinstance(j.get("end"), (int, float))
+                    and abs(j["end"] - end) < 1), None)
+        if job is None or job["status"] != "completed":
+            raise ApiError(409, "not_finished", "Als gut merken lassen sich nur fertige Drucke aus dem Verlauf.")
+        it = self.library.find_gcode(name, job) if self.library is not None else None
+        if it is None:
+            raise ApiError(404, "no_settings", "Die gedruckte Fassung dieser Datei liegt nicht in der Bibliothek – "
+                                               "MakerSlice kennt ihre Einstellungen nicht.")
+        check = await self.library.ensure_check(it)
+        if not check or not isinstance(check.get("fp"), dict):
+            raise ApiError(404, "no_settings", "Diese Datei eignet sich nicht als Vorbild: Kalibrier-Tests und G-Code ohne "
+                                               "Slicer-Einstellungen vergleicht MakerSlice nicht.")
+        self.good.mark(check, file=name, item_id=it["id"], printer=pid, job_end=job["end"])
+        self.log("info", f"Gut geworden: {name} – Vorbild für {check.get('label')}", rt.conn)
+        self.library.emit()                         # library checks now compare against this print
+        return {"good": True, "label": check.get("label")}
 
     async def file_check(self, pid: str, path: str) -> dict:
         """Before starting a printer file: objects lying on top of each other (gcodecheck) – the 2026-12-12 midday file
@@ -1359,7 +1413,11 @@ class PrinterHub:
         objs = gcodecheck.objects(lines)
         material = self.spools.cost(pid, grams, [f.type if f.present else None
                                                  for f in (rt.status.filaments if rt.status else [])])
-        return {"objectWarnings": gcodecheck.stacked(objs),
+        # Vorab-Check of the same G-code in the library (same name and slicer estimate; the printer's copy is not read)
+        it = self.library.find_gcode(path.rsplit("/", 1)[-1], {"estimate": seconds, "start": time.time()}) \
+            if self.library is not None else None
+        check = await self.library.ensure_check(it) if it is not None else None
+        return {"objectWarnings": gcodecheck.stacked(objs), "preflightWarnings": (check or {}).get("hints") or [],
                 "calibrationWarnings": self.offset_warnings(pid, heads) + self.dry_warnings(pid, heads),
                 "filamentNeeds": grams or None, "fileMaterials": types, "cost": material,
                 "printCost": self.costs.estimate(pid, rt.conn.model, material, seconds, gcodecheck.parts(objs) or None)}
@@ -1440,6 +1498,10 @@ async def printer_command(request: web.Request) -> web.Response:
 
 async def printer_history(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].history(request.match_info["id"]))
+
+
+async def printer_history_good(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[HUB].mark_good(request.match_info["id"], await _json(request)))
 
 
 async def get_costs(request: web.Request) -> web.Response:
@@ -1527,6 +1589,7 @@ def setup(app: web.Application) -> None:
     r.add_get("/api/printers/{id}/files", printer_files)
     r.add_get("/api/printers/{id}/files/check", printer_file_check)
     r.add_get("/api/printers/{id}/history", printer_history)
+    r.add_post("/api/printers/{id}/history/good", printer_history_good)
     r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)
     r.add_get("/api/printers/{id}/camera.flv", camera_flv)
     r.add_get("/api/costs", get_costs)

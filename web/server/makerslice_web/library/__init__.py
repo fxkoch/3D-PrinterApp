@@ -82,6 +82,10 @@ async def service(app: web.Application):
     cfg = app[CONFIG]
     lib = Library(cfg.library_dir, cfg.library_bytes, cfg.max_upload_bytes, app[EVENTLOG], app[EVENTS].broadcast)
     await asyncio.to_thread(lib.load)
+    from ..hub import HUB
+    if HUB in app:
+        # Vorab-Check: prints marked „Gut geworden“ live with the hub (history), the G-codes and their checks here
+        lib.good, app[HUB].library = app[HUB].good, lib
     account = bambu_account.create(app)
     imports = Imports(lib, app[DISCOVER], account, app[OUTBOUND], app[EVENTLOG], app[EVENTS].broadcast)
     app[LIBRARY], app[IMPORTS] = lib, imports

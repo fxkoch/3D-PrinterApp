@@ -118,9 +118,13 @@ def main() -> int:
     out_name, file_name = orcajob.result_name(name, s["quality"], "+".join(mats))
     print(f"Gesliced in {time.monotonic() - t0:.0f} s: {file_name} · {round((info.get('seconds') or 0) / 60)} min · "
           f"{info.get('filament_g')} g")
-    from makerslice_web import gcodecheck
+    from makerslice_web import gcodecheck, preflight
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)
+    check = preflight.scan(gcode)                     # Vorab-Check (API.md 21): rules from real prints
+    if check:
+        print(f"Vorab-Check ({check['label']}, Bett {check['bed']['first']}/{check['bed']['after']} °C):",
+              *(check["hints"] or ["keine bekannte Fehlerquelle"]), sep="\n  • ")
     if a.out:
         shutil.copy(gcode, a.out)
         print("Kopie:", a.out)
@@ -137,6 +141,9 @@ def main() -> int:
              gcode.read_bytes())
     item = json.loads(res)["item"]
     print("Bibliothek:", item["id"], item["name"])
+    good = (item.get("check") or {}).get("good")      # the difference to the print marked „Gut geworden“
+    if good:
+        print(f"Gegenüber dem guten Druck „{good['file']}“:", *(good["lines"] or ["gleiche Einstellungen"]), sep="\n  – ")
     if a.printer_upload:
         pid = pi("c $B/api/printers | python3 -c \"import json,sys;d=json.load(sys.stdin);"
                  "print([p['id'] for p in d['printers'] if p['model']=='snapmakerU1'][0])\"").strip()

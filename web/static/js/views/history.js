@@ -1,11 +1,11 @@
 // "Letzte Drucke" on the printer page (API.md 5.4): the printer's job history with status, duration, filament and cost
-// (API.md 5.6), the cost of this and last month, for aborted or failed jobs what MakerSlice logged around the end, and
-// "Nochmal drucken" (with the usual confirmation).
+// (API.md 5.6), the cost of this and last month, for aborted or failed jobs what MakerSlice logged around the end,
+// "Nochmal drucken" (with the usual confirmation) and „Gut geworden“ (the comparison of the Vorab-Check).
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
-import { get } from '../api.js';
+import { get, post } from '../api.js';
 import { changed } from '../store.js';
 import * as act from '../actions.js';
 
@@ -24,6 +24,26 @@ async function load(printer) {
     s.jobs = res.jobs; s.summary = res.summary ?? null; s.error = null;
   } catch (err) { s.error = err.message; }
   s.loading = false; changed();
+}
+
+// „Gut geworden“ (Vorab-Check, API.md 21.3): its settings become the comparison for new G-codes of the same kind – one
+// print per printer, plate and materials, so the list is loaded again.
+async function markGood(printer, job, good) {
+  const s = state.get(printer.id);
+  try {
+    await post(`/api/printers/${printer.id}/history/good`, { file: job.file, end: job.end, good });
+    await load(printer);
+  } catch (err) { s.error = err.message; changed(); }
+}
+
+function actions(printer, j, name, idle) {
+  const buttons = [
+    idle && j.exists && j.status !== 'in_progress' && ui.plain('Nochmal drucken', { cls: 't-footnote', iconName: 'reload',
+      onClick: () => act.confirmStartFile(printer, { name, path: j.file }) }),
+    j.good ? ui.plain('Zurücknehmen', { cls: 't-footnote', onClick: () => markGood(printer, j, false) })
+      : j.canMarkGood && ui.plain('Gut geworden', { cls: 't-footnote', iconName: 'check', onClick: () => markGood(printer, j, true) }),
+  ].filter(Boolean);
+  return buttons.length ? h('div', { class: 'prow tight' }, buttons) : null;
 }
 
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '–');
@@ -63,8 +83,8 @@ export function historyPanel(printer, st) {
       (j.reasons ?? []).map((r) => h('p', { class: 't-caption c-orange' }, '• ', r)),
       j.status !== 'completed' && j.status !== 'in_progress' && !(j.reasons ?? []).length
         && h('p', { class: 't-caption secondary' }, 'MakerSlice hat dazu nichts protokolliert – abgebrochen am Drucker, in der Snapmaker-App oder bevor MakerSlice lief.'),
-      idle && j.exists && j.status !== 'in_progress' && h('div', null, ui.plain('Nochmal drucken', { cls: 't-footnote', iconName: 'reload',
-        onClick: () => act.confirmStartFile(printer, { name, path: j.file }) })));
+      j.good && h('p', { class: 't-caption c-green' }, '✓ Gut geworden – Vorbild für neue Drucke dieser Art'),
+      actions(printer, j, name, idle));
   });
   return ui.panel('Verlauf', 'clock', head,
     costLines(s.summary),

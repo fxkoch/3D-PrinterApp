@@ -5,7 +5,7 @@ wurde (G-Codes mit parentId)."""
 from __future__ import annotations
 
 
-def _same_version(it: dict, job: dict) -> bool:
+def same_version(it: dict, job: dict) -> bool:
     est = (it.get("estimate") or {}).get("seconds")
     if est and job.get("estimate"):
         return abs(float(est) - float(job["estimate"])) <= 2
@@ -22,7 +22,7 @@ def marks(items: list[dict], jobs: list[dict]) -> dict[str, dict]:
         if it.get("format") != "gcode" and it.get("kind") != "slicedProject":
             continue
         js = by_file.get(it.get("fileName") or "", [])
-        same = [j for j in js if _same_version(it, j)]
+        same = [j for j in js if same_version(it, j)]
         done = [j for j in same if j["status"] == "completed"]
         if any(j["status"] == "in_progress" for j in same):
             out[it["id"]] = {"state": "printing", "at": None, "count": len(done),
