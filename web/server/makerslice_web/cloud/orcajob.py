@@ -447,15 +447,26 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process.setdefault("ironing_flow", flow)
         process.setdefault("ironing_speed", speed)
         process.setdefault("ironing_spacing", spacing)
-    # PETG mit Bügeln („Glättung“), getestet an den Giveaways 13.–15.12.: am glattesten wurde die Oberseite mit 80 mm/s
-    # und Bügeln 10 % / 20 mm/s / 0,1 mm (zweimal vorn im Vergleich). Langsamer (40 mm/s) mit 15 % schob das zu viele
-    # Material zu „Fingerabdruck“-Wellen. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
+    # PETG mit Bügeln („Glättung“), getestet an den Giveaways 13.–16.12.: Oberseite 80 mm/s und Bügeln 10 % / 20 mm/s /
+    # 0,1 mm; langsamer (40 mm/s) mit 15 % schob zu viel Material zu „Fingerabdruck“-Wellen. Variantenplatte 16.12.
+    # (7 Puzzle-Paare, je eine Änderung, Bett ab Schicht 2 70 °C): Wellen blieben nur in der Mitte der Teile, über der
+    # dünnen Füllung; am glattesten wurden 6 Deckschichten + 25 % Füllung (wie D am 13.12.), 40 mm/s und +5 % Fluss
+    # brachten nichts Eindeutiges. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
     # 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
     ironing_on = ((s.get("options") or {}).get("ironing_type") or process.get("ironing_type") or "no ironing") != "no ironing"
     petg = "PETG" in fams.values()
     if ironing_on and petg:
         process["top_surface_speed"] = _slower(process.get("top_surface_speed"), 80)
-        applied.append("PETG geglättet: Oberseite max. 80 mm/s, Bügeln 10 % mit 20 mm/s (glatte Fläche ohne Wellen)")
+        try:
+            chosen = process_overrides(s)      # what quality / purpose / infill on the page give – only ever raised
+        except (KeyError, TypeError, ValueError):
+            chosen = {}
+        process["top_shell_layers"] = str(max(6, int(chosen.get("top_shell_layers") or 0)))
+        density = float((chosen.get("sparse_infill_density") or "0%").rstrip("%"))
+        if density < 25:
+            process["sparse_infill_density"] = "25%"
+        applied.append("PETG geglättet: Oberseite max. 80 mm/s, 6 Deckschichten auf mind. 25 % Füllung, "
+                       "Bügeln 10 % mit 20 mm/s (glatte Fläche ohne Wellen)")
     # Die Bettseite gilt für jeden PETG-Druck auf glatter PEI, nicht nur mit Bügeln (15.12.: Schrift-Sichtseiten von
     # Puzzle und Anhänger „sehr gut“). Nur „schnell“ / „sparsam“ behalten die schnellere erste Schicht.
     if petg and s.get("plateType") == "High Temp Plate" and purpose not in ("fast", "saving"):
