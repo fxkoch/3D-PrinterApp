@@ -83,7 +83,7 @@ function offlinePanel(printer, st) {
     h('p', { class: 't-caption secondary' }, hint),
     h('div', null, ui.button('Erneut versuchen', { onClick: () => act.refresh(printer) })),
     // planned actions can be cancelled while the printer is off (planCancel works offline, API.md 23.2)
-    (st.plans ?? []).length ? plansContent(printer, { ...st, power: null }) : null);
+    (st.plans ?? []).length ? plansContent(printer, { ...st, power: null }, { all: true }) : null);
 }
 
 // ---------- job ----------
@@ -150,7 +150,8 @@ function jobPanel(printer, st) {
     idleAfter && h('div', { class: 'card tone-orange' }, h('div', { class: 't-footnote line' }, icon('info', 'c-orange'), ' ',
       s.state === 'error' ? 'Der letzte Auftrag ist fehlgeschlagen.' : 'Der letzte Auftrag wurde abgebrochen.')),
     controls(printer, st),
-    busyLine(printer));
+    busyLine(printer),
+    startPlans(printer, st));
 }
 
 // ---------- temperatures ----------
@@ -251,28 +252,43 @@ function materialPanel(printer, s0) {
   return ui.panel(materialTitle(printer, s), 'hexgrid', content);
 }
 
-// Börsenstrom and planned actions (API.md 23): the spot price now and the cheapest 4 h in one line, then every plan
-// (a new spool dried at the cheapest hours, a head loaded after the print) with „Abbrechen“.
+// Börsenstrom and planned actions (API.md 23, 24): the spot price now and the cheapest 4 h in one line, then every plan
+// (a new spool or a humid box dried at the cheapest hours, a head loaded after the print, a print started at the
+// cheapest time before its finish) with „Abbrechen“.
 const shortTime = (t) => (t || '').replace(/^0(\d)/, '$1');
 
+// „· Solar jetzt 420 W · Akku 85 %“ from the EcoFlow STREAM when the owner entered its keys (API.md 24.3)
 function powerLine(p) {
   const parts = [];
   if (p.now != null) parts.push(`jetzt ${fmt.decimal(p.now, 1)} ct/kWh`);
   if (p.cheapest) parts.push(`am günstigsten ${shortTime(p.cheapest.from)}–${shortTime(p.cheapest.to)} (${fmt.decimal(p.cheapest.avg, 1)} ct)`);
-  return `Börsenstrom ${parts.join(' · ')}`;
+  const solar = [];
+  if (p.solar?.watts != null) solar.push(`Solar jetzt ${Math.round(p.solar.watts)} W`);
+  if (p.solar?.soc != null) solar.push(`Akku ${Math.round(p.solar.soc)} %`);
+  return [parts.length ? `Börsenstrom ${parts.join(' · ')}` : null, ...solar].filter(Boolean).join(' · ');
 }
 
-function plansContent(printer, st) {
-  const plans = st.plans ?? [];
+function planRow(printer, pl) {
+  return h('div', { class: 'file-row', 'data-key': pl.id },
+    h('div', { class: 't-subheadline' }, icon(pl.kind === 'dry' ? 'sun' : pl.kind === 'start' ? 'printer' : 'clock'), ' ', pl.text),
+    // only bookkeeping on the server – also while the printer is busy
+    ui.button('Abbrechen', { size: 'sub', tone: 'gray', ariaLabel: `Abbrechen: ${pl.text}`,
+      onClick: () => act.command(printer, { command: 'planCancel', id: pl.id }, 'Abbrechen') }));
+}
+
+// A planned print start (API.md 24.1) stands in the job panel, where the next print is looked for.
+function startPlans(printer, st) {
+  const plans = (st.plans ?? []).filter((pl) => pl.kind === 'start');
+  return plans.length ? plans.map((pl) => planRow(printer, pl)) : null;
+}
+
+function plansContent(printer, st, { all = false } = {}) {
+  const plans = (st.plans ?? []).filter((pl) => all || pl.kind !== 'start');
   const p = st.power;
   if (!plans.length && !(p && st.status?.ace)) return null;
   return [ui.divider(),
     p && h('p', { class: 't-caption secondary' }, powerLine(p)),
-    plans.map((pl) => h('div', { class: 'file-row', 'data-key': pl.id },
-      h('div', { class: 't-subheadline' }, icon(pl.kind === 'dry' ? 'sun' : 'clock'), ' ', pl.text),
-      // only bookkeeping on the server – also while the printer is busy
-      ui.button('Abbrechen', { size: 'sub', tone: 'gray', ariaLabel: `Abbrechen: ${pl.text}`,
-        onClick: () => act.command(printer, { command: 'planCancel', id: pl.id }, 'Abbrechen') })))];
+    plans.map((pl) => planRow(printer, pl))];
 }
 
 // What is loaded in a head: brand → product → colour (+ new roll) in one sheet; written to the printer (filaments.py).

@@ -46,6 +46,8 @@ OWNER_ONLY = [
     ("*", re.compile(r"/api/slice/worker(/.*)?")),        # the owner's Mac as local slicer (API.md 16.7)
     ("PUT", re.compile(r"/api/alerts")),
     ("PUT", re.compile(r"/api/costs")),                   # cost settings and calculation (API.md 5.6)
+    ("PUT", re.compile(r"/api/energy")),                  # EcoFlow keys (API.md 24.3)
+    ("DELETE", re.compile(r"/api/energy")),
     ("POST", re.compile(r"/api/alerts/test")),
     ("*", re.compile(r"/api/guests(/.*)?")),
     ("*", re.compile(r"/api/users(/.*)?")),
@@ -184,7 +186,8 @@ async def _print_start(request: web.Request) -> str | None:
     m = re.fullmatch(r"/api/printers/([^/]+)/command", path)
     if m:
         body = await _json(request)
-        return m.group(1) if body.get("command") == "startFile" else None
+        starts = body.get("command") == "startFile" or (body.get("command") == "plan" and body.get("kind") == "start")
+        return m.group(1) if starts else None
     if path == "/api/uploads":
         return request.query.get("printer") or "?" if request.query.get("mode") == "print" else None
     if re.fullmatch(r"/api/uploads/[^/]+/plate", path):

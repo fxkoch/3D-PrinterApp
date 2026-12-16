@@ -124,12 +124,15 @@ class PowerPrices:
         """Spot price of the current 15-min slot in ct/kWh, None without data."""
         return self.prices.get(int(self.clock()) // SLOT * SLOT)
 
-    def cheapest_window(self, minutes: int, earliest: float, latest: float) -> tuple[int, float] | None:
+    def cheapest_window(self, minutes: int, earliest: float, latest: float,
+                        price_of: Callable[[int], float | None] | None = None) -> tuple[int, float] | None:
         """Cheapest start for `minutes` of work that starts at or after `earliest` and ends by `latest`:
         (start epoch, average ct/kWh) – starts in 15-min steps, only over slots that all have a price; None without
-        such a window."""
+        such a window. price_of(slot): the price to plan with (hub.effective_price: spot minus expected solar),
+        default the spot price."""
         if minutes <= 0 or not self.prices:
             return None
+        price = price_of or self.prices.get
         dur = int(minutes * 60)
         n = -(-dur // SLOT)                                      # slots touched
         last = (dur - (n - 1) * SLOT) / SLOT                     # share of the last one
@@ -137,7 +140,7 @@ class PowerPrices:
         stop = min(latest - dur, max(self.prices))
         best: tuple[int, float] | None = None
         while s <= stop:
-            vals = [self.prices.get(s + i * SLOT) for i in range(n)]
+            vals = [price(s + i * SLOT) for i in range(n)]
             if None not in vals:
                 avg = (sum(vals[:-1]) + vals[-1] * last) / (n - 1 + last)
                 if best is None or avg < best[1] - 1e-9:

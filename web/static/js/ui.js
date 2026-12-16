@@ -208,7 +208,7 @@ export function alertDialog({ title, message, messageRed, build, buttons = [{ la
     const ov = mountOverlay('dim alert-wrap', box, { label: title });
     ctx.close = (value) => { ov.close(); resolve(value); };
     onEscape(ov.el, () => ctx.close(cancelValue));
-    const focusEl = box.querySelector('input') || box.querySelector('button.primary:not(:disabled)') || btnEls[0];
+    const focusEl = box.querySelector('input:not([data-nofocus])') || box.querySelector('button.primary:not(:disabled)') || btnEls[0];
     setTimeout(() => focusEl?.focus({ preventScroll: true }), 30);
   });
 }

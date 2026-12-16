@@ -12,7 +12,7 @@
 //   #/bibliothek                       library tab       views/library.js
 //   #/bibliothek/<id>                  item sheet        views/item.js   (over the library)
 //   #/bibliothek/<id>/slicen           slice sheet       views/slice.js  (over the library)
-//   #/einstellungen[/profi-slicing|/makerworld|/meldungen|/freigaben|/gastzugang]   settings and its sub pages
+//   #/einstellungen[/profi-slicing|/makerworld|/meldungen|/energie|/freigaben|/gastzugang]   settings and its sub pages
 // Shared state comes from GET /api/session and the event stream (store.js).
 
 import { h, icon, morph } from './dom.js';
@@ -35,6 +35,7 @@ import { openShare, sharesView } from './views/share.js';
 import { cloudSetupView, tokenBadge } from './views/cloudsetup.js';
 import { accountView } from './views/account.js';
 import { alertsView } from './views/alerts.js';
+import { energyView } from './views/energy.js';
 import { guestsView } from './views/guests.js';
 import { usersView } from './views/users.js';
 
@@ -43,7 +44,7 @@ const ID = /^[0-9A-F-]{36}$/;
 const MODEL_ID = /^[0-9]{1,12}$/;
 const ITEM_ID = /^l[0-9a-f]{16}$/;
 const SOURCES = { makerworld: 'makerWorld', printables: 'printables' };
-const SETTINGS_PAGES = { 'profi-slicing': 'cloud', makerworld: 'account', meldungen: 'alerts', freigaben: 'shares', gastzugang: 'guests', nutzer: 'users' };
+const SETTINGS_PAGES = { 'profi-slicing': 'cloud', makerworld: 'account', meldungen: 'alerts', energie: 'energy', freigaben: 'shares', gastzugang: 'guests', nutzer: 'users' };
 
 function parse(hash = location.hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
@@ -132,6 +133,7 @@ function settingsPage(id) {
   if (id === 'cloud') return cloudSetupView({ back });
   if (id === 'account') return accountView({ back });
   if (id === 'alerts') return alertsView({ back });
+  if (id === 'energy') return energyView({ back });
   if (id === 'guests') return guestsView({ back });
   if (id === 'users') return usersView({ back });
   return sharesView({ back });

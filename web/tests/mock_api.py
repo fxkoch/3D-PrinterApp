@@ -220,7 +220,7 @@ def state_for(pid):
     return {"id": pid, "connecting": False, "online": online,
             "error": None if online else "Drucker nicht erreichbar: Zeitüberschreitung",
             "updatedAt": now(), "busy": W["busy"].get(pid), "capabilities": caps_for(p) if p else None,
-            "status": status_for(pid) if online else None}
+            "status": status_for(pid) if online else None, "plans": plans_for(pid), "power": power_for(pid)}
 
 
 def find(pid):
@@ -511,6 +511,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"state": state_for(pid)})
             if rest == ["command"] and m == "POST":
                 return self.command_(p, self.json_body())
+            if rest == ["startPlan", "preview"] and m == "POST":
+                return self.reply(200, start_preview(self.json_body()))
             if rest == ["files"] and m == "GET":
                 if p["kind"] != "moonraker":
                     raise ApiError(409, "unsupported", "Dieser Drucker zeigt seine Dateien nicht an.")
@@ -556,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
             lines = [f"{time.strftime('%d.%m.%Y %H:%M:%S', time.localtime(e['time']))}  {e['level']}  {e['source']}  {e['message']}" for e in W["log"]]
             return self.reply(200, "\n".join(lines).encode(), "text/plain; charset=utf-8",
                               {"Content-Disposition": 'attachment; filename="makerslice-protokoll.txt"'})
-        for part in (api_discover, api_library, api_account, api_cloud, api_share, api_alerts, api_preview):
+        for part in (api_discover, api_library, api_account, api_cloud, api_share, api_alerts, api_preview, api_energy):
             if part(self, m, path, parts, q):
                 return None
         raise ApiError(404, "not_found", "Nicht gefunden.")
@@ -640,6 +642,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def command_(self, p, b):
         pid = p["id"]
+        if b.get("command") in ("plan", "planCancel"):
+            return self.reply(200, plan_command(p, b))
         if W["busy"].get(pid):
             raise ApiError(409, "command_running", "Es läuft schon ein Befehl für diesen Drucker.")
         s = W["sim"].get(pid)
@@ -1857,6 +1861,101 @@ def api_alerts(h: "Handler", m, path, parts, q) -> bool:
         a["sent"] += 1
         log("info", "Meldung an netzpi: Testmeldung", "MakerSlice", None, alert="test")
         h.reply(200, {"ok": True, "text": "Testmeldung an netzpi übergeben."})
+    else:
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- Stromgünstig drucken, EcoFlow (API.md 24)
+
+def plans_for(pid) -> list:
+    return W.setdefault("plans", {}).get(pid, [])
+
+
+def power_for(pid) -> dict:
+    t = time.localtime()
+    night = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 23, 0, 0, 0, 0, -1))
+    out = {"now": 24.3, "cheapest": {"from": "23:00", "to": "03:00", "start": night, "avg": 11.5}}
+    e = W.setdefault("energy", {})
+    if e.get("serial"):
+        out["solar"] = {"watts": 420, "soc": 85}
+    return out
+
+
+def _clock(ts: float) -> str:
+    d, n = time.localtime(ts), time.localtime()
+    hm = f"{d.tm_hour}:{d.tm_min:02d}"
+    return hm if d.tm_yday == n.tm_yday else f"morgen {hm}"
+
+
+def start_preview(b: dict) -> dict:
+    """A 4 h print: start 23:00 (cheap night), 10 min start-up; „fertig bis“ 7:30 by default."""
+    t = time.localtime()
+    at = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 23, 0, 0, 0, 0, -1))
+    if at < now():
+        at += 86400
+    fb_text = b.get("finishBy") or "07:30"
+    hh, mm = (int(x) for x in str(fb_text).split(":"))
+    fb = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, hh, mm, 0, 0, 0, -1))
+    while fb <= now():
+        fb += 86400
+    end_now = now() + 4 * 3600 + 600
+    end = at + 4 * 3600 + 600
+    if end + 1200 > fb:
+        late = end_now + 1200 > fb
+        text = (f"Bis {_clock(fb)} nicht zu schaffen (fertig frühestens {_clock(end_now)}) – startet sofort" if late
+                else f"Jetzt ist es am günstigsten – startet sofort, fertig ca. {_clock(end_now)}")
+        return {"available": True, "mode": "now", "at": None, "end": end_now, "endNow": end_now, "latest": None,
+                "finishBy": fb, "finishByText": f"{hh:02d}:{mm:02d}", "savingCt": 0.0, "reason": "late" if late else "cheapest",
+                "text": text}
+    return {"available": True, "mode": "plan", "at": at, "end": end, "endNow": end_now, "latest": fb - 1200 - 4 * 3600 - 600,
+            "finishBy": fb, "finishByText": f"{hh:02d}:{mm:02d}", "savingCt": 8.4, "reason": None,
+            "text": f"Start {_clock(at)} · fertig ca. {_clock(end)} · spart ≈ 8 ct"}
+
+
+def plan_command(p: dict, b: dict) -> dict:
+    pid, plans = p["id"], W.setdefault("plans", {}).setdefault(p["id"], [])
+    if b.get("command") == "planCancel":
+        plans[:] = [x for x in plans if x["id"] != b.get("id")]
+    elif b.get("kind") == "start":
+        pre = start_preview(b)
+        expect = b.get("expectAt")                       # API.md 24.1: a plan only for the start the dialog showed
+        if (abs(pre["at"] - expect) >= 60 if expect is not None and pre["mode"] == "plan" else
+                (expect is not None) != (pre["mode"] == "plan")):
+            raise ApiError(409, "plan_changed", f"Die Strompreise haben sich geändert: {pre['text']}. Bitte noch "
+                                                "einmal bestätigen.", title="Neu berechnet")
+        if pre["mode"] == "plan":
+            name = str(b.get("path", "")).rsplit("/", 1)[-1]
+            plans.append({"id": hex16("s")[:8], "kind": "start", "at": pre["at"], "afterPrint": False, "path": b.get("path"),
+                          "end": pre["end"], "finishBy": pre["finishBy"],
+                          "text": f"Druck „{name}“: {pre['text']}"})
+            log("info", f"Geplant: Druck „{name}“: {pre['text']}", p["name"], pid)
+    push_state(pid)
+    return {"ok": True, "state": state_for(pid)}
+
+
+def energy_json() -> dict:
+    e = W.setdefault("energy", {})
+    on = bool(e.get("serial"))
+    return {"ecoflow": {"configured": on, "accessKey": "hinterlegt" if on else None, "secretKey": "hinterlegt" if on else None,
+                        "serial": f"{e['serial'][:4]}…{e['serial'][-2:]}" if on else None,
+                        "live": {"solarW": 420.0, "socPercent": 85.0, "gridW": -120.0, "loadW": 300.0, "at": now() - 30} if on else None,
+                        "error": None, "profileDays": 3 if on else 0}}
+
+
+def api_energy(h: "Handler", m, path, parts, q) -> bool:
+    if path != "/api/energy":
+        return False
+    if m == "GET":
+        h.reply(200, energy_json())
+    elif m == "PUT":
+        b = body_of(h)
+        if b.get("serial"):
+            W.setdefault("energy", {})["serial"] = str(b["serial"]).upper()
+        h.reply(200, energy_json())
+    elif m == "DELETE":
+        W["energy"] = {}
+        h.reply(204)
     else:
         return False
     return True

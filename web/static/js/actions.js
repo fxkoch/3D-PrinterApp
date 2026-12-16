@@ -5,6 +5,7 @@ import * as ui from './ui.js';
 import { get, post } from './api.js';
 import { store, putState, changed } from './store.js';
 import { tempPair } from './format.js';
+import { cheapPreview, planAfterUpload, planBody } from './cheapstart.js';
 
 const pending = {};   // printerId -> verb of a command sent from this page
 
@@ -66,6 +67,8 @@ export async function confirmHeatersOff(printer) {
 export async function confirmStartFile(printer, file) {
   // Objects on top of each other (glow lettering arranged onto one spot, 2026-12-12): stop before heating up.
   let warn = [], cal = [], r = null;
+  // „Stromgünstig“ (API.md 24.1) asked at the same time: start and end for the default finish (the next 7:30 …)
+  const previewAsk = post(`/api/printers/${printer.id}/startPlan/preview`, { path: file.path }).catch(() => null);
   try {
     r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
     warn = r.objectWarnings ?? []; cal = [...(r.calibrationWarnings ?? []), ...(r.preflightWarnings ?? [])];   // + Vorab-Check
@@ -92,18 +95,106 @@ export async function confirmStartFile(printer, file) {
   }
   // "Druckkosten ≈ …" and below it "Selbstkosten ≈ … · Preisvorschlag ≈ …" (tap: the way there), API.md 5.6
   const cost = ui.printCostInfo(r?.printCost, { cls: 't-footnote secondary', remember: false });
+  // „Stromgünstig – fertig bis ca. …“ (API.md 24.1): only when the hub knows the spot prices and the file's time
+  const preview = await Promise.race([previewAsk, new Promise((ok) => setTimeout(() => ok(null), 2500))]);
+  let cheap = null;   // cheapPreview (cheapstart.js) once the dialog is built
+  const cheapBlock = (ctx) => {
+    const line = h('p', { class: 't-caption secondary', 'aria-live': 'polite' });
+    const msg = () => line.closest('.alert')?.querySelector('.msg');
+    cheap = cheapPreview({
+      time: preview?.finishByText || '07:30',
+      ask: (finishBy) => post(`/api/printers/${printer.id}/startPlan/preview`, { path: file.path, finishBy }),
+      view: {
+        busy: (on) => { ctx.buttons.go.disabled = on; },
+        line: (text) => { line.textContent = text; },
+        shown: (p) => {
+          const plan = p?.mode === 'plan';
+          ctx.buttons.go.textContent = plan ? 'Einplanen' : 'Drucken';
+          const m = msg();
+          if (m) m.textContent = plan ? PLAN_TEXT : NOW_TEXT;
+        },
+      },
+    });
+    return h('div', { class: 'stack-s' },
+      cheapRow({ time: cheap.state.time, onTime: (t) => cheap.setTime(t), onToggle: (v) => cheap.setOn(v) }), line);
+  };
+  const extras = cost || pickable || preview?.available;
   const ok = await ui.alertDialog({
     title: `„${file.name}“ drucken?`,
-    message: 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?',
-    build: cost || pickable ? () => [cost, pickable && h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
+    message: NOW_TEXT,
+    build: extras ? (ctx) => [cost, pickable && h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
       choices.map((c) => h('div', { class: 'prow tight' },
         h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),
         h('select', { 'aria-label': `Spule für Kopf ${c.i + 1}`, onchange: (e) => { headMap[c.i] = Number(e.target.value); } },
-          c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`))))))] : undefined,
-    buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Drucken', value: true, primary: true }],
+          c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`)))))),
+    preview?.available && cheapBlock(ctx)] : undefined,
+    buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Drucken', key: 'go', value: true, primary: true }],
   });
   const changedMap = headMap.some((k, i) => k !== i);
-  if (ok) await command(printer, { command: 'startFile', path: file.path, confirm: true, ...(changedMap ? { headMap } : {}) });
+  if (!ok) return;
+  if (cheap?.state.on) {
+    // the hub decides again: a plan at the cheapest time, or – nothing to save – the normal start right now
+    // expectAt: what the dialog showed – the hub asks again instead of starting now when the plan changed meanwhile
+    const done = await command(printer, planBody({ path: file.path, finishBy: cheap.state.time, plan: cheap.state.plan,
+      headMap: changedMap ? headMap : null }), 'Drucken');
+    if (done) toastPlanned(printer);
+    return;
+  }
+  await command(printer, { command: 'startFile', path: file.path, confirm: true, ...(changedMap ? { headMap } : {}) });
+}
+
+const NOW_TEXT = 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?';
+const PLAN_TEXT = 'Der Drucker startet dann von selbst. Ist die Druckplatte leer und sauber – und bleibt sie es bis dahin?';
+
+function toastPlanned(printer) {
+  const planned = (store.states[printer.id]?.plans ?? []).find((p) => p.kind === 'start');
+  if (planned) ui.toast(planned.text.replace(/^Druck „[^“]*“: /, 'Geplant: '), 3500);
+}
+
+// „Stromgünstig – fertig bis ca. [07:30] [Schalter]“ (API.md 24.1) – the start dialog and „Hochladen und drucken“.
+function cheapRow({ time, onTime, onToggle }) {
+  return h('div', { class: 'row-toggle' }, h('span', { class: 't-footnote' }, 'Stromgünstig – fertig bis ca.'),
+    h('input', { type: 'time', value: time, class: 'pm-time', 'data-nofocus': '', 'aria-label': 'fertig bis ca.',
+      onchange: (e) => { if (e.target.value) onTime(e.target.value); } }),
+    ui.toggle({ checked: false, label: 'Stromgünstig drucken', onChange: onToggle }));
+}
+
+// The switch can be offered when the hub has spot prices (PrinterState.power) and starts files on this printer.
+export const cheapOffered = (st) => !!(st?.power && (st.power.now != null || st.power.cheapest) && st?.capabilities?.files);
+
+// „Hochladen und drucken“ (send.js, API.md 24.1): the same switch. The file is not on the printer yet, so the start is
+// worked out after the upload (uploadPlanned). On: the button says „Hochladen und einplanen“, the file goes up with
+// mode "upload" only. state: {on, time} – read by the caller after the dialog. go: key of the print button.
+export function uploadCheapBlock(ctx, state, { go, nowLabel, nowText }) {
+  const line = h('p', { class: 't-caption secondary', 'aria-live': 'polite' });
+  const sync = () => {
+    const m = line.closest('.alert')?.querySelector('.msg');
+    ctx.buttons[go].textContent = state.on ? 'Hochladen und einplanen' : nowLabel;
+    if (m) m.textContent = state.on ? PLAN_TEXT : nowText;
+    line.textContent = state.on ? `Nach dem Hochladen sucht MakerSlice den günstigsten Start, fertig bis ca. ${state.time}. Ohne Ersparnis wird nichts gestartet – die Datei bleibt dann auf dem Drucker.` : '';
+  };
+  return h('div', { class: 'stack-s' },
+    cheapRow({ time: state.time, onTime: (t) => { state.time = t; sync(); }, onToggle: (v) => { state.on = v; sync(); } }), line);
+}
+
+// After „Hochladen und einplanen“: the file `path` is on the printer – preview with its estimate, plan exactly that
+// start (expectAt). Anything that goes wrong is shown; the file stays on the printer and nothing starts right away.
+export async function uploadPlanned(printer, path, { finishBy, headMap }) {
+  try {
+    const r = await planAfterUpload({
+      path, finishBy, headMap,
+      ask: (p, fb) => post(`/api/printers/${printer.id}/startPlan/preview`, { path: p, finishBy: fb }),
+      send: async (body) => {
+        const res = await post(`/api/printers/${printer.id}/command`, body);   // errors (409 plan_changed …): below
+        if (res?.state) putState(res.state);
+        return true;
+      },
+    });
+    if (r.planned) toastPlanned(printer);
+    else if (r.text) await ui.showError('Nicht eingeplant', r.text);
+  } catch (err) {
+    await ui.showError(err.title || 'Einplanen fehlgeschlagen', `${err.message} Die Datei liegt auf dem Drucker.`);
+  }
 }
 
 const toolLabel = (i, count) => (count > 1 ? `Düse T${i + 1}` : 'Düse');

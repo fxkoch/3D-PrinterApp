@@ -29,7 +29,8 @@ log = logging.getLogger("makerslice.outbound")
 USER_AGENT = "MakerSlice-Web/0.2"
 API_HOSTS = frozenset({"makerworld.com", "api.bambulab.com", "bambulab.com", "api.printables.com",
                        "files.printables.com", "api.github.com",
-                       "api.energy-charts.info"})        # spot prices DE-LU (power.py), no key, no user data
+                       "api.energy-charts.info",         # spot prices DE-LU (power.py), no key, no user data
+                       "api-e.ecoflow.com"})             # EcoFlow IoT Open API, EU (ecoflow.py), owner's own keys
 IMAGE_HOSTS = frozenset({"makerworld.bblmw.com", "public-cdn.bblmw.com", "media.printables.com"})
 JSON_LIMIT = 4 * 1024 * 1024
 IMAGE_LIMIT = 1536 * 1024
@@ -189,8 +190,10 @@ class Outbound:
 
     # --- requests --------------------------------------------------------------------------------------------------
     async def request(self, method: str, url: str, *, kind: str = "api", headers: dict | None = None,
-                      json_body=None, data=None, timeout: float = 30.0, limit: int = JSON_LIMIT) -> Reply:
-        """One call without redirects; the body is read up to `limit` bytes (more → TooLarge)."""
+                      json_body=None, data=None, timeout: float = 30.0, limit: int = JSON_LIMIT,
+                      quiet: bool = False) -> Reply:
+        """One call without redirects; the body is read up to `limit` bytes (more → TooLarge). quiet: a failure is
+        logged at debug level only – for a caller that polls and logs one line per outage itself (ecoflow.py)."""
         if not self.allowed(url, kind):
             raise OutboundError("Adresse nicht erlaubt")
         try:
@@ -212,7 +215,8 @@ class Outbound:
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
-            log.info("%s %s fehlgeschlagen: %s", method, strip_query(url), reason_of(e))
+            log.log(logging.DEBUG if quiet else logging.INFO, "%s %s fehlgeschlagen: %s", method, strip_query(url),
+                    reason_of(e))
             raise OutboundError(reason_of(e)) from None
 
     async def download_to(self, url: str, target: Path, *, limit: int, kind: str = "signed",

@@ -815,7 +815,7 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
 | Regel | Wert |
 |---|---|
 | Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
-| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1) |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3) |
 | Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
 | Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
 | Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
@@ -1910,3 +1910,179 @@ Befehle (`POST /api/printers/{id}/command`, ohne Befehlssperre – nur Buchhaltu
 - **Neue Spule:** Die 20 s Entprellung zählen zusätzlich mit einer monotonen Uhr. Ein Sprung der Systemuhr nach dem
   Start von netzpi (NTP) verkürzt sie nicht.
 - **Automatisches Trocknen:** Ein Plan, der älter als 36 h ist (Drucker war aus), entfällt, statt Tage später zu heizen.
+
+## 24. Stromgünstig drucken, Trocknen bei Bedarf, EcoFlow
+
+Ziel: Drucke und Trocknen in die billigsten Viertelstunden legen und dabei den eigenen Sonnenstrom mitrechnen – mit
+höchstens einem Tipp mehr, ohne neue Einstellung.
+
+Wünsche vom 16.12.2026:
+- „Baue eine Option ein mit stromkostenoptimiert drucken bei dem ich dann den groben Endzeit anpassen kann und wenn
+  Spielraum ist stromoptimiert drucke.“
+- „Er kann dann auch selbstständig das trocknen anschalten wenn Bedarf besteht und der Strom günstig ist.“
+- „Ich habe auch ein Ecoflow System bei mir mit solarplatten, die kannst du auch gerne in der Berechnung mit
+  bilanzieren.“ (EcoFlow STREAM Ultra mit Solareingängen und drei STREAM-AC-Akkus, nur über die EcoFlow-Cloud erreichbar)
+
+### 24.1 Stromgünstig starten (`startplan.py`, `hub.plan_start`, `hub._step_start`)
+
+- **Dialog** „„Datei“ drucken?“ (Datei auf dem Drucker: Druckdateien, Verlauf „Nochmal drucken“): Schalter
+  „Stromgünstig – fertig bis ca. [Uhrzeit]“, aus bis zum Antippen. Er erscheint nur, wenn der Hub Börsenpreise und die
+  Druckzeit der Datei kennt (`available`). Ist er an, zeigt der Dialog die Vorschau, z. B. „Start 23:00 · fertig ca.
+  morgen 3:10 · spart ≈ 8 ct“. Der Knopf heißt dann „Einplanen“, der Text fragt, ob die Platte bis dahin leer bleibt.
+  Dieses Bestätigen ist die ausdrückliche Erlaubnis, zur genannten Zeit ohne Zuschauer zu starten. Während die Vorschau
+  rechnet, ist der Knopf gesperrt; geht der Schalter dabei aus, ist er sofort wieder frei und die späte Antwort zählt
+  nicht. Die Logik liegt in `static/js/cheapstart.js` (ohne DOM, im Test unter node geprüft).
+- **„Hochladen und drucken“** (Senden aus dem Browser und aus der Bibliothek) bietet denselben Schalter, wenn der Hub
+  Börsenpreise hat (`PrinterState.power`), der Drucker gespeicherte Dateien startet (`capabilities.files`) und „Nur
+  hochladen“ kann. Vor dem Hochladen kennt der Hub die Druckzeit noch nicht. Darum heißt der Knopf dann „Hochladen und
+  einplanen“, und die Datei geht nur mit `mode` `upload` hoch. Ist der Auftrag fertig (`printerFileName`), fragt die
+  Seite die Vorschau mit der Druckzeit der Datei (erneut, solange `reason` `estimate` ist) und schickt den Plan mit
+  `expectAt` = deren Start. Ergibt die Vorschau „sofort“, wird nichts eingeplant und nichts gestartet: „Nicht
+  eingeplant: … Die Datei liegt auf dem Drucker“. Jeder Fehler danach wird angezeigt, die Datei bleibt auf dem Drucker.
+  Schließt jemand die Seite vor dem Ende des Hochladens, bleibt es beim Hochladen.
+- **Vorgabe für „fertig bis“:** das nächste 7:30, wenn der Druck mit 20 min Puffer davor fertig wird, sonst
+  jetzt + Druckdauer + 1 h (auf 5 min aufgerundet). Die Uhrzeit ist frei änderbar und meint ihr nächstes Vorkommen.
+- **Dauer** = Anlaufzeit (gelernt, sonst 10 min; Heizen und Bett vermessen, volles Tempo) + Slicer-Schätzung × gelerntes
+  Tempo (`pace_factor`). Zeit im Nachtfenster (22.2) läuft `QUIET_FACTOR` = **1,35** langsamer. Das ist die Schätzung
+  seit `speedlock` (22.1): Nur Füllung, Innenwände und Spülturm laufen mit 50 %, vorher waren es 1,62–1,77. Die Konstante
+  steht oben in `startplan.py`. Ist „Ganz leise“ von Hand an (nicht durch die Nacht), gilt der Faktor für den ganzen
+  Druck.
+- **Startzeiten:** 15-Minuten-Raster ab jetzt, nie in der Vergangenheit und **nie mit dem Anlauf im Nachtfenster**:
+  Startsequenz und Bettvermessung sind laut. Ein Start `s` ist nur erlaubt, wenn `[s, s + Anlaufzeit)` das Nachtfenster
+  nicht berührt. Ende + **20 min** Puffer müssen vor „fertig bis“ liegen. Jede Viertelstunde des Drucks braucht einen
+  Preis. Gibt es Startzeiten vor dem spätesten Start, aber keine erlaubte, ist der Grund `night`: „Kein erlaubter Start
+  vor 7:30 (Nachtruhe) – startet sofort, fertig ca. …“.
+- **Kosten** = Σ über die berührten Viertelstunden: Watt des Druckers (Druckkosten-Einstellung, Richtwert U1 150 W) ×
+  Anteil der Viertelstunde × wirksamer Preis (24.3). Gleich teure Starts: der früheste.
+- **Jetzt statt Plan:** Spart kein Start mindestens **5 ct** gegenüber „jetzt starten“, startet der Druck sofort wie
+  bisher, über den normalen `startFile`. Das gilt auch ohne Preise für die ganze Druckzeit, ohne Druckzeit der Datei oder
+  wenn „fertig bis“ nicht zu schaffen ist. Das Protokoll sagt warum: „Stromgünstig: Jetzt ist es am günstigsten –
+  startet sofort, fertig ca. …“.
+- **Vorschau:** `POST /api/printers/{id}/startPlan/preview` `{"path": "…", "finishBy": "07:30"}` (`finishBy` weglassen →
+  Vorgabe; auch Epoch-Sekunden, höchstens 48 h voraus, sonst `400`) →
+
+```json
+{ "available": true, "mode": "plan", "at": 1797458400, "end": 1797473400, "endNow": 1797441000,
+  "latest": 1797472800, "finishBy": 1797489000, "finishByText": "07:30", "savingCt": 8.44, "costCt": 7.19,
+  "costNowCt": 15.62, "startUp": 600.0, "reason": null, "text": "Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 8 ct" }
+```
+
+  `mode` `"now"` mit `reason` `late` | `prices` | `noPrices` | `small` | `cheapest` | `night` | `estimate`. `startUp` ist
+  die Anlaufzeit in s, mit der gerechnet wurde (`null` ohne Druckzeit). Mitglieder dürfen sie abfragen (sie dürfen
+  drucken).
+- **Befehl** `{"command": "plan", "kind": "start", "path", "finishBy", "expectAt", "headMap"?, "confirm": true}` (`POST
+  …/command`): rechnet neu und legt einen Plan an – oder startet sofort (siehe oben). Prüft wie `startFile`: `confirm`,
+  Pfad, `headMap`, erreichbar, `files`-Fähigkeit, kein laufender Druck. Ein zweiter Startplan je Drucker → `409
+  not_allowed_now`. Je Drucker läuft nur ein solcher Befehl zugleich (Sperre um Prüfung, Neuberechnung und Anlegen), so
+  entstehen auch bei zwei gleichzeitigen Bestätigungen nie zwei Startpläne. Startet ein Mitglied so, meldet netzpi das
+  wie einen Druckstart.
+- **`expectAt`** (die Seite schickt es immer mit) ist die Zustimmung zu genau einem Start: der Start aus der Vorschau,
+  die der Nutzer bestätigt hat (Epoch-Sekunden), oder `null` für „startet sofort“. Ein Plan entsteht nur, wenn die neue
+  Rechnung einen Plan ergibt, dessen Start weniger als **60 s** von `expectAt` abweicht. Fehlt `expectAt` oder ist es
+  `null`, gilt jeder Plan als Abweichung – ein API-Aufruf kann also keinen Plan für eine ungesehene Zeit anlegen. Bei
+  jeder Abweichung (andere Zeit, Plan statt „sofort“, „sofort“ statt Plan) startet und plant der Hub nichts und
+  antwortet `409 plan_changed` mit dem neuen Text („Die Strompreise haben sich geändert: Start morgen 0:00 · … Bitte noch
+  einmal bestätigen.“, ohne `expectAt`: „Ohne bestätigte Startzeit wird nichts eingeplant: …“). Keine Zahl → `400`.
+  So startet nie ein Druck sofort, wenn der Dialog „Einplanen“ zeigte, und nie zu einer anderen Zeit als gezeigt.
+- **Plan** in `plans.json`: `{"kind": "start", "path", "headMap", "at", "end", "latest", "finishBy", "startUp",
+  "saving", "seen": {"state", "file"}}`. `latest` ist der späteste Start, der „fertig bis“ noch schafft. `startUp` ist
+  die Anlaufzeit der Rechnung. `seen` hält den Druckerzustand beim Bestätigen fest.
+- **Ab `at`:** derselbe Weg wie jeder geplante Befehl (23.2) mit `startFile` – alle Prüfungen von `_plan` und
+  `_guard_busy`, die Kopfzuordnung aus dem Dialog. Der Plan wartet, solange der Drucker nicht frei ist (Makro, Befehl,
+  Upload, offline, Klipper nicht bereit), solange es Nacht ist und solange jetzt + `startUp` ins Nachtfenster reichen
+  würde (ein Plan von 21:30 mit 20 min Anlauf startet um 21:45 nicht mehr). Er wartet aber **nie über `latest`**
+  hinaus: danach entfällt er mit Grund („der Drucker war bis 3:00 nicht frei – fertig bis 7:30 ist nicht mehr zu
+  schaffen“).
+- **Entfällt** (mit Grund im Protokoll, ohne zu starten):
+  - durch „Stopp“, auch vor `at`;
+  - wenn inzwischen ein Druck läuft oder einer endete (`complete`, `cancelled` oder `error` mit anderem Stand als
+    `seen`). Dann ist die Platte vielleicht nicht frei.
+  - nach einem Neustart von MakerSlice, wenn `at` schon mehr als 15 min vorbei ist („ohne dich startet ein Druck nur
+    pünktlich“);
+  - wenn der Start fehlschlägt (Fehler oder Zeitüberschreitung). Ein Druckstart wird nie von selbst wiederholt.
+- **Liste:** `PrinterState.plans` `{"id", "kind": "start", "at", "afterPrint": false, "path", "end", "finishBy",
+  "text": "Druck „box.gcode“: Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 8 ct"}`. Die Seite zeigt ihn im Block
+  „Auftrag“ mit „Abbrechen“ (`planCancel`), offline im Block „Nicht erreichbar“.
+
+### 24.2 Trocknen bei Bedarf (`hub._watch_humidity`, `hub._humid_dry`)
+
+- **Auslöser:** Die Feuchte einer ACE-Box (`units[].humidity`) liegt über der Grenze ihres empfindlichsten Materials
+  (`hub.DRY_LIMIT`: PA 30 %, TPU 35 %, PC 35 %, PETG 40 %, ASA/ABS 45 %, PLA 55 %; ohne bekanntes Material 55 %). Sie
+  muss **60 min beobachtete Zeit** darüber bleiben. Material je Box wie 23.3 (`box_materials`); eine Box ohne Spule zählt
+  nicht.
+- **Beobachtete Zeit:** Gezählt wird nur der Abstand zwischen zwei aufeinanderfolgenden beobachtbaren Abfragen (wie bei
+  neuen Spulen, 23.3), die beide über der Grenze lagen – nach Systemuhr und monotoner Uhr, die kleinere zählt. Die
+  Stunde beginnt neu
+  - bei einer Lücke (offline, Klipper nicht bereit, kein ACE, Wechsel, Box getrennt) und bei mehr als **10 min**
+    zwischen zwei beobachtbaren Abfragen;
+  - bei einem Wert auf oder unter der Grenze;
+  - bei einer übersprungenen Abfrage: während eines Befehls des Hubs, eines Makros (`klipperBusy`) oder eines Drucks.
+    40 min feucht, 2 h Druck und 20 min danach sind also keine Stunde;
+  - nach einem Neustart.
+- **Nicht**, wenn die Box in den letzten **24 h** trocknete oder ein `dry`-Plan für sie ohne Trocknen wegfiel. Das gilt
+  für jeden `dry`-Plan der Box – neue Spule wie Feuchte –, ob von Hand abgebrochen (`planCancel`), durch „Stopp“
+  gestrichen oder aus einem anderen Grund entfallen. Dabei beginnt auch die laufende Feuchte-Stunde neu. Ebenso nicht,
+  wenn es schon einen `dry`-Plan für die Box gibt. „Trocknet“ heißt: bei einer Abfrage gesehen (`drying`), oder ein Plan
+  hat es gestartet. Gemerkt in `plans.json` → `dried` (`{Drucker: {Box: Epoch}}`), das Trocknen höchstens alle 10 min
+  geschrieben.
+- **Plan:** `dry` mit `"reason": "humid"`, `auto`. Temperatur, Dauer, Sicherungen und Ablauf wie 23.2/23.3. Das
+  Protokoll sagt: „ACE 1: Feuchte 48 % seit über 1 h über 40 % (PETG, PLA) – geplant: Trocknen 45 °C · 9 h ab 23:00
+  (günstigster Strom, Ø 11,5 ct/kWh)“.
+- **Platz** (gilt auch für neue Spulen, 23.3):
+  - Deckt der Sonnenstrom-Überschuss jetzt den Trockner (**120 W**), beginnt das Trocknen in 10 min statt im billigsten
+    Fenster. Überschuss = Solar − Hausverbrauch, falls die STREAM einen meldet, sonst Solar. Text „(Sonnenstrom)“,
+    `"solar": true` am Plan.
+  - Sonst `cheapest_window` der nächsten 20 h auf den wirksamen Preisen für 120 W (24.3), ohne Preise in 10 min.
+  - Ein aufgehaltener Plan (> 30 min zu spät) sucht nur dann neu, wenn die Sonne den Trockner gerade nicht deckt.
+
+### 24.3 EcoFlow-Bilanz (`ecoflow.py`)
+
+- **Quelle:** EcoFlow IoT Open API, EU-Host `https://api-e.ecoflow.com` (in `outbound.API_HOSTS`):
+  `GET /iot-open/sign/device/quota/all?sn=<Seriennummer>`.
+- **Signatur:** HMAC-SHA256 mit dem Secret Key über die Parameter, flach und nach Schlüssel sortiert (`a.b=1`,
+  `a[0]=2`, `sn=…`), dann `accessKey=…&nonce=…&timestamp=…`. `nonce` hat 6 Ziffern und ist je Anfrage neu,
+  `timestamp` in ms. Kopfzeilen: `accessKey`, `nonce`, `timestamp`, `sign` (Hex, klein). Geprüft am Rechenbeispiel der
+  öffentlichen Entwickler-Dokumentation (Test). Der Secret Key verlässt den Pi nie.
+- **Antwort** `{"code": "0", "message": "Success", "data": {…}}`, ein anderer `code` ist ein Fehler. Die Schlüssel
+  heißen je Gerät und Firmware verschieden. Für jeden Wert gibt es Kandidaten, der erste vorhandene gilt. Verschachtelte
+  und vorangestellte Schlüssel (`bms.soc`, `20_1.soc`) zählen auch mit ihrem letzten Teil:
+  - Solar (W): `powGetPvSum`, `pvPowerSum`, `totalPvPower`, `pvPower`, `solarPower`, `solarWatts`, `pvWatts`, sonst die
+    Summe von `powGetPv`, `powGetPv1`…`powGetPv4`
+  - Akku (%): `cmsBattSoc`, `bmsBattSoc`, `f32ShowSoc`, `cmsBmsSoc`, `batSoc`, `bmsSoc`, `soc`
+  - Netz (W): `powGetSysGrid`, `gridConnectionPower`, `sysGridPwr`, `powGetGrid`, `gridPower`, `gridWatts`
+  - Hausverbrauch (W): `powGetSysLoad`, `sysLoadPwr`, `homeLoadPower`, `loadPower`, `sysLoad`
+
+  Die Namen der erhaltenen Schlüssel stehen einmal je Zugangsdaten im Journal (Stufe INFO), sobald eine Antwort mit
+  `code` `"0"` kommt – vor der Prüfung auf bekannte Werte, also auch bei „keine bekannten Werte in der Antwort“. Nie
+  Werte, nie Zugangsdaten; trägt ein Name die Seriennummer, steht sie gekürzt da („TEST…01“). Bei einer Antwort ohne
+  einen bekannten Wert hängt `GET /api/energy` für den Besitzer die Namen an `error` an („keine bekannten Werte in der
+  Antwort – erhaltene Schlüssel: …“); Mitglieder sehen nur den Fehler.
+- **Abruf:** alle 60 s, nur mit hinterlegten Zugangsdaten. Sofort nach dem Sichern neuer Daten. Solange er scheitert,
+  verdoppelt sich die Pause: 1, 2, 4, 8, höchstens 15 min. Nach dem nächsten Erfolg oder neuen Zugangsdaten wieder 60 s.
+  Ein Ausfall steht als eine Zeile im Journal (Warnung bis zum nächsten Erfolg, dann „EcoFlow wieder abrufbar“).
+  `outbound.py` schreibt diese Aufrufe nur auf Stufe Debug (`request(…, quiet=True)`). Die letzten Werte bleiben. Nichts
+  davon wirft in die Abfragen der Drucker. Schalter wie 23.1 (`MAKERSLICE_POWER_PRICES`): mit `--dev-user`,
+  Test-Endpunkten und in `Config` ohne `load()` aus.
+- **Zugangsdaten:** im Tresor `secrets/ecoflow.json` (0600, 13.2), nie in einer Antwort, im Protokoll oder Journal.
+  - `GET /api/energy` → `{"ecoflow": {"configured", "accessKey": "hinterlegt" | null, "secretKey": "hinterlegt" | null,
+    "serial": "BK61…21" | null, "live": {"solarW", "socPercent", "gridW", "loadW", "at"} | null, "error", "profileDays"}}`.
+    Lesen dürfen alle; die Schlüsselnamen in `error` bekommt nur der Besitzer (siehe oben).
+  - `PUT /api/energy` `{"accessKey"?, "secretKey"?, "serial"?}`: nur Besitzer. Leere oder fehlende Felder bleiben, wie
+    sie sind. Keys 8–128 Zeichen `[A-Za-z0-9_-]`, Seriennummer 6–40 Buchstaben/Ziffern (groß gespeichert), sonst `400`.
+  - `DELETE /api/energy`: nur Besitzer, löscht die Datei.
+  - Die Seite: Einstellungen → „Energie“ → „EcoFlow-Speicher“ (`#/einstellungen/energie`), nur für den Besitzer.
+- **Solarprofil:** Mittel der Watt je Viertelstunde des Tages über die letzten **14 Tage**, in `solar_profile.json` im
+  Zustandsordner. Geschrieben höchstens einmal je Viertelstunde und beim Beenden. Erwartet für eine Viertelstunde: das
+  Mittel der Tagesmittel. Für die laufende Viertelstunde gilt der Live-Wert (höchstens 5 min alt). Ohne Daten gilt 0.
+  Tage vor heute − 13 zählen nie, auch wenn tagelang kein Wert kam und sie deshalb noch nicht gelöscht sind
+  (`expected`, `profileDays`).
+- **Wirksamer Preis** für jede Planung (Startplan 24.1, Trocknen 23.3/24.2): Börsenpreis × max(0, 1 − erwarteter
+  Solarstrom / Last). Last = Watt des Druckers bzw. 120 W fürs Trocknen. **Strom aus dem Akku zählt in dieser Fassung
+  zum Börsenpreis** (nicht kostenlos): Er fehlt später im Haus.
+- **Seite:** Die Preiszeile im Material-Block bekommt „· Solar jetzt 420 W · Akku 85 %“ (`PrinterState.power.solar` =
+  `{"watts", "soc"}`, aus einem Wert, der höchstens 15 min alt ist). Ohne Zugangsdaten oder Werte fehlt das Feld, und
+  alles verhält sich wie vorher.
+- **Nicht geprüft** (keine echte Anlage im Test): die Schlüsselnamen der STREAM Ultra. Offen ist auch das Vorzeichen von
+  „Netz“ (Bezug oder Einspeisung) – es wird nur angezeigt, nicht gerechnet. Ob die EU-Cloud für dieses Gerät
+  `quota/all` liefert, ist ebenfalls nicht geprüft. Die Journalzeile „EcoFlow-Schlüssel in der Antwort: …“ (INFO) zeigt
+  nach dem ersten Abruf, welche Kandidaten passen – bei „keine bekannten Werte“ auch die Seite „Energie“ des Besitzers.

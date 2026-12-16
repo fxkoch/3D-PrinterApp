@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import time
 from datetime import datetime
@@ -13,8 +14,9 @@ from collections.abc import Callable
 
 from aiohttp import web
 
-from . import constants, drivers, machine_ops
+from . import constants, drivers, machine_ops, startplan
 from .camera import Feed
+from .ecoflow import EcoFlow
 from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTER_FIELDS as COST_PRINTER_FIELDS, CostStore,
                     check_field, describe, setting_text)
 from .drivers.base import Driver
@@ -24,11 +26,13 @@ from .preflight import GoodPrints
 from .models import PrinterConnection, check_host, parse_input, require_id
 from .maintenance import Maintenance
 from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_filament_gcode
-from .plans import MAX_MINUTES, PlanStore, box_materials, ct_text, dry_settings, dry_text, load_text, span_text
+from .plans import (MAX_MINUTES, PlanStore, box_materials, clock_text, ct_text, dry_settings, dry_text, file_name,
+                    load_text, span_text, start_text)
 from .power import PowerPrices
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
+from .vault import Vault
 
 log = logging.getLogger("makerslice.hub")
 
@@ -144,7 +148,7 @@ class Runtime:
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
             "plans": self.hub.plans_json(self),             # API.md 23.2: [{id, kind, at, afterPrint, text, …}]
-            "power": self.hub.power.summary(),              # API.md 23.1: {now, cheapest} | None
+            "power": self.hub.power_json(),                 # API.md 23.1/24.3: {now, cheapest, solar?} | None
         }
 
     def emit(self) -> None:
@@ -474,9 +478,16 @@ class PrinterHub:
         # spot prices of DE-LU (power.py, fetched only when app.py starts it). Both on self.clock = self.now.
         self.plans = PlanStore(store.path.parent / "plans.json")
         self.power = PowerPrices(store.path.parent / "power_prices.json", clock=self.clock)
+        # EcoFlow STREAM (API.md 24.3): solar, battery and grid from the EcoFlow cloud (polled only when app.py starts it
+        # and the owner entered the keys), the learned solar profile – planning prices = spot minus expected solar
+        self.solar = EcoFlow(store.path.parent, Vault(store.path.parent), clock=self.clock)
         self._ace_armed: set[tuple[str, str]] = set()   # (printer, box) observed since this start without a gap
         self._running: set[str] = set()                 # plans whose command runs in this process
         self._too_hot: dict[tuple[str, int], dict] = {}  # (printer, box) drying hotter than a new spool takes
+        self._start_armed: set[str] = set()             # start plans made or looked at in this process (API.md 24.1)
+        self._start_locks: dict[str, asyncio.Lock] = {}  # one plan_start at a time per printer (one start plan each)
+        # (printer, box) too humid: (seconds observed above the limit, clock and mono of the last observable poll)
+        self._humid: dict[tuple[str, int], tuple[float, float, float]] = {}
         # Start options per printer (Snapmaker U1, like the printer's own print dialog): calibrate the flow (pressure
         # advance) and the vibration compensation before the print, timelapse. start_prefs.json in the state dir.
         self.start_prefs_path = store.path.parent / "start_prefs.json"
@@ -564,6 +575,7 @@ class PrinterHub:
 
     async def close(self) -> None:
         await self.power.stop()
+        await self.solar.stop()
         for rt in list(self.runtimes.values()):
             await rt.stop()
         self.runtimes.clear()
@@ -1015,6 +1027,12 @@ class PrinterHub:
     LOAD_UNSEEN = 48 * 3600         # … or 48 h after it was planned when no end was seen
     DRY_STALE = 36 * 3600            # an automatic dry plan older than this is dropped, not run days later
     EMPTY_SETTLE = 20.0             # new spool: the slot read empty on 2+ observable polls at least this far apart
+    # Drying on demand (API.md 24.2): a box more humid than its most sensitive spool takes for this long …
+    HUMID_HOLD = 3600               # (observed time only: polls at most HUMID_GAP apart, each above the limit) …
+    HUMID_GAP = 600                 # a longer gap between two observable polls starts the hour again
+    HUMID_REST = 24 * 3600          # … gets a dry plan, but not within 24 h after it dried (or a dry plan went undried)
+    HUMID_DEFAULT = 55              # limit without a known material (as PLA)
+    DRYER_WATTS = 120.0             # an ACE drying: what the solar surplus must cover to dry right away
 
     def clock(self) -> float:
         """Epoch seconds of self.now() – one clock for the night window, the plans and the prices (tests set hub.now)."""
@@ -1022,8 +1040,48 @@ class PrinterHub:
 
     @staticmethod
     def _what(p: dict) -> str:
+        if p["kind"] == "start":
+            return f"Geplanter Druck „{file_name(p['path'])}“"
         return (f"Geplantes Trocknen (ACE {p['unit'] + 1})" if p["kind"] == "dry"
                 else f"Geplantes Laden von Kopf {p['head'] + 1}")
+
+    # --- energy: spot price minus expected solar (API.md 24.3) ------------------------------------------------------
+    def power_json(self) -> dict | None:
+        """PrinterState.power: the spot prices (power.summary) plus "solar": {"watts", "soc"} while EcoFlow delivers."""
+        out = self.power.summary()
+        solar = self.solar.summary()
+        if solar is None:
+            return out
+        return {**(out or {"now": None, "cheapest": None}), "solar": solar}
+
+    def price_fn(self, load_w: float) -> Callable[[int], float | None]:
+        """slot start → ct/kWh to plan `load_w` watts with: spot × max(0, 1 − expected solar / load_w). The battery is
+        not free (counted at the spot price); without EcoFlow data this is the spot price."""
+        solar, prices = self.solar.expected_fn(), self.power.prices
+
+        def price(slot: int) -> float | None:
+            p = prices.get(int(slot))
+            if p is None:
+                return None
+            w = solar(slot)
+            return p if w <= 0 or load_w <= 0 else p * max(0.0, 1.0 - w / load_w)
+        return price
+
+    def effective_price(self, slot: int, load_w: float) -> float | None:
+        return self.price_fn(load_w)(slot)
+
+    def cheapest(self, minutes: int, earliest: float, latest: float, load_w: float) -> tuple[int, float] | None:
+        """power.cheapest_window on the effective prices for `load_w` watts."""
+        return self.power.cheapest_window(minutes, earliest, latest, self.price_fn(load_w))
+
+    def _dry_start(self, minutes: int, now: float) -> tuple[int, float | None, bool]:
+        """(at, avg ct/kWh, solar) of an automatic dry plan: in 10 min when the solar surplus covers the dryer right
+        now, else the cheapest window of the next 20 h (effective prices), without prices in 10 min."""
+        surplus = self.solar.surplus_now()
+        if surplus is not None and surplus >= self.DRYER_WATTS:
+            return int(now + self.DRY_LEAD), None, True
+        w = self.cheapest(minutes, now + self.DRY_LEAD, now + self.DRY_HORIZON, self.DRYER_WATTS)
+        return (w[0], w[1], False) if w is not None else (int(now + self.DRY_LEAD), None, False)
 
     @staticmethod
     def _plan_busy(rt: Runtime) -> bool:
@@ -1041,6 +1099,11 @@ class PrinterHub:
                 text = dry_text(p, now) + (" – läuft" if running else
                                            " – startet nach dem Druck" if active and p["at"] <= now else "")
                 out.append({"id": p["id"], "kind": "dry", "at": p["at"], "afterPrint": False, "unit": p["unit"], "text": text})
+            elif p["kind"] == "start":
+                text = start_text(p, now) + (" – startet gerade" if running else
+                                             " – wartet, bis der Drucker frei ist" if p["at"] <= now else "")
+                out.append({"id": p["id"], "kind": "start", "at": p["at"], "afterPrint": False, "path": p["path"],
+                            "end": p["end"], "finishBy": p["finishBy"], "text": text})
             else:
                 when = ("läuft" if running else "nach dem Druck" if active or (s is None and p.get("afterPrint"))
                         else f"nach der Nachtruhe ({night['to']})" if night and in_night(night, self.now()) else "gleich")
@@ -1057,6 +1120,8 @@ class PrinterHub:
         try:
             for unit, slots in self._watch_spools(rt):
                 await self._auto_dry(rt, unit, slots)
+            for unit, limit in self._watch_humidity(rt):
+                self._humid_dry(rt, unit, limit)
             for key in [k for k in self._too_hot if k[0] == pid]:
                 if self._plan_busy(rt):
                     return
@@ -1070,13 +1135,18 @@ class PrinterHub:
                         self._plan_done(rt, p, f"{self._what(p)} entfällt: unterbrochen, Ergebnis unbekannt "
                                                "(MakerSlice wurde neu gestartet)")
                     continue
-                await (self._step_dry(rt, p) if p["kind"] == "dry" else self._step_load(rt, p))
+                step = {"dry": self._step_dry, "loadHead": self._step_load, "start": self._step_start}[p["kind"]]
+                await step(rt, p)
         except Exception:  # noqa: BLE001 – a plan never breaks polling
             log.exception("Geplante Aktionen %s", rt.conn.name)
 
     def _plan_done(self, rt: Runtime, p: dict, text: str) -> None:
         """Dropped: out of the list and into the log."""
         self.plans.remove(rt.conn.id, p["id"])
+        if p["kind"] == "dry":
+            # any dry plan of the box (new spool or humidity) that went without drying, also by „Stopp“: no humidity
+            # plan for this box for 24 h either (API.md 24.2)
+            self._humid_rest(rt.conn.id, p["unit"])
         self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
         rt.emit()
 
@@ -1103,6 +1173,11 @@ class PrinterHub:
             if err is None:
                 self.plans.remove(pid, plan_id)
                 rt.emit()
+                return
+            if p["kind"] == "start":
+                # a print start that failed (or timed out – it may have started) is never repeated by itself
+                self._plan_done(rt, p, f"{self._what(p)} entfällt: Start fehlgeschlagen ({err}) – kein zweiter Versuch "
+                                       "ohne dich")
                 return
             p["fails"] = int(p.get("fails") or 0) + 1
             if p["fails"] >= self.PLAN_TRIES:
@@ -1164,11 +1239,14 @@ class PrinterHub:
             return
         if s.state in ("printing", "paused") or self.print_upload_pending(pid):
             return                          # machine_ops refuses during a print, and an upload is about to start one
-        if now > p["at"] + self.DRY_LATE:
-            # held up (a print, offline): the cheapest start from now on instead of whatever hour it is now
-            w = self.power.cheapest_window(p["minutes"], now, now + self.DRY_HORIZON)
+        surplus = self.solar.surplus_now()
+        if now > p["at"] + self.DRY_LATE and not (surplus is not None and surplus >= self.DRYER_WATTS):
+            # held up (a print, offline): the cheapest start from now on instead of whatever hour it is now – unless
+            # the sun covers the dryer right now
+            w = self.cheapest(p["minutes"], now, now + self.DRY_HORIZON, self.DRYER_WATTS)
             if w is not None and w[0] > now + 900:
                 p["at"], p["avg"] = w
+                p.pop("solar", None)
                 self.plans.save()
                 self.eventlog.add("info", f"{what} verschoben: {dry_text(p, now)}", rt.conn.name, pid)
                 rt.emit()
@@ -1182,8 +1260,177 @@ class PrinterHub:
         result, why = await self._launch(rt, {"command": "aceDry", "unit": p["unit"], "on": True,
                                               "temperature": temp, "minutes": minutes}, self._plan_result(rt, p["id"]))
         if result == "started":
-            cheap = f" (günstigster Strom, Ø {ct_text(p['avg'])} ct/kWh)" if p.get("avg") is not None else ""
+            cheap = (" (Sonnenstrom)" if p.get("solar") else f" (günstigster Strom, Ø {ct_text(p['avg'])} ct/kWh)"
+                     if p.get("avg") is not None else "")
             self._plan_started(rt, p, f"{what} startet: {temp} °C · {span_text(minutes)}{cheap}")
+            self._note_drying(pid, p["unit"])
+        elif result == "drop":
+            self._plan_done(rt, p, f"{what} entfällt: {why}")
+
+    # --- Stromgünstig starten (API.md 24.1) ---------------------------------------------------------------------------
+    async def start_preview(self, rt: Runtime, path: str, finish_by=None) -> dict:
+        """When a print of `path` would start and end with the option „Stromgünstig – fertig bis ca. …“ (startplan.py):
+        {"available", "mode": "plan" | "now", "at", "end", "endNow", "latest", "finishBy", "finishByText", "savingCt",
+        "costCt", "costNowCt", "text", "reason"}. available = prices and the slicer's time are known (else the dialog
+        shows no option)."""
+        pid, now = rt.conn.id, self.clock()
+        if finish_by is not None and startplan.parse_finish_by(finish_by, now) is None:
+            raise invalid("Bitte eine Uhrzeit wie 07:30 angeben (höchstens 48 h voraus).", "finishBy")
+        est = None
+        if hasattr(rt.driver, "file_estimate"):
+            with contextlib.suppress(PrinterError, asyncio.TimeoutError):
+                est = await asyncio.wait_for(rt.driver.file_estimate(path), 15)
+        out = {"available": False, "mode": "now", "at": None, "end": None, "endNow": None, "latest": None,
+               "finishBy": None, "finishByText": None, "savingCt": 0.0, "costCt": None, "costNowCt": None,
+               "startUp": None}
+        if not isinstance(est, (int, float)) or isinstance(est, bool) or not est > 0:
+            return {**out, "reason": "estimate", "text": "Druckzeit der Datei unbekannt – startet sofort"}
+        work = float(est) * self.pace_factor(pid)
+        start_up = float(self.start_up_seconds(pid) or startplan.DEFAULT_START_UP)
+        night = self.night.get(pid)
+        slow_all = self.quiet.get(pid) == "full" and not (night and night.get("auto"))
+        nights = startplan.night_intervals(night, now, now + start_up + work * startplan.QUIET_FACTOR + 86400)
+        end_now = startplan.finish_time(now, work, start_up, nights, startplan.QUIET_FACTOR, slow_all)
+        fb = (startplan.parse_finish_by(finish_by, now) if finish_by is not None
+              else startplan.default_finish_by(now, end_now))
+        watts = self.costs.watts_for(pid, rt.conn.model)
+        if self.power.prices:
+            r = startplan.optimise(now, fb, work, start_up, watts, self.price_fn(watts), night, slow_all)
+        else:
+            r = {**out, "end": end_now, "endNow": end_now, "finishBy": fb, "reason": "noPrices"}
+        fbd = datetime.fromtimestamp(fb)
+
+        def at(t: float) -> str:
+            return clock_text(t, now)
+        reason = r.get("reason")
+        if r["mode"] == "plan":
+            text = (f"Start {at(r['at'])} · fertig ca. {at(r['end'])} · spart ≈ "
+                    f"{startplan.saving_text(r['savingCt'])}")
+        elif reason == "late":
+            text = f"Bis {at(fb)} nicht zu schaffen (fertig frühestens {at(end_now)}) – startet sofort"
+        elif reason in ("prices", "noPrices"):
+            text = f"Strompreise reichen nicht bis zum Druckende – startet sofort, fertig ca. {at(end_now)}"
+        elif reason == "small":
+            text = (f"Später spart weniger als {startplan.MIN_SAVING_CT:.0f} ct – startet sofort, fertig ca. "
+                    f"{at(end_now)}")
+        elif reason == "night":
+            text = f"Kein erlaubter Start vor {at(fb)} (Nachtruhe) – startet sofort, fertig ca. {at(end_now)}"
+        else:
+            text = f"Jetzt ist es am günstigsten – startet sofort, fertig ca. {at(end_now)}"
+        return {**out, **{k: r.get(k) for k in ("mode", "at", "end", "endNow", "latest", "savingCt", "costCt",
+                                                  "costNowCt")},
+                "available": bool(self.power.prices), "finishBy": fb, "finishByText": f"{fbd.hour:02d}:{fbd.minute:02d}",
+                "startUp": start_up, "reason": reason, "text": text}
+
+    EXPECT_SLACK = 60               # plan_start: the recomputed start may differ this little from the one confirmed
+
+    async def plan_start(self, rt: Runtime, body: dict) -> Runtime:
+        """{"command": "plan", "kind": "start", "path", "finishBy", "expectAt", "headMap"?, "confirm": true} – the
+        user's „Drucken“ with „Stromgünstig“ in the start dialog: a start plan at the cheapest time, or – no saving of
+        5 ct, no prices, no estimate, finishBy not reachable – the normal start right now (startFile).
+        expectAt is the start the dialog showed (null: „startet sofort“). A plan is made only for that start (± 60 s);
+        anything else – another time, a plan where the dialog said „sofort“ or a plan without expectAt at all, „sofort“
+        where it said „Einplanen“ – is 409 plan_changed with the new text, nothing planned, nothing started."""
+        if body.get("confirm") is not True:
+            raise ApiError(400, "confirm_required", "Bitte zuerst bestätigen.")
+        path = body.get("path")
+        if not isinstance(path, str) or not path or len(path) > 255 or ".." in path.split("/") or path.startswith("/"):
+            raise invalid("Ungültige Datei.", "path")
+        expect = body.get("expectAt")
+        if expect is not None and (not isinstance(expect, (int, float)) or isinstance(expect, bool)
+                                   or not -1e12 < expect < 1e12):          # also a huge JSON integer: 400, not 500
+            raise invalid("Ungültige Startzeit.", "expectAt")
+        try:
+            head_map = check_head_map(body.get("headMap"))
+        except ValueError as e:
+            raise invalid(str(e), "headMap") from None
+        pid = rt.conn.id
+        # one at a time per printer: two confirmations at once never make two start plans (the check below and
+        # plans.add are separated by the preview's await)
+        async with self._start_locks.setdefault(pid, asyncio.Lock()):
+            if not rt.online or rt.status is None:
+                raise ApiError(502, "unreachable", rt.error or f"{UNREACHABLE_PREFIX}noch keine Verbindung")
+            s = rt.status
+            if not rt.driver.capabilities(s)["files"]:
+                raise ApiError(409, "unsupported", "Dieser Drucker startet keine gespeicherten Dateien über MakerSlice.")
+            if s.is_active:
+                raise ApiError(409, "not_allowed_now", WHILE_PRINTING)
+            if any(p["kind"] == "start" for p in self.plans.of(pid)):
+                raise ApiError(409, "not_allowed_now", "Es ist schon ein Druck eingeplant – erst den anderen abbrechen.")
+            prev = await self.start_preview(rt, path, body.get("finishBy"))
+            planned = prev["mode"] == "plan"
+            same = (planned and abs(prev["at"] - expect) < self.EXPECT_SLACK) if expect is not None else not planned
+            if not same:
+                # the user confirmed something else (or nothing): ask again instead of starting or planning unseen
+                lead = ("Die Strompreise haben sich geändert" if "expectAt" in body
+                        else "Ohne bestätigte Startzeit wird nichts eingeplant")
+                raise ApiError(409, "plan_changed", f"{lead}: {prev['text']}. Bitte noch einmal bestätigen.",
+                               title="Neu berechnet")
+            if not planned:
+                self.eventlog.add("info", f"Stromgünstig: {prev['text']}", rt.conn.name, pid)
+                start = {"command": "startFile", "path": path, "confirm": True}
+                if head_map:
+                    start["headMap"] = head_map
+                return await self.command(pid, start)
+            s = rt.status                       # as it is after the preview's await
+            if s is None or s.is_active:
+                raise ApiError(409, "not_allowed_now", WHILE_PRINTING)
+            if any(p["kind"] == "start" for p in self.plans.of(pid)):
+                raise ApiError(409, "not_allowed_now", "Es ist schon ein Druck eingeplant – erst den anderen abbrechen.")
+            now = self.clock()
+            p = self.plans.add(pid, {"kind": "start", "path": path, "headMap": head_map or None, "at": prev["at"],
+                                     "end": prev["end"], "latest": prev["latest"], "finishBy": prev["finishBy"],
+                                     "startUp": prev["startUp"], "saving": prev["savingCt"], "afterPrint": False,
+                                     "created": now, "seen": {"state": s.state, "file": s.fileName}})
+        self._start_armed.add(p["id"])
+        self.eventlog.add("info", f"Geplant: {start_text(p, now)} (fertig bis {clock_text(p['finishBy'], now)} "
+                                  "gewünscht)", rt.conn.name, pid)
+        rt.emit()
+        return rt
+
+    async def _step_start(self, rt: Runtime, p: dict) -> None:
+        """A start plan: at `at` the normal startFile path (all its checks), while the printer is not free it waits –
+        never past `latest`, and never while it is night or its start-up (`startUp`, heating and bed probing) would
+        reach into the night window. Dropped after a print in between (the plate), after a restart when `at` passed
+        more than 15 min ago, and by „Stopp“ (_drop_after_stop)."""
+        now, s, pid = self.clock(), rt.status, rt.conn.id
+        what = self._what(p)
+        if p["id"] not in self._start_armed:
+            if now > p["at"] + startplan.LATE_AFTER_RESTART:
+                self._plan_done(rt, p, f"{what} entfällt: MakerSlice lief um {clock_text(p['at'], now)} nicht – "
+                                       "ohne dich startet ein Druck nur pünktlich")
+                return
+            self._start_armed.add(p["id"])
+        seen = p.get("seen") if isinstance(p.get("seen"), dict) else {}
+        if s.is_active:
+            self._plan_done(rt, p, f"{what} entfällt: inzwischen läuft ein anderer Druck – die Platte ist nicht frei")
+            return
+        if s.state in ("complete", "cancelled", "error") and (s.state, s.fileName) != (seen.get("state"), seen.get("file")):
+            why = {"cancelled": "ein Druck wurde inzwischen abgebrochen", "error": "ein Druck endete inzwischen mit "
+                   "einem Fehler"}.get(s.state, "inzwischen lief ein anderer Druck")
+            self._plan_done(rt, p, f"{what} entfällt: {why} – die Platte ist vielleicht nicht frei")
+            return
+        if now < p["at"]:
+            return
+        if now > p["latest"]:
+            self._plan_done(rt, p, f"{what} entfällt: der Drucker war bis {clock_text(p['latest'], now)} nicht frei – "
+                                   f"fertig bis {clock_text(p['finishBy'], now)} ist nicht mehr zu schaffen")
+            return
+        if getattr(s, "klippyState", None) not in (None, "ready"):
+            return
+        night = self.night.get(pid)
+        if night:
+            start_up = p.get("startUp")
+            start_up = float(start_up) if isinstance(start_up, (int, float)) and not isinstance(start_up, bool) else 0.0
+            if in_night(night, self.now()) or startplan.night_blocked(
+                    now, start_up, startplan.night_intervals(night, now, now + start_up + 60)):
+                return                          # start sequence and bed probing are loud – also when they end in it
+        body = {"command": "startFile", "path": p["path"], "confirm": True}
+        if p.get("headMap"):
+            body["headMap"] = p["headMap"]
+        result, why = await self._launch(rt, body, self._plan_result(rt, p["id"]))
+        if result == "started":
+            self._plan_started(rt, p, f"{what} startet jetzt (stromgünstig, fertig ca. {clock_text(p['end'], now)})")
         elif result == "drop":
             self._plan_done(rt, p, f"{what} entfällt: {why}")
 
@@ -1244,15 +1491,97 @@ class PrinterHub:
         afterwards. Dry plans for later stay."""
         now = self.clock()
         for p in list(self.plans.of(rt.conn.id)):
-            if p["kind"] == "loadHead" or p["at"] <= now:
+            if p["kind"] in ("loadHead", "start") or p["at"] <= now:
                 self._plan_done(rt, p, f"{self._what(p)} entfällt: „Stopp“ wurde gedrückt")
 
     def forget_boxes(self, pid: str) -> None:
         """The ACE of this printer could not be looked at on a poll (offline, Klipper not ready, no ACE, a swap): its
-        boxes start again with a first look that only records (API.md 23.3)."""
+        boxes start again with a first look that only records (API.md 23.3), the humidity hour starts again (24.2)."""
         self._ace_armed = {a for a in self._ace_armed if a[0] != pid}
+        self._humid = {k: v for k, v in self._humid.items() if k[0] != pid}
         if self.plans.presence.pop(pid, None):
             self.plans.save()
+
+    # --- drying on demand (API.md 24.2) -------------------------------------------------------------------------------
+    def _note_drying(self, pid: str, index: int) -> None:
+        """The box dries (seen, or started by a plan): remembered in plans.json, written at most every 10 min."""
+        rec = self.plans.dried.setdefault(pid, {})
+        now = self.clock()
+        if now - rec.get(str(index), 0.0) >= 600:
+            rec[str(index)] = now
+            self.plans.save()
+
+    def _humid_rest(self, pid: str, index: int) -> None:
+        """A dry plan of this box went without drying (cancelled, dropped, „Stopp“ – new spool or humidity): no
+        humidity plan for 24 h either, and the humidity hour counted so far starts again."""
+        self.plans.dried.setdefault(pid, {})[str(index)] = self.clock()
+        self._humid.pop((pid, index), None)
+        self.plans.save()
+
+    def humidity_limit(self, families: list[str | None]) -> int:
+        """Humidity limit of a box: that of its most sensitive known material (DRY_LIMIT), else as PLA."""
+        known = [self.DRY_LIMIT[f] for f in families if f in self.DRY_LIMIT]
+        return min(known) if known else self.HUMID_DEFAULT
+
+    def _watch_humidity(self, rt: Runtime) -> list[tuple]:
+        """Boxes whose humidity stayed above their limit for at least 60 min of observed time → [(box, limit)]. Only
+        the time between two consecutive observable polls that both read above the limit counts. Observable as for new
+        spools (_watch_spools); a gap of more than 10 min, a value at or below the limit and a skipped poll (a command
+        of the hub, a macro, a print) start the hour again. A box seen drying is remembered (24 h rest)."""
+        s, pid = rt.status, rt.conn.id
+        ace = getattr(s, "ace", None)
+        if ace is None or ace.swapInProgress or getattr(s, "klippyState", None) != "ready" \
+                or self._plan_busy(rt) or getattr(s, "klipperBusy", False) or getattr(s, "is_active", False):
+            self._humid = {k: v for k, v in self._humid.items() if k[0] != pid}
+            return []
+        now, mono = self.clock(), self.mono()
+        due = []
+        for u in ace.units:
+            key = (pid, u.index)
+            if not u.connected or not u.slots:
+                self._humid.pop(key, None)
+                continue
+            if u.drying:
+                self._note_drying(pid, u.index)
+                self._humid.pop(key, None)
+                continue
+            mats = box_materials(s, u)
+            limit = self.humidity_limit(mats)
+            if not mats or u.humidity is None or u.humidity <= limit:
+                self._humid.pop(key, None)
+                continue
+            seen = 0.0
+            last = self._humid.get(key)
+            if last is not None:
+                dt, dm = now - last[1], mono - last[2]
+                # both clocks must agree it was a short step (a jump of the system clock counts for nothing)
+                seen = last[0] + min(dt, dm) if 0 <= dt <= self.HUMID_GAP and 0 <= dm <= self.HUMID_GAP else 0.0
+            self._humid[key] = (seen, now, mono)
+            if seen >= self.HUMID_HOLD:
+                due.append((u, limit))
+        return due
+
+    def _humid_dry(self, rt: Runtime, unit, limit: int) -> None:
+        """One automatic dry plan for a box that stayed too humid: same temperature, duration and placement as for a
+        new spool – not when the box dried (or a humidity plan went) in the last 24 h or a dry plan exists."""
+        s, pid, now = rt.status, rt.conn.id, self.clock()
+        if not (machine_ops.capabilities(rt.conn, s)["filament"] or {}).get("aceDry"):
+            return
+        last = self.plans.dried.get(pid, {}).get(str(unit.index))
+        if last is not None and now - last < self.HUMID_REST:
+            return
+        if any(p["kind"] == "dry" and p["unit"] == unit.index for p in self.plans.of(pid)):
+            return
+        mats = box_materials(s, unit)
+        temp, minutes = dry_settings(mats, machine_ops.dry_max(unit))
+        at, avg, solar = self._dry_start(minutes, now)
+        p = self.plans.add(pid, {"kind": "dry", "unit": unit.index, "temp": temp, "minutes": minutes, "at": at,
+                                 "avg": avg, "afterPrint": False, "auto": True, "reason": "humid", "created": now,
+                                 **({"solar": True} if solar else {})})
+        names = sorted({f for f in mats if f}) or ["unbekannt"]
+        self.eventlog.add("info", f"ACE {unit.index + 1}: Feuchte {round(unit.humidity)} % seit über 1 h über "
+                                  f"{limit} % ({', '.join(names)}) – geplant: {dry_text(p, now)}", rt.conn.name, pid)
+        rt.emit()
 
     def _watch_spools(self, rt: Runtime) -> list[tuple]:
         """A slot that read empty on at least two observable polls 20 s apart and then holds a spool = a new spool →
@@ -1329,10 +1658,10 @@ class PrinterHub:
         if any(p["kind"] == "dry" and p["unit"] == unit.index for p in self.plans.of(pid)):
             return                              # one plan per box – it looks at all spools again when it starts
         now = self.clock()
-        w = self.power.cheapest_window(minutes, now + self.DRY_LEAD, now + self.DRY_HORIZON)
-        at, avg = w if w is not None else (int(now + self.DRY_LEAD), None)
+        at, avg, solar = self._dry_start(minutes, now)
         p = self.plans.add(pid, {"kind": "dry", "unit": unit.index, "temp": temp, "minutes": minutes, "at": at,
-                                 "avg": avg, "afterPrint": False, "auto": True, "created": now})
+                                 "avg": avg, "afterPrint": False, "auto": True, "created": now,
+                                 **({"solar": True} if solar else {})})
         self.eventlog.add("info", f"Neue Spule in {where} – geplant: {dry_text(p, now)}", rt.conn.name, pid)
         rt.emit()
 
@@ -1403,6 +1732,8 @@ class PrinterHub:
             raise invalid("Ungültige Anfrage.", "command")
         if body["command"] == "stop":
             return await self.stop(rt, body)
+        if body["command"] == "plan" and body.get("kind") == "start":
+            return await self.plan_start(rt, body)      # API.md 24.1: a plan, or the normal start right now
         if body["command"] in ("plan", "planCancel"):
             # bookkeeping only, nothing goes to the printer here: no command lock (a queued load waits for it itself)
             title, text, action = self._plan(rt, body)
@@ -1632,6 +1963,10 @@ class PrinterHub:
 
             async def unplan(d: Driver) -> None:
                 self.plans.remove(rt.conn.id, p["id"])
+                if p["kind"] == "dry":
+                    # the user said no to drying this box (new spool or humidity): no humidity plan for 24 h, and the
+                    # hour it may have been too humid already starts again (API.md 24.2)
+                    self._humid_rest(rt.conn.id, p["unit"])
             return "Geplante Aktion", f"Geplante Aktion abgebrochen: {what}", unplan
         if cmd == "filament":
             return self._plan_filament(rt, body)
@@ -2107,6 +2442,17 @@ async def printer_files(request: web.Request) -> web.Response:
     return web.json_response(await request.app[HUB].files(request.match_info["id"]))
 
 
+async def printer_start_preview(request: web.Request) -> web.Response:
+    """POST …/startPlan/preview {path, finishBy?} → when „Stromgünstig“ would start and finish (API.md 24.1)."""
+    hub = request.app[HUB]
+    rt = hub.runtime(request.match_info["id"])
+    body = await _json(request)
+    path = body.get("path")
+    if not isinstance(path, str) or not path or len(path) > 255 or ".." in path.split("/") or path.startswith("/"):
+        raise invalid("Ungültige Datei.", "path")
+    return web.json_response(await hub.start_preview(rt, path, body.get("finishBy")))
+
+
 async def camera_jpg(request: web.Request) -> web.Response:
     rt = request.app[HUB].runtime(request.match_info["id"])
     if rt.driver.capabilities(rt.status)["camera"] != "snapshot":
@@ -2171,6 +2517,7 @@ def setup(app: web.Application) -> None:
     r.add_post("/api/printers/{id}/command", printer_command)
     r.add_get("/api/printers/{id}/files", printer_files)
     r.add_get("/api/printers/{id}/files/check", printer_file_check)
+    r.add_post("/api/printers/{id}/startPlan/preview", printer_start_preview)
     r.add_get("/api/printers/{id}/history", printer_history)
     r.add_post("/api/printers/{id}/history/good", printer_history_good)
     r.add_get("/api/printers/{id}/camera.jpg", camera_jpg)

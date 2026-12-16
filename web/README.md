@@ -104,7 +104,7 @@ Umgebungsvariablen (in der Unit) oder Schalter:
 | `MAKERSLICE_SPOOL_DIR` | `--spool-dir` | `/var/spool/netzpi-meldungen` |
 | `MAKERSLICE_FUNNEL_STATE` | `--funnel-state` | `/run/makerslice-funnel/state` (schreibt der Root-Helfer) |
 | `MAKERSLICE_CLOUD_REPO` | `--cloud-repo` | `fxkoch/3D-PrinterApp` |
-| `MAKERSLICE_POWER_PRICES` | `--power-prices` | `1` = Börsenstrompreise von `api.energy-charts.info` holen (API.md 23), `0` = nicht; mit `--dev-user` oder Test-Endpunkten immer aus |
+| `MAKERSLICE_POWER_PRICES` | `--power-prices` | `1` = Börsenstrompreise von `api.energy-charts.info` holen (API.md 23) und – sobald der Besitzer Schlüssel hinterlegt hat – den EcoFlow-Speicher über `api-e.ecoflow.com` fragen (API.md 24.3), `0` = beides nicht; mit `--dev-user` oder Test-Endpunkten immer aus |
 | – | `--dev-user <login>` | **nur lokale Tests**: ersetzt den Tailscale-Kopf |
 | – | `--allow-loopback-printers` | **nur lokale Tests**: Simulatoren auf 127.0.0.1 |
 
@@ -225,6 +225,7 @@ Reine ES-Module ohne Build-Schritt und ohne fremde Bibliotheken (`static/js/`):
 | `store.js` | gemeinsamer Stand: Sitzung, Drucker, Zustände, Aufträge, Protokoll; Live-Ereignisse (SSE) mit Neuverbindung |
 | `dom.js` `ui.js` | Bausteine nach `DESIGN.md` 1.5 (Panel, Ring, Knöpfe, Liste, Blatt, Dialog, Aktionsblatt …) |
 | `actions.js` | Befehle mit Bestätigungen, Temperatur-Dialog |
+| `cheapstart.js` | „Stromgünstig – fertig bis ca. …“ ohne DOM: Vorschau, Planbefehl mit `expectAt`, Einplanen nach dem Hochladen (API.md 24.1; im Test unter node) |
 | `send.js` `zip3mf.js` | Datei senden: Prüfung vor dem Hochladen, 3MF im Browser lesen, gzip, Upload mit Fortschritt |
 | `views/` | Liste, Detail, Live (Kamera), Hinzufügen/Bearbeiten, Protokoll, Einstellungen |
 

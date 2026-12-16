@@ -1,6 +1,7 @@
-"""Planned actions per printer (API.md 23.2): drying an ACE box at the cheapest electricity, loading a head after the
-print. Here the store (plans.json in the state dir, with the last seen spool presence per ACE slot), the drying rules
-and the German texts; the hub's poll loop runs the plans (hub.run_plans).
+"""Planned actions per printer (API.md 23.2, 24): drying an ACE box at the cheapest electricity, loading a head after
+the print, starting a print at the cheapest electricity before a chosen finish (kind "start", startplan.py). Here the
+store (plans.json in the state dir, with the last seen spool presence per ACE slot), the drying rules and the German
+texts; the hub's poll loop runs the plans (hub.run_plans).
 
 Wishes of 16.12.2026: „Aktiviere auch gerne den Trockner fürs Filament wenn der Strom günstig ist und neues Filament
 eingesetzt wurde“ and „Slot 1 ist beladen. Kannst du im Anschluss des Druckes dann laden.“
@@ -32,7 +33,7 @@ DRY = {"PLA": (45, 240), "PETG": (65, 360), "ASA": (65, 240), "ABS": (65, 240), 
 UNKNOWN = (45, 240)
 MAX_MINUTES = 720                      # machine_ops: 30–720 min
 SLOWER = 1.5                           # dried below the material's own temperature: 50 % longer
-KINDS = ("dry", "loadHead")
+KINDS = ("dry", "loadHead", "start")
 
 
 def family(material: str | None) -> str | None:
@@ -104,14 +105,28 @@ def ct_text(v: float) -> str:
 
 
 def dry_text(p: dict, now: float) -> str:
-    """„Trocknen 45 °C · 6 h ab 23:00 (günstigster Strom, Ø 11,5 ct/kWh)“."""
+    """„Trocknen 45 °C · 6 h ab 23:00 (günstigster Strom, Ø 11,5 ct/kWh)“ – „(Sonnenstrom)“ when the solar surplus
+    covered the dryer (API.md 24.2)."""
     box = f"ACE {p['unit'] + 1}: " if p["unit"] else ""
-    why = f"günstigster Strom, Ø {ct_text(p['avg'])} ct/kWh" if p.get("avg") is not None else "ohne Strompreise"
+    why = ("Sonnenstrom" if p.get("solar") else f"günstigster Strom, Ø {ct_text(p['avg'])} ct/kWh"
+           if p.get("avg") is not None else "ohne Strompreise")
     return f"{box}Trocknen {p['temp']} °C · {span_text(p['minutes'])} ab {clock_text(p['at'], now)} ({why})"
 
 
 def load_text(p: dict) -> str:
     return f"Kopf {p['head'] + 1} aus dem ACE laden"
+
+
+def file_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1]
+
+
+def start_text(p: dict, now: float) -> str:
+    """„Druck „Box.gcode“: Start 23:45 · fertig ca. morgen 6:50 · spart ≈ 14 ct“ (API.md 24.1)."""
+    from .startplan import saving_text
+    saving = f" · spart ≈ {saving_text(p['saving'])}" if p.get("saving") else ""
+    return (f"Druck „{file_name(p['path'])}“: Start {clock_text(p['at'], now)} · fertig ca. "
+            f"{clock_text(p['end'], now)}{saving}")
 
 
 # --- store -------------------------------------------------------------------------------------------------------------
@@ -130,6 +145,13 @@ def _valid(p) -> bool:
     if p["kind"] == "dry":
         return (_int(p.get("unit"), 0, 3) and _int(p.get("temp"), 30, 70) and _int(p.get("minutes"), 30, MAX_MINUTES)
                 and _num(p.get("at")))
+    if p["kind"] == "start":
+        path, head_map = p.get("path"), p.get("headMap")
+        return (isinstance(path, str) and 0 < len(path) <= 255 and ".." not in path.split("/")
+                and not path.startswith("/") and all(_num(p.get(k)) for k in ("at", "end", "latest", "finishBy"))
+                and (p.get("startUp") is None or _num(p.get("startUp")))
+                and (head_map is None or (isinstance(head_map, list) and len(head_map) <= 4
+                                          and all(_int(h, 0, 3) for h in head_map))))
     return _int(p.get("head"), 0, 3)
 
 
@@ -159,11 +181,13 @@ def _slot(v) -> dict | None:
 
 
 class PlanStore:
-    """plans.json: {"plans": {printer: [plan]}, "presence": {printer: {box: {slot: record}}}} – atomic writes.
+    """plans.json: {"plans": {printer: [plan]}, "presence": {printer: {box: {slot: record}}},
+    "dried": {printer: {box: epoch}}} – atomic writes.
 
     presence is what the hub last saw of each ACE slot (hub._watch_spools): "present", "empty" since when, or
     "settled" (empty on at least two polls 20 s apart). It is written only when a record changes, and a new run of
-    the hub does not trust it: the first look at a box after a start only records."""
+    the hub does not trust it: the first look at a box after a start only records.
+    dried is when each box was last seen drying (the humidity rule waits 24 h after it, API.md 24.2)."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -177,13 +201,17 @@ class PlanStore:
                     for u, slots in v.items() if isinstance(slots, dict)}
                 for k, v in presence.items() if isinstance(v, dict)}
         except (OSError, ValueError, AttributeError, TypeError):
-            self.plans, self.presence = {}, {}
+            self.plans, self.presence, raw = {}, {}, {}
+        dried = raw.get("dried") if isinstance(raw, dict) else None
+        self.dried: dict[str, dict[str, float]] = {
+            k: {u: float(t) for u, t in v.items() if isinstance(u, str) and _num(t)}
+            for k, v in (dried.items() if isinstance(dried, dict) else []) if isinstance(v, dict)}
 
     def save(self) -> None:
         with contextlib.suppress(OSError):
             tmp = self.path.with_name(".plans.json.tmp")
             tmp.write_text(json.dumps({"plans": {k: v for k, v in self.plans.items() if v},
-                                       "presence": self.presence}))
+                                       "presence": self.presence, "dried": {k: v for k, v in self.dried.items() if v}}))
             tmp.replace(self.path)
 
     def of(self, pid: str) -> list[dict]:
@@ -207,6 +235,6 @@ class PlanStore:
 
     def forget(self, pid: str) -> None:
         """The printer was removed: its plans and spool record go too."""
-        had = [self.plans.pop(pid, None), self.presence.pop(pid, None)]
+        had = [self.plans.pop(pid, None), self.presence.pop(pid, None), self.dried.pop(pid, None)]
         if any(x is not None for x in had):
             self.save()

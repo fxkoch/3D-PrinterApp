@@ -12,6 +12,7 @@ import { settingsRows as guestRows } from './guests.js';
 import { settingsRows as userRows } from './users.js';
 import { settingsRows as shareRows } from './share.js';
 import { settingsRows as libraryRows } from './library.js';
+import { settingsRows as energyRows } from './energy.js';
 
 function partRows(fn) {
   try { return fn() ?? []; } catch (err) { console.error(err); return []; }
@@ -32,6 +33,7 @@ export function settingsView() {
       owner && partRows(accountRows),
       partRows(libraryRows),
       owner && partRows(alertRows),
+      owner && partRows(energyRows),
       owner && partRows(userRows),
       owner && partRows(guestRows),
       owner && partRows(shareRows),

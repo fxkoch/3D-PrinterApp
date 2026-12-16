@@ -10,6 +10,7 @@ import * as fmt from './format.js';
 import { ApiError, get, post, del } from './api.js';
 import { store, changed, onUpload, putUpload, loadFiles } from './store.js';
 import { read3mf, gcodeInfo, thumbnailUrl, entryStream, canStream, canGzip } from './zip3mf.js';
+import { cheapOffered, uploadCheapBlock, uploadPlanned } from './actions.js';
 
 const EXTENSIONS = ['gcode', 'gco', 'g', '3mf'];
 const ACTIVE_JOB = ['needsPlate', 'queued', 'sending', 'starting'];
@@ -120,19 +121,23 @@ async function sendFile(printer, file) {
     const caps = st?.capabilities ?? {};
     const canPrint = check.canPrint !== false && !!st?.online && !st?.status?.isActive;
     const buttons = [];
-    if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });
+    if (canPrint) buttons.push({ label: 'Hochladen und drucken', key: 'print', value: 'print', primary: true });
     if (caps.uploadOnly !== false) buttons.push({ label: 'Nur hochladen', value: 'upload', primary: !canPrint });
     buttons.push({ label: 'Abbrechen', value: null, cancel: true });
+    const nowText = `${fmt.size(contentSize)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`;
+    // „Stromgünstig – fertig bis ca. …“ (API.md 24.1): only uploaded, then planned once the file is on the printer
+    const cheap = { on: false, time: '07:30' };
+    const offerCheap = canPrint && caps.uploadOnly !== false && cheapOffered(st);
     const mode = await ui.alertDialog({
       title: `„${name}“ senden?`,
-      message: canPrint
-        ? `${fmt.size(contentSize)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
-        : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
+      message: canPrint ? nowText : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
+      build: offerCheap ? (ctx) => uploadCheapBlock(ctx, cheap, { go: 'print', nowLabel: 'Hochladen und drucken', nowText }) : undefined,
       buttons,
     });
     if (!mode) return clearSend(printer.id);
+    const plan = mode === 'print' && cheap.on ? { finishBy: cheap.time, headMap: null } : null;
 
-    await packAndUpload(printer, file, { name, type, mode, plate, extract });
+    await packAndUpload(printer, file, { name, type, mode: plan ? 'upload' : mode, plate, extract, plan });
   } catch (err) {
     clearSend(printer.id);
     if (err instanceof ApiError || err?.message) await ui.showError(err instanceof ApiError ? errorTitle(err) : 'Senden fehlgeschlagen', err.message);
@@ -221,7 +226,21 @@ function xhrUpload(query, blob, onProgress, holder) {
   });
 }
 
-async function packAndUpload(printer, file, { name, type, mode, plate, extract }) {
+// „Hochladen und einplanen“: fn(job) once the file is on the printer (job done). Failed or cancelled: nothing – the
+// card says why, and nothing starts. Also a job the event stream finished before this was registered.
+function whenUploaded(jobId, fn) {
+  let off = null, fired = false;
+  const check = (job) => {
+    if (fired || !job || job.id !== jobId || ACTIVE_JOB.includes(job.state)) return;
+    fired = true;
+    off?.();
+    if (job.state === 'done' && job.printerFileName) fn(job);
+  };
+  off = onUpload(check);
+  check(store.uploads[jobId]);
+}
+
+async function packAndUpload(printer, file, { name, type, mode, plate, extract, plan = null }) {
   const id = printer.id;
   const abort = new AbortController();
   const holder = { xhr: null };
@@ -267,6 +286,7 @@ async function packAndUpload(printer, file, { name, type, mode, plate, extract }
     }
     blob = null;
     const job = res.job;
+    if (plan) whenUploaded(job.id, (j) => uploadPlanned(printer, j.printerFileName, plan));
     putUpload(job);
     setSend(id, { phase: 'job', jobId: job.id, cancel: null });
     if (!ACTIVE_JOB.includes(job.state)) setSend(id, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
@@ -417,28 +437,35 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
       h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),
       h('select', { 'aria-label': `Spule für Kopf ${c.i + 1}`, onchange: (e) => { headMap[c.i] = Number(e.target.value); } },
         c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`)))));
+    // „Stromgünstig – fertig bis ca. …“ (API.md 24.1): only uploaded, then planned once the file is on the printer
+    const cheap = { on: false, time: '07:30' };
     if (wanted !== 'upload') {
       const buttons = [];
-      if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });
+      if (canPrint) buttons.push({ label: 'Hochladen und drucken', key: 'print', value: 'print', primary: true });
       if (caps.uploadOnly !== false) buttons.push({ label: 'Nur hochladen', value: 'upload', primary: !canPrint });
       buttons.push({ label: 'Abbrechen', value: null, cancel: true });
       // "Druckkosten ≈ …" and below it "Selbstkosten ≈ … · Preisvorschlag ≈ …" (tap: the way there), API.md 5.6
       const cost = canPrint ? ui.printCostInfo(check?.printCost, { material: check?.cost, cls: 't-footnote secondary', remember: false }) : null;
+      const nowText = `${fmt.size(item.size ?? 0)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`;
+      const offerCheap = canPrint && caps.uploadOnly !== false && cheapOffered(st);
       mode = await ui.alertDialog({
         title: `„${item.name}“ senden?`,
-        message: canPrint
-          ? `${fmt.size(item.size ?? 0)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
-          : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
-        build: cost || (canPrint && pickable) ? () => [cost, canPrint && pickable && h('div', { class: 'stack-s' },
-          h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows())] : undefined,
+        message: canPrint ? nowText : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
+        build: cost || (canPrint && pickable) || offerCheap ? (ctx) => [cost, canPrint && pickable && h('div', { class: 'stack-s' },
+          h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows()),
+        offerCheap && uploadCheapBlock(ctx, cheap, { go: 'print', nowLabel: 'Hochladen und drucken', nowText })] : undefined,
         buttons,
       });
       if (!mode) return clearLib(item.id);
     }
     setLib(item.id, { phase: 'starting', text: 'Wird an den Pi-Auftrag übergeben …' });
     const changedMap = headMap.some((k, i) => k !== i);
-    const res = await post(`/api/library/${item.id}/send`, { printerId: printer.id, mode, plate, confirm: true, ...(mode === 'print' && changedMap ? { headMap } : {}) });
+    // planned: only uploaded now, the start plan (with the spools chosen above) follows once the file is there
+    const plan = mode === 'print' && cheap.on ? { finishBy: cheap.time, headMap: changedMap ? headMap : null } : null;
+    const res = await post(`/api/library/${item.id}/send`, { printerId: printer.id, mode: plan ? 'upload' : mode, plate, confirm: true,
+      ...(mode === 'print' && !plan && changedMap ? { headMap } : {}) });
     const job = res.job;
+    if (plan) whenUploaded(job.id, (j) => uploadPlanned(printer, j.printerFileName, plan));
     putUpload(job);
     setLib(item.id, { phase: 'job', jobId: job.id });
     if (!ACTIVE_JOB.includes(job.state)) setLib(item.id, { phase: job.state === 'done' ? 'done' : 'error', ok: job.state === 'done', resultText: jobResult(job) });
