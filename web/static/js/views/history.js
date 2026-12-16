@@ -1,6 +1,7 @@
 // "Letzte Drucke" on the printer page (API.md 5.4): the printer's job history with status, duration, filament and cost
 // (API.md 5.6), the cost of this and last month, for aborted or failed jobs what MakerSlice logged around the end,
-// "Nochmal drucken" (with the usual confirmation) and „Gut geworden“ (the comparison of the Vorab-Check).
+// "Nochmal drucken" (with the usual confirmation), „Gut geworden“ (the comparison of the Vorab-Check) and the report
+// after the print („Bericht“, API.md 25.4: electricity from grid, battery and sun, costs, CO₂) to fold open.
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
@@ -9,7 +10,7 @@ import { get, post } from '../api.js';
 import { changed } from '../store.js';
 import * as act from '../actions.js';
 
-const state = new Map();   // printerId → {open, loading, jobs, summary, error}
+const state = new Map();   // printerId → {open, loading, jobs, summary, error, reports: Set of open „Bericht“ rows}
 const STATUS = {
   completed: ['Fertig', 'c-green'], cancelled: ['Abgebrochen', 'c-red'], error: ['Fehler', 'c-red'],
   klippy_shutdown: ['Firmware angehalten', 'c-red'], klippy_disconnect: ['Verbindung verloren', 'c-red'],
@@ -36,8 +37,14 @@ async function markGood(printer, job, good) {
   } catch (err) { s.error = err.message; changed(); }
 }
 
+const reportKey = (j) => `${j.file}|${j.end}`;
+
 function actions(printer, j, name, idle) {
+  const s = state.get(printer.id);
+  const open = s.reports.has(reportKey(j));
   const buttons = [
+    j.report && ui.plain(open ? 'Bericht ausblenden' : 'Bericht', { cls: 't-footnote', iconName: open ? 'chev-ud' : 'chev-r',
+      onClick: () => { if (open) s.reports.delete(reportKey(j)); else s.reports.add(reportKey(j)); changed(); } }),
     idle && j.exists && j.status !== 'in_progress' && ui.plain('Nochmal drucken', { cls: 't-footnote', iconName: 'reload',
       onClick: () => act.confirmStartFile(printer, { name, path: j.file }) }),
     j.good ? ui.plain('Zurücknehmen', { cls: 't-footnote', onClick: () => markGood(printer, j, false) })
@@ -65,7 +72,7 @@ function costLines(sum) {
 
 export function historyPanel(printer, st) {
   if (!['snapmakerU1', 'kobraS1'].includes(printer.model) || !st?.status) return null;
-  if (!state.has(printer.id)) state.set(printer.id, { open: false });
+  if (!state.has(printer.id)) state.set(printer.id, { open: false, reports: new Set() });
   const s = state.get(printer.id);
   const toggle = () => { s.open = !s.open; if (s.open && !s.jobs) load(printer); changed(); };
   const head = h('button', { type: 'button', class: 'prow x-open', onclick: toggle, 'aria-expanded': String(s.open) },
@@ -84,6 +91,8 @@ export function historyPanel(printer, st) {
       j.status !== 'completed' && j.status !== 'in_progress' && !(j.reasons ?? []).length
         && h('p', { class: 't-caption secondary' }, 'MakerSlice hat dazu nichts protokolliert – abgebrochen am Drucker, in der Snapmaker-App oder bevor MakerSlice lief.'),
       j.good && h('p', { class: 't-caption c-green' }, '✓ Gut geworden – Vorbild für neue Drucke dieser Art'),
+      // the report after the print: its lines without the title (the row shows status and name already)
+      j.report && s.reports.has(reportKey(j)) && h('div', { class: 'hist-report t-caption' }, j.report.lines.slice(1).map((ln) => h('p', null, ln))),
       actions(printer, j, name, idle));
   });
   return ui.panel('Verlauf', 'clock', head,

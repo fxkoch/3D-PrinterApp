@@ -183,7 +183,10 @@ class PowerPricesTests(unittest.IsolatedAsyncioTestCase):
             data["price"].append(5.0)
             p.prices.update(power.parse(data, T0))
             p.version += 1                                            # what refresh() does
-            self.assertNotIn(int(T0 - 7200), p.prices, "kept from now − 1 h only")
+            self.assertIn(int(T0 - 7200), p.prices, "past prices are kept (a finished print is priced, API.md 25)")
+            old = api_answer(T0 - 52 * 3600, T0 - 49 * 3600, lambda t: 100.0)
+            self.assertEqual(sorted(power.parse(old, T0)), list(range(int(T0 - 50 * 3600), int(T0 - 49 * 3600), 900)),
+                             "kept from now − 50 h on")
             self.assertEqual(p.price_now(), 30.0, "EUR/MWh → ct/kWh")
             self.assertEqual(p.cheapest_window(60, T0, T0 + 86400), (int(at(16, 22)), 5.0))
             self.assertEqual(p.cheapest_window(15, T0, T0 + 86400), (int(at(16, 20)), 1.0), "15 min fit before the hole")

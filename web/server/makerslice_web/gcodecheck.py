@@ -62,9 +62,20 @@ def stacked(objs: list[dict], share: float = 0.6) -> list[str]:
     return warnings
 
 
+# Helper objects a slicer may define next to the parts: they never come off the plate as a piece.
+_HELPER = re.compile(r"(wipe|prime|purge)[\s_-]*(tower|block)|^(wipe|purge)([\s_-]|$)", re.IGNORECASE)
+
+
+def is_helper(name: str) -> bool:
+    """A prime/wipe tower or purge object (by its name) – not a part."""
+    return bool(_HELPER.search(name or ""))
+
+
 def parts(objs: list[dict], share: float = 0.6) -> int:
     """Pieces that come off the plate (cost per part): an object lying mostly on a larger one with another name – an
-    inlay or lettering on its body – belongs to that piece; every copy counts."""
+    inlay or lettering on its body – belongs to that piece; every copy counts; a prime/wipe tower does not."""
+    objs = [o for o in objs if not is_helper(o["name"])]
+
     def area(b) -> float:
         return (b[2] - b[0]) * (b[3] - b[1])
 
@@ -72,6 +83,27 @@ def parts(objs: list[dict], share: float = 0.6) -> int:
         return any(j != i and p["base"] != o["base"] and (area(p["box"]), -j) > (area(o["box"]), -i)
                    and _overlap(o["box"], p["box"]) >= share for j, p in enumerate(objs))
     return sum(1 for i, o in enumerate(objs) if not on_body(i, o))
+
+
+def status_parts(objects: list[dict] | None, excluded: list[str] | None = None) -> int | None:
+    """parts() of the running print from Klipper's exclude_object list (PrinterStatus.objects – the G-code's
+    EXCLUDE_OBJECT_DEFINE lines: {"name", "polygon", "center"}); objects stopped during the print (excluded) do not
+    come off the plate. None without objects."""
+    gone = set(excluded or [])
+    objs = []
+    for o in objects or []:
+        name = o.get("name") if isinstance(o, dict) else None
+        if not isinstance(name, str) or name in gone:
+            continue
+        pts = [(p[0], p[1]) for p in (o.get("polygon") or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+        c = o.get("center")
+        if not pts and isinstance(c, (list, tuple)) and len(c) >= 2:
+            pts = [(c[0] - 0.5, c[1] - 0.5), (c[0] + 0.5, c[1] + 0.5)]
+        if not pts:
+            pts = [(0.0, 0.0), (0.0, 0.0)]           # no outline: a part of its own (no overlap with anything)
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        objs.append({"name": name, "base": _COPY.sub("", name), "box": (min(xs), min(ys), max(xs), max(ys))})
+    return parts(objs) or None
 
 
 def check_file(path) -> list[str]:

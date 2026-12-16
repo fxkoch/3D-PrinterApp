@@ -39,16 +39,22 @@ LABOUR_PER_HOUR = 20
 SETUP_MINUTES = 10
 PART_MINUTES = 0.5
 MARKUP_PERCENT = 30
+# The dynamic tariff (Tibber, API.md 25.1): what the owner pays per kWh = spot price × (1 + VAT) + a fixed surcharge
+# (grid fees, taxes, levies, Tibber's fee). Fitted on 16.12.2026: spot 12.3 ct → 30.0 ct paid, spot 11.0 ct → 28.4 ct.
+SURCHARGE_CT = 15.3
+VAT_PERCENT = 19
 
 # The settings: name → (lowest, highest, digits kept). Per printer (missing = the model's Richtwert) and for the hub.
 PRINTER_FIELDS = {"watts": (10, 2000, 1), "purchasePrice": (0, 20000, 2), "lifetimeHours": (100, 100000, 0),
                   "wearPerHour": (0, 5, 3)}
 HUB_FIELDS = {"kwhPrice": (0.01, 2.0, 4), "scrapPercent": (0, 100, 1), "labourPerHour": (0, 200, 2),
-              "setupMinutes": (0, 240, 1), "partMinutes": (0, 60, 2), "markupPercent": (0, 500, 1)}
+              "setupMinutes": (0, 240, 1), "partMinutes": (0, 60, 2), "markupPercent": (0, 500, 1),
+              "surchargeCt": (0, 100, 2), "vatPercent": (0, 100, 1)}
 CALC_FIELDS = ("scrapPercent", "labourPerHour", "setupMinutes", "partMinutes", "markupPercent")
 TYPICAL = {"kwhPrice": KWH_PRICE, "lifetimeHours": LIFETIME_HOURS, "wearPerHour": WEAR_PER_HOUR,
            "scrapPercent": SCRAP_PERCENT, "labourPerHour": LABOUR_PER_HOUR, "setupMinutes": SETUP_MINUTES,
-           "partMinutes": PART_MINUTES, "markupPercent": MARKUP_PERCENT}
+           "partMinutes": PART_MINUTES, "markupPercent": MARKUP_PERCENT, "surchargeCt": SURCHARGE_CT,
+           "vatPercent": VAT_PERCENT}
 WATTS_RANGE = PRINTER_FIELDS["watts"][:2]
 KWH_PRICE_RANGE = HUB_FIELDS["kwhPrice"][:2]
 # PUT /api/costs: what a wrong value answers (400 invalid with the field)
@@ -56,7 +62,8 @@ ERRORS = {"watts": "Bitte 10 bis 2000 W.", "purchasePrice": "Bitte 0 bis 20.000 
           "lifetimeHours": "Bitte 100 bis 100.000 Druckstunden.", "wearPerHour": "Bitte 0 bis 5 € pro Druckstunde.",
           "kwhPrice": "Bitte 0,01 bis 2 € pro kWh.", "scrapPercent": "Bitte 0 bis 100 %.",
           "labourPerHour": "Bitte 0 bis 200 € pro Stunde.", "setupMinutes": "Bitte 0 bis 240 Minuten.",
-          "partMinutes": "Bitte 0 bis 60 Minuten.", "markupPercent": "Bitte 0 bis 500 %."}
+          "partMinutes": "Bitte 0 bis 60 Minuten.", "markupPercent": "Bitte 0 bis 500 %.",
+          "surchargeCt": "Bitte 0 bis 100 ct pro kWh.", "vatPercent": "Bitte 0 bis 100 %."}
 
 MAX_ENTRIES = 1000
 MATCH_SECONDS = 900              # a history row and a logged print belong together within 15 min
@@ -64,6 +71,11 @@ DUPLICATE_SECONDS = 600          # the same end noticed twice (state flapping) �
 STATUS = {"complete": "completed", "cancelled": "cancelled", "error": "error"}
 MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
           "Dezember")
+
+
+def end_price(spot_ct: float, vat_percent: float = VAT_PERCENT, surcharge_ct: float = SURCHARGE_CT) -> float:
+    """What a kWh costs the owner in ct: spot price × (1 + VAT) + surcharge (API.md 25.1). 12.3 ct → 29.94 ct."""
+    return spot_ct * (1 + vat_percent / 100) + surcharge_ct
 
 
 def default_watts(model: str | None) -> int:
@@ -150,6 +162,8 @@ SETTING_TEXT = {
     "setupMinutes": ("Rüsten", lambda v: f"{number_text(v)} min je Druck"),
     "partMinutes": ("Handgriffe", lambda v: f"{number_text(v)} min je Teil"),
     "markupPercent": ("Aufschlag", lambda v: f"{number_text(v)} %"),
+    "surchargeCt": ("Abgaben und Netzentgelte", lambda v: f"{number_text(v)} ct/kWh"),
+    "vatPercent": ("Mehrwertsteuer auf den Börsenpreis", lambda v: f"{number_text(v)} %"),
 }
 
 
@@ -226,6 +240,29 @@ def breakdown(material: float | None, seconds: float | None, watts: float, kwh_p
     return out
 
 
+def match_rows(jobs: list[dict], entries: list[dict]) -> dict[int, dict]:
+    """Which logged print ({"file", "end"}: cost book, print report) belongs to which history row of the printer:
+    same file and the printer's end time within 15 min of the logged end (the hub notices the end a poll later).
+    Nearest pairs first, each logged print on one row; a running row (no end yet) gets none. → {row index: entry}."""
+    by_file: dict[str, list[dict]] = {}
+    for e in entries:
+        by_file.setdefault(e.get("file"), []).append(e)
+    pairs = []
+    for i, j in enumerate(jobs):
+        end = j.get("end")
+        for e in by_file.get(j.get("file"), []) if isinstance(end, (int, float)) and end > 0 else []:
+            d = abs(end - e["end"])
+            if d <= MATCH_SECONDS:
+                pairs.append((d, i, id(e), e))
+    out: dict[int, dict] = {}
+    used: set[int] = set()
+    for _, i, eid, e in sorted(pairs, key=lambda p: p[0]):
+        if i not in out and eid not in used:
+            used.add(eid)
+            out[i] = e
+    return out
+
+
 class CostStore:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -291,6 +328,15 @@ class CostStore:
     def calc(self) -> dict:
         return {f: self.value(f) for f in CALC_FIELDS}
 
+    def end_price(self, spot_ct: float | None) -> float | None:
+        """ct/kWh the owner pays at this spot price (the tariff settings), None without a spot price."""
+        if spot_ct is None:
+            return None
+        return end_price(spot_ct, self.value("vatPercent"), self.value("surchargeCt"))
+
+    def vat_factor(self) -> float:
+        return 1 + self.value("vatPercent") / 100
+
     def amortisation(self, pid: str | None, model: str | None) -> dict:
         """How much of the purchase price the logged print hours have paid off: hours / lifetime × price (at most all
         of it). Only the device – the wear goes into nozzles and plates."""
@@ -354,17 +400,22 @@ class CostStore:
     # --- log of finished prints ------------------------------------------------------------------------------------------
     def record(self, pid: str, model: str | None, file: str, state: str, seconds: float | None,
                grams: list[float] | None, material: float | None, key: str | None = None,
-               now: float | None = None) -> dict | None:
+               now: float | None = None, electricity: float | None = None) -> dict | None:
         """A print ended (complete / cancelled / error) at `now`: its cost with the real print time – material +
-        electricity + machine (the time × the machine rate). The same end (key, minutes apart) only once – a reprint
-        of the same file is a print of its own. None when nothing is known (no grams, no time) or material and
-        electricity cost less than a cent (cancelled during heat-up)."""
+        electricity + machine (the time × the machine rate). `electricity` (euro): what the print's electricity
+        really cost (spot price with the tariff, sun and battery – printreport.settle, API.md 25); without it the
+        kWh × the fixed kWh price. The same end (key, minutes apart) only once – a reprint of the same file is a print
+        of its own. None when nothing is known (no grams, no time) or material and electricity cost less than a cent
+        (cancelled during heat-up)."""
         now = time.time() if now is None else now
         if key and any(e.get("key") == key and e.get("printerId") == pid and abs(now - e["end"]) < DUPLICATE_SECONDS
                        for e in self.entries[-20:]):
             return None
         secs = max(0.0, float(seconds or 0.0))
         b = breakdown(material, secs, self.watts_for(pid, model), self.price())
+        if b is not None and electricity is not None and b["electricity"] is not None:
+            b["electricity"] = cents(max(0.0, electricity))
+            b["total"] = cents((b["material"] or 0.0) + b["electricity"])
         if b is None or b["total"] < 0.01:
             return None
         rate = self.machine_rate(pid, model)
@@ -408,27 +459,10 @@ class CostStore:
                                       "status")}
 
     def attach(self, pid: str, jobs: list[dict]) -> None:
-        """Puts the logged cost on the printer's history rows (job.cost, else None): same file and the printer's end
-        time within 15 min of the logged end (the hub notices the end a poll later). Nearest pairs first, each logged
-        print on one row; a running row (no end yet) has no cost."""
-        by_file: dict[str, list[dict]] = {}
-        for e in self.entries:
-            if e.get("printerId") == pid:
-                by_file.setdefault(e["file"], []).append(e)
-        pairs = []
+        """Puts the logged cost on the printer's history rows (job.cost, else None) – match_rows()."""
+        found = match_rows(jobs, [e for e in self.entries if e.get("printerId") == pid])
         for i, j in enumerate(jobs):
-            j["cost"] = None
-            end = j.get("end")
-            for e in by_file.get(j.get("file"), []) if isinstance(end, (int, float)) and end > 0 else []:
-                d = abs(end - e["end"])
-                if d <= MATCH_SECONDS:
-                    pairs.append((d, i, id(e), e))
-        rows, used = set(), set()
-        for _, i, eid, e in sorted(pairs, key=lambda p: p[0]):
-            if i not in rows and eid not in used:
-                rows.add(i)
-                used.add(eid)
-                jobs[i]["cost"] = self.public(e)
+            j["cost"] = self.public(found[i]) if i in found else None
 
     def summary(self, pid: str | None = None, now: float | None = None) -> dict:
         """{"month": this month, "previous": last month} – each {"label", "year", "month", "count", "total", "material",

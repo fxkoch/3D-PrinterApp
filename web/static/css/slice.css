@@ -113,6 +113,8 @@
 .hist-row:first-of-type { border-top: 0; }
 .hist-cost { padding: 4px 0 8px; }
 .hist-meta { min-width: 0; font-variant-numeric: tabular-nums; }
+.hist-report { margin: 4px 0 2px; padding: 6px 10px; border-radius: 8px; background: var(--fill-3); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.hist-report p { margin: 0; }
 
 /* Colour change at heights */
 .cc-row { flex-wrap: wrap; gap: 6px 8px; align-items: center; }

@@ -257,15 +257,20 @@ function materialPanel(printer, s0) {
 // cheapest time before its finish) with „Abbrechen“.
 const shortTime = (t) => (t || '').replace(/^0(\d)/, '$1');
 
-// „· Solar jetzt 420 W · Akku 85 %“ from the EcoFlow STREAM when the owner entered its keys (API.md 24.3)
+// „Strom jetzt 30,0 ct/kWh (Börse 12,3 ct) · am günstigsten 0:30–4:30 (28,4 ct)“: what the owner pays first (spot ×
+// 1,19 + Abgaben, API.md 25.1), the spot price in brackets; an older server without the end price: the spot price as
+// before. „· Solar jetzt 420 W · Akku 85 %“ from the EcoFlow STREAM when the owner entered its keys (API.md 24.3).
 function powerLine(p) {
   const parts = [];
-  if (p.now != null) parts.push(`jetzt ${fmt.decimal(p.now, 1)} ct/kWh`);
-  if (p.cheapest) parts.push(`am günstigsten ${shortTime(p.cheapest.from)}–${shortTime(p.cheapest.to)} (${fmt.decimal(p.cheapest.avg, 1)} ct)`);
+  if (p.now != null) {
+    parts.push(p.nowTotal != null ? `jetzt ${fmt.decimal(p.nowTotal, 1)} ct/kWh (Börse ${fmt.decimal(p.now, 1)} ct)` : `jetzt ${fmt.decimal(p.now, 1)} ct/kWh`);
+  }
+  if (p.cheapest) parts.push(`am günstigsten ${shortTime(p.cheapest.from)}–${shortTime(p.cheapest.to)} (${fmt.decimal(p.cheapest.avgTotal ?? p.cheapest.avg, 1)} ct)`);
   const solar = [];
   if (p.solar?.watts != null) solar.push(`Solar jetzt ${Math.round(p.solar.watts)} W`);
   if (p.solar?.soc != null) solar.push(`Akku ${Math.round(p.solar.soc)} %`);
-  return [parts.length ? `Börsenstrom ${parts.join(' · ')}` : null, ...solar].filter(Boolean).join(' · ');
+  const total = p.nowTotal != null || p.cheapest?.avgTotal != null;
+  return [parts.length ? `${total ? 'Strom' : 'Börsenstrom'} ${parts.join(' · ')}` : null, ...solar].filter(Boolean).join(' · ');
 }
 
 function planRow(printer, pl) {

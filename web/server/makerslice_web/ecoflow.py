@@ -304,6 +304,8 @@ class EcoFlow:
         self.error: str | None = None
         self.unknown_keys: str | None = None       # key names of an answer without a known value (owner's page)
         self.version = 0                           # changes with every new value (caches)
+        # fn(live) after every successful refresh (hub: the battery's sun/grid mix, API.md 25.2); must not wait
+        self.listeners: list[Callable[[dict], None]] = []
         self._keys_logged = False
         self._fails = 0                            # failed calls in a row (the poll pause doubles)
         self._devices: list[str] = []              # serials of the account (device list), asked every 30 min
@@ -478,6 +480,11 @@ class EcoFlow:
         if values["solarW"] is not None:
             self.profile.add(now, values["solarW"])
         self.version += 1
+        for fn in list(self.listeners):
+            try:
+                fn(self.live)
+            except Exception:  # noqa: BLE001 – a listener never stops the polling
+                log.exception("EcoFlow-Beobachter fehlgeschlagen")
         return True
 
     async def run(self, fetch: Fetch) -> None:

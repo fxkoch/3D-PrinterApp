@@ -201,7 +201,7 @@ class Alerts:
             self.eventlog.add(level, f"Meldung (nur Protokoll): {short}", a.printer or "MakerSlice",
                               a.printer_id or None, alert=a.art)
             return
-        picture = await self._picture(a.printer_id, a.art) if a.printer_id else None
+        picture = await self._picture(a.printer_id, a.art) if a.printer_id and a.picture else None
         # direct link to the printer page (opens over Tailscale on the phone)
         text = a.text
         if a.printer_id and self.origin:
@@ -220,6 +220,19 @@ class Alerts:
         log.info("Meldung an netzpi: %s (%s%s)", a.art, name, ", mit Bild" if picture else "")
         self.eventlog.add(level, f"Meldung an netzpi: {short}", a.printer or "MakerSlice", a.printer_id or None,
                           alert=a.art)
+
+    def report(self, r: dict) -> None:
+        """The short report after a print (hub.reporters, API.md 25.4): its first line is the title, the rest the
+        text. Same switches, hourly limit and spool as every print alert; no debounce (the hub sends each end once)
+        and no camera picture („Druck fertig“ already brings the one from the last layer)."""
+        lines = [ln for ln in r.get("lines") or [] if ln]
+        if not lines:
+            return
+        art = "report" if r.get("state") == "complete" else "reportFailed"
+        printer = r.get("printer") or ""
+        a = Alert(art, r.get("printerId") or "", printer, f"{printer}: {lines[0]}"[:120] if printer else lines[0][:120],
+                  "\n".join(lines[1:])[:1500], picture=False)
+        self.raise_alert(a, None, time.time())
 
     async def test(self) -> dict:
         if self._count(self.tests) >= TESTS_PER_HOUR:
@@ -279,8 +292,10 @@ async def service(app: web.Application):
         log.warning("netzpi-Meldungsordner %s fehlt – Meldungen nur im Protokoll", cfg.spool_dir)
     app[ALERTS] = al
     app[HUB].observers.append(al.observe)
+    app[HUB].add_reporter(al.report)
     app[EVENTLOG].listeners.append(al.log_entry)
     yield
+    app[HUB].remove_reporter(al.report)
     if al.observe in app[HUB].observers:
         app[HUB].observers.remove(al.observe)
     if al.log_entry in app[EVENTLOG].listeners:

@@ -14,12 +14,16 @@ TEMP_AFTER = 180.0
 SHUTDOWN_WINDOW = 300.0
 OWN_COMMAND_WINDOW = 120.0
 
+# The report after a print (API.md 25.4) follows the switch of its end: „Druck fertig“ for a finished print,
+# „Fehler und Abbruch“ for a cancelled or failed one – no switch of its own.
 GROUPS = {"error": "failures", "cancelled": "failures", "emergencyStop": "failures", "shutdown": "failures",
           "offline": "failures", "paused": "pauses", "filament": "pauses", "multiAce": "pauses", "stall": "watch",
-          "temperature": "watch", "finished": "finished", "firstLayer": "firstLayer", "test": "test"}
+          "temperature": "watch", "finished": "finished", "firstLayer": "firstLayer", "test": "test",
+          "report": "finished", "reportFailed": "failures"}
 LEVELS = {"error": "alarm", "cancelled": "alarm", "emergencyStop": "alarm", "shutdown": "alarm", "offline": "alarm",
           "paused": "warnung", "filament": "warnung", "multiAce": "warnung", "stall": "warnung",
-          "temperature": "warnung", "finished": "info", "firstLayer": "info", "test": "info"}
+          "temperature": "warnung", "finished": "info", "firstLayer": "info", "test": "info", "report": "info",
+          "reportFailed": "info"}
 # FilamentCheck.isFilamentMessage + tangles (API.md 18.1).
 FILAMENT_WORDS = ("filament", "retract", "rückgang", "rueckgang", "abnormal", "runout", "clog", "jam", "feed", "extru",
                   "tangle", "verheddert")
@@ -55,6 +59,7 @@ class Alert:
     printer: str
     titel: str
     text: str
+    picture: bool = True        # a camera picture with the message (the report after a print has none)
 
     @property
     def group(self) -> str:

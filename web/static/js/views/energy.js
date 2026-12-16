@@ -1,12 +1,13 @@
-// Settings → "Energie" → "EcoFlow-Speicher" (API.md 24.3): the owner enters the Access Key, the Secret Key (EcoFlow
-// developer console) and the serial of the STREAM Ultra. The keys stay on the Pi – the page only learns „hinterlegt“.
-// Below: what the STREAM reports right now and how many days of solar the hub has learned.
+// Settings → "Energie" (API.md 24.3, 25.1): first the owner's tariff – „Dein Strompreis = Börsenpreis × 1,19 + 15,3 ct“,
+// both numbers editable (cost settings, PUT /api/costs) –, then the EcoFlow STREAM: the owner enters the Access Key,
+// the Secret Key (EcoFlow developer console) and the serial of the STREAM Ultra. The keys stay on the Pi – the page
+// only learns „hinterlegt“. Below: what the STREAM reports right now and how many days of solar the hub has learned.
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
 import * as fmt from '../format.js';
 import { put, del } from '../api.js';
-import { changed, resource, setResource, resourceError } from '../store.js';
+import { store, changed, resource, setResource, resourceError } from '../store.js';
 
 const E = { accessKey: '', secretKey: '', serial: '', busy: null, error: null, saved: false, gen: 0 };
 const energy = () => resource('energy', '/api/energy', { maxAge: 30000 })?.ecoflow ?? null;
@@ -14,8 +15,8 @@ const energy = () => resource('energy', '/api/energy', { maxAge: 30000 })?.ecofl
 export function settingsRows() {
   const e = energy();
   const value = e ? (e.configured ? (e.error ? 'Fehler' : 'Eingerichtet') : 'Nicht eingerichtet') : (resourceError('energy') ? '–' : '');
-  return [ui.group({ header: 'Energie', footer: 'Solarstrom und Akku fließen in „Stromgünstig drucken“ und das Trocknen ein.' },
-    ui.navRow({ iconName: 'bulb', label: 'EcoFlow-Speicher', value, href: '#/einstellungen/energie', warn: !!e?.error }))];
+  return [ui.group({ header: 'Energie', footer: 'Dein Strompreis (Börse mit Abgaben), Solarstrom und Akku: für „Stromgünstig drucken“, das Trocknen und den Bericht nach jedem Druck.' },
+    ui.navRow({ iconName: 'bulb', label: 'Strompreis & EcoFlow', value, href: '#/einstellungen/energie', warn: !!e?.error }))];
 }
 
 async function run(label, fn) {
@@ -47,12 +48,72 @@ const field = (name, attrs) => h('input', { class: 'field', name, 'data-key': `$
 
 const watts = (v) => (v == null ? '–' : `${Math.round(v)} W`);
 
+// ---------- the tariff: spot price × (1 + VAT) + surcharge (API.md 25.1) ----------
+const costsDoc = () => resource('costs', '/api/costs', { maxAge: 30000 });
+const num = (v, digits = 2) => Number(v).toLocaleString('de-DE', { maximumFractionDigits: digits });
+const TARIFF = {
+  vatPercent: { title: 'Mehrwertsteuer', help: 'kommt auf den Börsenpreis', min: 0, max: 100, show: (v) => `${num(v, 1)} %`,
+    bad: 'Bitte 0 bis 100 %.', ask: 'Wie viel Mehrwertsteuer kommt auf den Börsenpreis? In Deutschland 19 %.' },
+  surchargeCt: { title: 'Abgaben & Netzentgelte', help: 'fester Aufschlag je kWh', min: 0, max: 100, show: (v) => `${num(v)} ct/kWh`,
+    bad: 'Bitte 0 bis 100 ct pro kWh.',
+    ask: 'Wie viel kommt je kWh fest dazu (Netzentgelte, Steuern, Umlagen, Grundgebühr des Anbieters)? So findest du es: Preis jetzt in der Tibber-App − Börsenpreis jetzt × 1,19.' },
+};
+
+// „Jetzt: Börse 12,3 ct → 30,0 ct/kWh“ from any printer's PrinterState.power
+function priceNow() {
+  const p = Object.values(store.states ?? {}).map((st) => st?.power).find((x) => x?.now != null && x?.nowTotal != null);
+  return p ? `Jetzt: Börse ${fmt.decimal(p.now, 1)} ct → ${fmt.decimal(p.nowTotal, 1)} ct/kWh für dich.` : null;
+}
+
+async function saveTariff(body, label) {
+  try {
+    const res = await put('/api/costs', body);
+    setResource('costs', res);
+    const { printers = {}, summary: _, ...hub } = res ?? {};   // the hub-wide settings go next to each printer's own
+    for (const [id, p] of Object.entries(printers)) {
+      if (store.states[id]) store.states[id] = { ...store.states[id], costs: { ...p, ...hub } };
+    }
+    changed();
+  } catch (err) {
+    await ui.showError(err.title || `${label} fehlgeschlagen`, err.message);
+  }
+}
+
+async function editTariff(c, f) {
+  const F = TARIFF[f];
+  const v = await ui.promptDialog({ title: F.title, message: `${F.ask} „-“ = Richtwert (${F.show(c[`${f}Typical`])}).`,
+    value: c[`${f}Default`] ? '' : num(c[f]), placeholder: F.show(c[f]), maxLength: 12, okLabel: 'Übernehmen' });
+  if (v == null) return;
+  const t = String(v).trim();
+  const value = t === '-' ? null : Number(t.replace(/[^\d.,-]+$/, '').replace(',', '.'));
+  if (value != null && !(value >= F.min && value <= F.max)) { ui.showError(`${F.title}: ungültiger Wert`, F.bad); return; }
+  saveTariff({ [f]: value }, F.title);
+}
+
+function tariffGroup() {
+  const c = costsDoc();
+  if (c?.surchargeCt == null || c?.vatPercent == null) return null;
+  const owner = store.session?.user?.role !== 'member';
+  const factor = (1 + c.vatPercent / 100).toLocaleString('de-DE', { maximumFractionDigits: 3 });
+  const row = (f) => {
+    const F = TARIFF[f];
+    const value = F.show(c[f]);
+    return h('div', { class: 'row multiline' },
+      h('div', { class: 'grow' }, h('div', null, F.title), h('div', { class: 't-caption2 tertiary' }, F.help + (c[`${f}Default`] ? ' · Richtwert' : ''))),
+      owner ? ui.plain(value, { cls: 't-footnote', onClick: () => editTariff(c, f) }) : h('span', { class: 'value num' }, value));
+  };
+  return ui.group({ header: 'Strompreis', footer: [priceNow(), 'Gilt für die Preiszeile am Drucker, die Kosten im Verlauf und den Bericht nach jedem Druck. Ohne Börsenpreis rechnet MakerSlice mit dem festen Strompreis (Drucker → Druckkosten).'].filter(Boolean).join(' ') },
+    h('div', { class: 'row multiline' }, h('p', { class: 't-callout' }, `Dein Strompreis = Börsenpreis × ${factor} + ${num(c.surchargeCt)} ct`)),
+    row('vatPercent'), row('surchargeCt'));
+}
+
 export function energyView({ back }) {
   const e = energy();
-  const nav = ui.navBar({ title: 'EcoFlow-Speicher', left: back });
+  const nav = ui.navBar({ title: 'Energie', left: back });
   if (!e) {
     const err = resourceError('energy');
-    return { nav, body: err ? h('p', { class: 'callout-line c-red' }, icon('xmark-octagon'), h('span', null, err.message)) : ui.spinner(null, 'pad') };
+    return { nav, body: h('div', { class: 'settings-page' }, tariffGroup(),
+      err ? h('p', { class: 'callout-line c-red' }, icon('xmark-octagon'), h('span', null, err.message)) : ui.spinner(null, 'pad')) };
   }
   const busy = !!E.busy;
   const typed = ['accessKey', 'secretKey', 'serial'].some((k) => E[k].trim());
@@ -65,9 +126,11 @@ export function energyView({ back }) {
   return {
     nav,
     body: h('div', { class: 'settings-page' },
-      ui.group({}, h('div', { class: 'row multiline' }, h('p', { class: 't-callout' },
+      tariffGroup(),
+      ui.group({ header: 'EcoFlow-Speicher' }, h('div', { class: 'row multiline' }, h('p', { class: 't-callout' },
         'Die STREAM Ultra mit Solarmodulen meldet Sonnenstrom und Akkustand über die EcoFlow-Cloud. MakerSlice plant damit: '
-        + 'Druckstarts und Trocknen kosten im Plan den Börsenpreis minus erwarteten Sonnenstrom. Strom aus dem Akku zählt zum Börsenpreis.'))),
+        + 'Druckstarts und Trocknen kosten im Plan den Börsenpreis minus erwarteten Sonnenstrom; Strom aus dem Akku zählt dort zum Börsenpreis. '
+        + 'Der Bericht nach jedem Druck zeigt, wie viel aus dem Netz, aus dem Akku und direkt von der Sonne kam – Akkustrom nach seiner Herkunft.'))),
       ui.group({ header: 'Zugang (EcoFlow-Entwicklerkonsole)', footer: 'Access Key und Secret Key legst du in der EcoFlow-Entwicklerkonsole (Europa) an; die Seriennummer steht in der EcoFlow-App bei der STREAM Ultra. netzpi speichert alles nur für den Dienst lesbar und zeigt die Schlüssel nie wieder an – leere Felder lassen den gespeicherten Wert, wie er ist.' },
         input('accessKey', 'Access Key', { type: 'password' }),
         input('secretKey', 'Secret Key', { type: 'password' }),

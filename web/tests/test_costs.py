@@ -158,7 +158,9 @@ class StoreTests(unittest.TestCase):
                 "labourPerHour": 20.0, "labourPerHourDefault": True, "labourPerHourTypical": 20,
                 "setupMinutes": 10.0, "setupMinutesDefault": True, "setupMinutesTypical": 10,
                 "partMinutes": 0.5, "partMinutesDefault": True, "partMinutesTypical": 0.5,
-                "markupPercent": 30.0, "markupPercentDefault": True, "markupPercentTypical": 30})
+                "markupPercent": 30.0, "markupPercentDefault": True, "markupPercentTypical": 30,
+                "surchargeCt": 15.3, "surchargeCtDefault": True, "surchargeCtTypical": 15.3,       # tariff (API.md 25.1)
+                "vatPercent": 19.0, "vatPercentDefault": True, "vatPercentTypical": 19})
             st.set_watts("p1", 182.25)
             st.set_kwh_price(0.32154)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -395,7 +397,8 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({k: e[k] for k in ("status", "grams", "material", "kWh", "electricity", "machine", "total", "seconds")},
                              {"status": "cancelled", "grams": [50.0, 0.0, 0.0, 10.0], "material": 1.3, "kWh": 0.3,
                               "electricity": 0.12, "machine": 0.56, "total": 1.98, "seconds": 7200})
-            self.assertEqual(log[-1][1], "Kosten des Drucks ≈ 1,98 € (Material 1,30 € + Strom 0,12 € + Maschine 0,56 €)")
+            # the report after the print (API.md 25.4) follows the cost line
+            self.assertIn("Kosten des Drucks ≈ 1,98 € (Material 1,30 € + Strom 0,12 € + Maschine 0,56 €)", [x[1] for x in log])
             await hub.take_spools(rt, "plate.gcode", 0.5, "plate.gcode|120|cancelled", "cancelled", 7200.0)
             self.assertEqual(len(hub.costs.entries), 1, "same print only once")
             # a printer without grams per file (Bambu): electricity only
@@ -428,7 +431,7 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
                                                 "machine", "total")},
                              {"printerId": "b1", "file": "box", "status": "completed", "start": 1_000_000, "end": 1_007_200,
                               "seconds": 7200, "material": None, "kWh": 0.22, "machine": 0.48, "total": 0.56})
-            self.assertEqual(log[-1][1], "Kosten des Drucks ≈ 0,56 € (Strom 0,08 € + Maschine 0,48 €)")
+            self.assertIn("Kosten des Drucks ≈ 0,56 € (Strom 0,08 € + Maschine 0,48 €)", [x[1] for x in log])
 
     async def test_klipper_busy_time_and_end_while_out_of_reach(self):
         # electricity with total_duration (heat-up and pauses); the printer was out of reach when it ended: the end is
@@ -513,7 +516,8 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
                                         "scrapPercentTypical", "labourPerHour", "labourPerHourDefault", "labourPerHourTypical",
                                         "setupMinutes", "setupMinutesDefault", "setupMinutesTypical", "partMinutes",
                                         "partMinutesDefault", "partMinutesTypical", "markupPercent", "markupPercentDefault",
-                                        "markupPercentTypical", "printers", "summary"})
+                                        "markupPercentTypical", "surchargeCt", "surchargeCtDefault", "surchargeCtTypical",
+                                        "vatPercent", "vatPercentDefault", "vatPercentTypical", "printers", "summary"})
             self.assertEqual(set(out["printers"][pid]) - {k for k in out["printers"][pid] if k.startswith(("watts", "purchasePrice",
                                                                                                             "lifetimeHours", "wearPerHour"))},
                              {"machineRate", "amortisation"})

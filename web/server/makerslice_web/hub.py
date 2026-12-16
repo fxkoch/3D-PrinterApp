@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 
-from . import constants, drivers, machine_ops, startplan
+from . import constants, drivers, gcodecheck, machine_ops, printreport, startplan
 from .camera import Feed
 from .ecoflow import EcoFlow
 from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTER_FIELDS as COST_PRINTER_FIELDS, CostStore,
@@ -29,6 +29,7 @@ from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_fila
 from .plans import (MAX_MINUTES, PlanStore, box_materials, clock_text, ct_text, dry_settings, dry_text, file_name,
                     load_text, span_text, start_text)
 from .power import PowerPrices
+from .printreport import EnergyBook
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
@@ -241,9 +242,12 @@ class Runtime:
         with contextlib.suppress(Exception):           # touchscreen / RFID / run-out → the loaded filament here
             self.hub.loaded.sync(self.conn.id, self.conn.model, new)
         self.updated_at = time.time()
+        self._energy(old, new)
         if old is not None and old.state != new.state:
             if old.is_active and not new.is_active:
                 self.hub.print_ended(self, new.state)    # a head load planned for after this print follows how it ended
+                if not (new.state in ("complete", "cancelled", "error") and old.fileName):
+                    self._energy_call("drop", self.conn.id)  # no end to book (standby, unknown): no report either
             msg = {
                 "error": ("error", "Druckfehler" + (f": {new.stateMessage}" if new.stateMessage else "")),
                 "complete": ("info", f"Druck fertig: {new.fileName or ''}"),
@@ -270,9 +274,35 @@ class Runtime:
                     end = min(end, last_seen + (max(0.0, busy_seconds(new) - busy_seconds(old)) if same else 0.0))
                 if not seconds and self.print_started_at is not None:
                     seconds = max(0.0, end - self.print_started_at)      # Bambu: the hub's own clock
-                self.hub.spawn(self.hub.take_spools(self, old.fileName, 1.0 if new.state == "complete" else old.progress,
-                                                    f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}",
-                                                    new.state, seconds, end))
+                fraction = 1.0 if new.state == "complete" else old.progress
+                key = f"{old.fileName}|{int(getattr(old, 'printDuration', 0) or 0) // 60}|{new.state}"
+                # the print's energy record waits for its report – also over a restart (API.md 25.4)
+                self._energy_call("end", self.conn.id, old.fileName, new.state, key, fraction, seconds, end)
+                self.hub.spawn(self.hub.take_spools(self, old.fileName, fraction, key, new.state, seconds, end))
+
+    def _energy_call(self, name: str, *args) -> None:
+        """hub.energy.<name>(*args) – a fault there is logged, never stops the cost book and the spools."""
+        book = getattr(self.hub, "energy", None)
+        if book is None:
+            return
+        try:
+            getattr(book, name)(*args)
+        except Exception:  # noqa: BLE001
+            log.exception("Strombilanz %s", self.conn.name)
+
+    def _energy(self, old: PrinterStatus | None, new: PrinterStatus) -> None:
+        """Where the running print's electricity comes from (API.md 25): one sample per poll; on the first status after
+        a start of MakerSlice the ends an earlier run could not report. Never raises into the poll."""
+        hub = self.hub
+        if getattr(hub, "energy", None) is None:          # tests with a partial hub
+            return
+        try:
+            if old is None:
+                hub.resume_reports(self, new)
+            if new.is_active:
+                hub.energy_tick(self, new)
+        except Exception:  # noqa: BLE001 – the bookkeeping never breaks polling
+            log.exception("Strombilanz %s", self.conn.name)
 
     def _track_spools(self, s: PrinterStatus) -> None:
         """While a print runs on a printer that says which head prints which tool (U1): count its grams per head."""
@@ -503,6 +533,14 @@ class PrinterHub:
         self.spools = SpoolStore(store.path.parent / "spools.json")
         self.costs = CostStore(store.path.parent / "costs.json")      # watts, euro per kWh, cost of finished prints
         self.costs.backfill({c.id: c.model for c in store.printers})   # older log entries: their machine part, once
+        # Where each print's electricity came from, its CO₂ and the report at its end (API.md 25, printreport.py): the
+        # battery's sun/grid mix from every EcoFlow value, the prints from every poll. Reports go to fn(report) in
+        # `reporters` (alerts → netzpi); made while none is registered yet (right after a start) they wait in a queue.
+        self.energy = EnergyBook(store.path.parent / "print_energy.json", clock=self.clock)
+        self.solar.listeners.append(self.on_ecoflow)
+        self.reporters: list[Callable[[dict], None]] = []
+        self._report_queue: list[dict] = []
+        self._reporting: set[tuple] = set()
         self.loaded = LoadedStore(store.path.parent / "loaded-filaments.json", CATALOG)   # brand filament per head
         # Vorab-Check (preflight.py): prints marked „Gut geworden“ in the history; the library (its G-codes and their
         # checks) is set by the library service
@@ -576,6 +614,7 @@ class PrinterHub:
     async def close(self) -> None:
         await self.power.stop()
         await self.solar.stop()
+        self.energy.flush()
         for rt in list(self.runtimes.values()):
             await rt.stop()
         self.runtimes.clear()
@@ -705,20 +744,180 @@ class PrinterHub:
                 rt.emit()
         if state is not None:
             used = [max(0.0, g) * max(0.0, min(1.0, fraction)) for g in grams] if grams else None
-            self.record_cost(rt, file_name, state, seconds, used, key, end)
+            await self.close_print(rt, file_name, state, key, seconds, used, end)
+
+    async def close_print(self, rt: Runtime, file_name: str, state: str, key: str, seconds: float | None,
+                          used: list[float] | None, end: float | None = None) -> dict | None:
+        """A print ended: its electricity (where from, cost, CO₂ – printreport.settle), the cost book entry with that
+        cost, then the report (API.md 25). Returns the report (None when this end was reported already)."""
+        end = time.time() if end is None else end
+        found = self.energy.take(rt.conn.id, file_name, end)
+        rec_key, rec = found if found is not None else (None, None)
+        split = None
+        try:
+            split = self.energy_split(rt, rec, seconds, end)
+        except Exception:  # noqa: BLE001 – the cost book then uses the fixed kWh price
+            log.exception("Strombilanz %s", rt.conn.name)
+        entry = self.record_cost(rt, file_name, state, seconds, used, key, end, split)
+        return await self.finish_report(rt, file_name, state, seconds, end, entry, split, rec, rec_key, used)
 
     def record_cost(self, rt: Runtime, file_name: str, state: str, seconds: float | None, used: list[float] | None,
-                    key: str, end: float | None = None) -> dict | None:
+                    key: str, end: float | None = None, split: dict | None = None) -> dict | None:
         """Cost of a finished print: grams per head it really used × that head's price, the time the printer was busy
-        × its watts × euro per kWh, that time × its machine rate (costs.py). Logged as „Kosten des Drucks ≈ 3,82 €
+        × its watts × what that electricity cost (split: spot price with the tariff, sun and battery – API.md 25; else
+        the fixed euro per kWh), that time × its machine rate (costs.py). Logged as „Kosten des Drucks ≈ 3,82 €
         (Material 1,49 € + Strom 0,37 € + Maschine 1,96 €)“ – not „Druckkosten“, which before a print means material +
         electricity only."""
         fil = rt.status.filaments if rt.status else []
         material = self.spools.cost(rt.conn.id, used, [f.type if f.present else None for f in fil]) if used else None
-        entry = self.costs.record(rt.conn.id, rt.conn.model, file_name, state, seconds, used, material, key, end)
+        entry = self.costs.record(rt.conn.id, rt.conn.model, file_name, state, seconds, used, material, key, end,
+                                  electricity=split["costCt"] / 100 if split is not None else None)
         if entry is not None:
             self.log("info", f"Kosten des Drucks ≈ {describe(entry)}", rt.conn)
         return entry
+
+    # --- Herkunft des Stroms, CO₂, Bericht nach dem Druck (API.md 25, printreport.py) ---------------------------------
+    def on_ecoflow(self, live: dict) -> None:
+        """Every EcoFlow value (also without a print): the battery's counted sun/grid mix."""
+        self.energy.battery_sample(live.get("at") or self.clock(), live.get("solarW"), live.get("gridW"),
+                                   live.get("loadW"))
+
+    def energy_tick(self, rt: Runtime, s: PrinterStatus) -> None:
+        """A poll of a running print: the energy since the last poll, split like the house load (EcoFlow, at most
+        5 min old – else grid), plus the slicer's time and the parts on the plate for the report."""
+        now = self.clock()
+        busy = busy_seconds(s)
+        if not busy and rt.print_started_at is not None:
+            busy = max(0.0, time.time() - rt.print_started_at)        # Bambu: the hub's own clock, like the cost book
+        parts = None
+        if s.objects:
+            sig = (s.fileName, len(s.objects), len(s.excludedObjects))
+            cached = getattr(rt, "parts_cache", None)
+            if cached is None or cached[0] != sig:
+                rt.parts_cache = cached = (sig, gcodecheck.status_parts(s.objects, s.excludedObjects))
+            parts = cached[1]
+        self.energy.sample(rt.conn.id, s.fileName or "", now - busy, now, self.costs.watts_for(rt.conn.id, rt.conn.model),
+                           self.solar.fresh(), rt.est_total, parts)
+
+    def resume_reports(self, rt: Runtime, s: PrinterStatus) -> None:
+        """The first status after a start of MakerSlice. (1) Ends whose report a restart cut off: the normal end path
+        again – spools, cost book and report each count one end only once. (2) A print whose record still runs while
+        the printer reports it ended with the same file (MakerSlice was off at its end): booked like a seen end, the
+        end from Klipper's busy time; without that time (Bambu) or when it does not fit, dropped without a report."""
+        pid = rt.conn.id
+        for rec in self.energy.pending(pid):
+            e = rec["ended"]
+            self.spawn(self.take_spools(rt, rec["file"], e["fraction"], e["key"], e["state"], e["seconds"], e["end"]))
+        found = self.energy.running(pid)
+        if found is None or s.is_active:
+            return                                  # running: the next sample goes on with it (or replaces it)
+        rec, busy = found[1], busy_seconds(s)
+        end = rec["start"] + busy
+        if (s.state in ("complete", "cancelled", "error") and s.fileName == rec["file"] and busy > 0
+                and rec["last"] - 60 <= end <= self.clock() + 60):
+            fraction = 1.0 if s.state == "complete" else s.progress
+            key = f"{s.fileName}|{int(s.printDuration or 0) // 60}|{s.state}"
+            self.energy.end(pid, s.fileName, s.state, key, fraction, busy, end)
+            self.spawn(self.take_spools(rt, s.fileName, fraction, key, s.state, busy, end))
+        else:
+            self.energy.drop(pid)
+
+    def slot_price(self, slot: int) -> tuple[float, bool]:
+        """(ct/kWh the owner pays in this 15-min slot, from the spot price): spot × (1 + VAT) + surcharge, without a
+        spot price the fixed kWh price."""
+        spot = self.power.prices.get(int(slot) // printreport.SLOT * printreport.SLOT)
+        if spot is None:
+            return self.costs.price() * 100, False
+        return self.costs.end_price(spot), True
+
+    def energy_split(self, rt: Runtime, rec: dict | None, seconds: float | None, end: float) -> dict | None:
+        """printreport.settle of a print that ended at `end`, scaled to the cost book's kWh (time × watts)."""
+        secs = max(0.0, float(seconds or 0.0))
+        watts = self.costs.watts_for(rt.conn.id, rt.conn.model)
+        kwh = secs / 3600 * watts / 1000 if secs > 0 else None
+        return printreport.settle(rec, kwh, end - secs, end, self.slot_price, self.power.co2_of)
+
+    async def _report_hints(self, file_name: str, slicer: float | None, start: float) -> list[str] | None:
+        """The Vorab-Check hints (API.md 21) of the printed G-code in the library; None when it is not there or was not
+        checked (calibration, no settings)."""
+        if self.library is None:
+            return None
+        try:
+            it = self.library.find_gcode(file_name.rsplit("/", 1)[-1],
+                                         {"estimate": slicer, "start": start} if slicer else None)
+            check = await asyncio.wait_for(self.library.ensure_check(it), 60) if it is not None else None
+        except Exception:  # noqa: BLE001 – the report goes out without hints
+            return None
+        if not isinstance(check, dict) or not isinstance(check.get("hints"), list):
+            return None
+        return [str(h) for h in check["hints"]]
+
+    @staticmethod
+    def _status_parts(rt: Runtime) -> int | None:
+        s = rt.status
+        return gcodecheck.status_parts(getattr(s, "objects", None), getattr(s, "excludedObjects", None)) if s else None
+
+    async def finish_report(self, rt: Runtime, file_name: str, state: str, seconds: float | None, end: float,
+                            entry: dict | None, split: dict | None, rec: dict | None, rec_key: str | None,
+                            used: list[float] | None) -> dict | None:
+        """The short report of an ended print – exactly once per end: kept (history) and its record dropped before it
+        goes to the event log and the reporters (alerts → netzpi)."""
+        pid = rt.conn.id
+        end = entry["end"] if entry is not None else end
+        secs = max(0.0, float(seconds or 0.0))
+        if self.energy.was_reported(pid, file_name, end):
+            if rec_key is not None:
+                self.energy.forget(rec_key)
+            return None
+        token = (pid, file_name, round(end))
+        if token in self._reporting:
+            return None
+        self._reporting.add(token)
+        try:
+            slicer = (rec or {}).get("slicer") or None
+            start = entry["start"] if entry is not None else end - secs
+            hints = await self._report_hints(file_name, slicer, start)
+            fil = (rt.status.filaments if rt.status else None) or []
+            materials = [(f.type, getattr(f, "subType", None)) if f.present else None for f in fil]
+            report = printreport.build(
+                printer=rt.conn.name, printer_id=pid, file=file_name, state=state, start=start, end=end, seconds=secs,
+                slicer=slicer, split=split, cost=entry, parts=(rec or {}).get("parts") or self._status_parts(rt),
+                material_g=printreport.material_co2(used, materials), hints=hints)
+            if self.energy.was_reported(pid, file_name, end):
+                if rec_key is not None:             # reported meanwhile (while the hints were looked up)
+                    self.energy.forget(rec_key)
+                return None
+            self.energy.add_report(report, rec_key)
+        except Exception:  # noqa: BLE001 – the cost is booked; the record stays and a restart tries the report again
+            log.exception("Bericht nach dem Druck %s", rt.conn.name)
+            return None
+        finally:
+            self._reporting.discard(token)
+        self.log("info", report["text"], rt.conn)
+        self._send_report(report)
+        return report
+
+    def _send_report(self, report: dict) -> None:
+        if not self.reporters:
+            self._report_queue.append(report)
+            del self._report_queue[:-20]
+            return
+        for fn in list(self.reporters):
+            try:
+                fn(report)
+            except Exception:  # noqa: BLE001 – a reporter never breaks the hub
+                log.exception("Bericht nach dem Druck nicht übergeben")
+
+    def add_reporter(self, fn: Callable[[dict], None]) -> None:
+        """fn(report) for every report from now on – and the ones made before it was there (right after a start)."""
+        self.reporters.append(fn)
+        queued, self._report_queue = self._report_queue, []
+        for r in queued:
+            self._send_report(r)
+
+    def remove_reporter(self, fn: Callable[[dict], None]) -> None:
+        if fn in self.reporters:
+            self.reporters.remove(fn)
 
     # --- Druckkosten (API.md 5.6) -------------------------------------------------------------------------------------
     def costs_json(self, pid: str | None = None) -> dict:
@@ -1047,12 +1246,22 @@ class PrinterHub:
 
     # --- energy: spot price minus expected solar (API.md 24.3) ------------------------------------------------------
     def power_json(self) -> dict | None:
-        """PrinterState.power: the spot prices (power.summary) plus "solar": {"watts", "soc"} while EcoFlow delivers."""
+        """PrinterState.power: the spot prices (power.summary) with what the owner pays at them ("nowTotal",
+        "cheapest.avgTotal": spot × (1 + VAT) + surcharge, API.md 25.1), plus "solar": {"watts", "soc"} while EcoFlow
+        delivers."""
         out = self.power.summary()
+        if out is not None:                         # summary() is cached: never changed in place
+            cheap = out["cheapest"]
+            out = {**out, "nowTotal": self._total(out["now"]),
+                   "cheapest": {**cheap, "avgTotal": self._total(cheap["avg"])} if cheap else None}
         solar = self.solar.summary()
         if solar is None:
             return out
         return {**(out or {"now": None, "cheapest": None}), "solar": solar}
+
+    def _total(self, spot: float | None) -> float | None:
+        p = self.costs.end_price(spot)
+        return None if p is None else round(p, 2)
 
     def price_fn(self, load_w: float) -> Callable[[int], float | None]:
         """slot start → ct/kWh to plan `load_w` watts with: spot × max(0, 1 − expected solar / load_w). The battery is
@@ -1296,6 +1505,10 @@ class PrinterHub:
         watts = self.costs.watts_for(pid, rt.conn.model)
         if self.power.prices:
             r = startplan.optimise(now, fb, work, start_up, watts, self.price_fn(watts), night, slow_all)
+            # ranked by the spot price; told in real money: the spot part with VAT (the surcharge per kWh is the same
+            # at any hour, API.md 25.1)
+            f = self.costs.vat_factor()
+            r = {**r, **{k: round(r[k] * f, 2) for k in ("savingCt", "costCt", "costNowCt") if r.get(k) is not None}}
         else:
             r = {**out, "end": end_now, "endNow": end_now, "finishBy": fb, "reason": "noPrices"}
         fbd = datetime.fromtimestamp(fb)
@@ -2258,6 +2471,7 @@ class PrinterHub:
             j["canMarkGood"] = done and self.library is not None and \
                 self.library.can_be_good(self.library.find_gcode(name, j))
         self.costs.attach(pid, jobs)                  # job.cost from the cost log (costs.py), else null
+        self.energy.attach(pid, jobs)                 # job.report: the report after the print (API.md 25.4), else null
         return {"jobs": jobs, "summary": self.costs.summary(pid)}
 
     async def mark_good(self, pid: str, body: dict) -> dict:

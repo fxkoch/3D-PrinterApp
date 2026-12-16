@@ -464,6 +464,10 @@ Material und Strom unter 1 Cent, z. B. beim Aufheizen abgebrochen, kein Eintrag)
   "machine": 1.96, "machineRate": 0.2798, "total": 3.82, "key": "plate.gcode|420|complete" }
 ```
 
+**Strom im Kostenbuch (seit 16.12.2026, 25.2):** `electricity` ist, was der Strom dieses Drucks wirklich gekostet hat –
+je Viertelstunde Börsenpreis × 1,19 + Abgaben, Sonnenstrom 0, Akkustrom nach seiner Herkunft. Nur ohne Börsenpreis für
+eine Viertelstunde gilt dort der feste Strompreis `kwhPrice`. `kWh` bleibt Druckzeit × Watt.
+
 `grams` = tatsächlich verbraucht je Kopf (mitgezählt bzw. Datei × Fortschritt wie beim Füllstand), `status` wie im
 Moonraker-Verlauf (`completed | cancelled | error`), `end` = als der Hub das Ende sah (war der Drucker da nicht
 erreichbar: der letzte Abruf, der ihn drucken sah, bei Klipper plus die `total_duration` bis zum Ende), `start` =
@@ -815,7 +819,7 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
 | Regel | Wert |
 |---|---|
 | Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
-| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3) |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1; CO₂ des Stromnetzes, 25.3), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3) |
 | Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
 | Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
 | Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
@@ -1501,8 +1505,11 @@ Ausgangslage; kein Alarm für Vergangenes, wie `PrintAlert.swift`). „Druck lä
 | `stall` | watch | warnung | Zustand `printing` und 15 min lang keine Änderung von `progress`, `currentLayer` und `reportedRemainingSeconds` |
 | `temperature` | watch | warnung | Zustand `printing`, Düse (aktive Düse und jede andere mit Ziel > 0) oder Bett mit Ziel > 0 weicht > 10 °C vom Ziel ab, ununterbrochen > 180 s. Erst gezählt, wenn der Heizer seit der letzten Zieländerung einmal im Band ±10 °C war (Aufheizen und Zielwechsel zählen nicht) |
 | `finished` | finished | info | Übergang aus laufendem Druck nach `complete` |
+| `report` | finished | info | Bericht nach einem fertigen Druck (25.4) |
+| `reportFailed` | failures | info | Bericht nach einem abgebrochenen oder fehlgeschlagenen Druck (25.4) |
 
-**Entprellen**: je (Drucker, `art`) höchstens eine Meldung in 10 min. Zusätzlich höchstens 20 Spool-Meldungen je Stunde
+**Entprellen**: je (Drucker, `art`) höchstens eine Meldung in 10 min – außer beim Bericht (25.4: je Druckende genau
+einer, ohne Kamerabild). Zusätzlich höchstens 20 Spool-Meldungen je Stunde
 (netzpi nimmt 30); darüber nur Protokoll („Meldungsgrenze erreicht – nur im Protokoll“). Abgeschaltete Gruppe → weder
 Protokoll-Meldung noch Spool (die normalen Statuseinträge aus 9 bleiben).
 
@@ -1522,6 +1529,7 @@ von ‹t›“, wenn bekannt):
 | `stall` | „‹Drucker›: kein Fortschritt“ | „Seit 15 Minuten kein Fortschritt (‹42 %›, Schicht ‹l›). Düse verstopft oder Drucker hängt?“ |
 | `temperature` | „‹Drucker›: Temperatur weicht ab“ | „‹Düse T2 / Düse / Bett›: ‹198› °C statt ‹215› °C seit über 3 Minuten.“ |
 | `finished` | „‹Drucker›: Druck fertig“ | „Der Druck „‹Datei›“ ist fertig (‹1 h 5 min›). Teil entnehmen, sobald das Bett abgekühlt ist.“ |
+| `report`, `reportFailed` | „‹Drucker›: ✅ Fertig: ‹Datei›“ (⛔ Abgebrochen, ⚠️ Fehler) | die übrigen Zeilen des Berichts (25.4) |
 
 Protokoll-Eintrag je Meldung (`alert` = `art`, Stufe alarm → `error`, warnung → `warning`, info → `info`, Quelle ‹Drucker›):
 „Meldung an netzpi: ‹titel ohne „‹Drucker›: “›“ bzw. „Meldung (nur Protokoll): …“, wenn der Spool fehlt oder die Grenze
@@ -1800,14 +1808,18 @@ Wünsche vom 16.12.2026:
   Viertelstunden, `null` wird übersprungen. ct/kWh = EUR/MWh ÷ 10, ohne Netzentgelte, Steuern und Tibber-Aufschlag.
 - **Abruf:** etwa alle 3 h, nach einem Fehler alle 30 min. Ab 13:20 alle 15 min, bis der Folgetag da ist (EPEX
   veröffentlicht gegen 13 Uhr). Ein Fehler steht einmal im Journal, die alten Preise bleiben.
-- **Gehalten** von jetzt − 1 h bis jetzt + 36 h: im Speicher und in `power_prices.json` im Zustandsordner.
+- **Gehalten** von jetzt − 50 h bis jetzt + 36 h (seit 16.12.2026; vorher − 1 h): im Speicher und in
+  `power_prices.json` im Zustandsordner. So lässt sich ein Druck von bis zu zwei Tagen nach seinem Ende Viertelstunde
+  für Viertelstunde abrechnen (25.2). Gefragt wird wie bisher ab dem Tag von jetzt − 1 h.
+- Mit jedem Abruf auch die **CO₂-Intensität** des deutschen Stromnetzes (25.3).
 - **Schalter** `MAKERSLICE_POWER_PRICES` / `--power-prices` (Vorgabe `1`). `Config` ohne `load()` (Tests): aus. Mit
   `--dev-user` oder Test-Endpunkten (`ui_e2e`, lokale Dev-Server) immer aus, auch wenn der Schalter `1` sagt.
 - `cheapest_window(minutes, earliest, latest)`: Start im 15-Minuten-Raster ab `earliest`, Ende bis `latest`, nur über
   lückenlose Preise. Ergebnis: (Start, Ø ct/kWh) oder nichts.
-- `PrinterState.power` = `{"now": 15.1, "cheapest": {"from": "00:00", "to": "04:00", "start": 1765926000, "avg": 11.0}}`:
-  Preis der laufenden Viertelstunde und der günstigste 4-h-Block der nächsten 24 h. `now` und `cheapest` einzeln
-  `null`, ohne Preise das ganze Feld.
+- `PrinterState.power` = `{"now": 15.1, "nowTotal": 33.27, "cheapest": {"from": "00:00", "to": "04:00", "start":
+  1765926000, "avg": 11.0, "avgTotal": 28.39}}`: Preis der laufenden Viertelstunde und der günstigste 4-h-Block der
+  nächsten 24 h, jeweils Börsenpreis und was du zahlst (`…Total`, 25.1). `now` und `cheapest` einzeln `null`, ohne
+  Preise das ganze Feld.
 
 ### 23.2 Geplante Aktionen (`plans.py`, `hub.run_plans`)
 
@@ -1901,8 +1913,8 @@ Befehle (`POST /api/printers/{id}/command`, ohne Befehlssperre – nur Buchhaltu
 
 - **Start:** `cheapest_window(Dauer, jetzt + 10 min, jetzt + 20 h)`, ohne Preise in 10 min. Beim Start rechnet der Hub
   mit den Spulen, die dann in der Box liegen, nochmals: nie heißer, als jede von ihnen verträgt.
-- **Seite:** im Material-Block „Börsenstrom jetzt 15,1 ct/kWh · am günstigsten 0:00–4:00 (11,0 ct)“ und jede geplante
-  Aktion mit „Abbrechen“. Unter „Filament & Kalibrierung“ während eines Drucks „Kopf n nach dem Druck laden“.
+- **Seite:** im Material-Block „Strom jetzt 33,3 ct/kWh (Börse 15,1 ct) · am günstigsten 0:00–4:00 (28,4 ct)“ (seit
+  16.12.2026 dein Preis zuerst, 25.1) und jede geplante Aktion mit „Abbrechen“. Unter „Filament & Kalibrierung“ während eines Drucks „Kopf n nach dem Druck laden“.
 
 ### 23.4 Zusätzliche Sicherungen (16.12., nach der zweiten Prüfung)
 
@@ -1956,7 +1968,11 @@ Wünsche vom 16.12.2026:
   vor 7:30 (Nachtruhe) – startet sofort, fertig ca. …“.
 - **Kosten** = Σ über die berührten Viertelstunden: Watt des Druckers (Druckkosten-Einstellung, Richtwert U1 150 W) ×
   Anteil der Viertelstunde × wirksamer Preis (24.3). Gleich teure Starts: der früheste.
-- **Jetzt statt Plan:** Spart kein Start mindestens **5 ct** gegenüber „jetzt starten“, startet der Druck sofort wie
+- **In echtem Geld (seit 16.12.2026, 25.1):** Gerechnet und verglichen wird weiter mit dem (wirksamen) Börsenpreis.
+  Gezeigt werden `savingCt`, `costCt` und `costNowCt` mit Mehrwertsteuer (× 1,19): Die Abgaben je kWh sind zu jeder
+  Stunde gleich und gehören nicht zur Ersparnis. Grenze: Läuft der spätere Start länger (Nachtfenster), kosten die
+  zusätzlichen kWh auch Abgaben – das steckt nicht in der gezeigten Ersparnis.
+- **Jetzt statt Plan:** Spart kein Start mindestens **5 ct** (Börsenpreis) gegenüber „jetzt starten“, startet der Druck sofort wie
   bisher, über den normalen `startFile`. Das gilt auch ohne Preise für die ganze Druckzeit, ohne Druckzeit der Datei oder
   wenn „fertig bis“ nicht zu schaffen ist. Das Protokoll sagt warum: „Stromgünstig: Jetzt ist es am günstigsten –
   startet sofort, fertig ca. …“.
@@ -1968,6 +1984,9 @@ Wünsche vom 16.12.2026:
   "latest": 1797472800, "finishBy": 1797489000, "finishByText": "07:30", "savingCt": 8.44, "costCt": 7.19,
   "costNowCt": 15.62, "startUp": 600.0, "reason": null, "text": "Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 8 ct" }
 ```
+
+  Seit 16.12.2026 mit Mehrwertsteuer (siehe oben): dasselbe Beispiel ergibt `savingCt` 10.04, `costCt` 8.56,
+  `costNowCt` 18.59 und „spart ≈ 10 ct“.
 
   `mode` `"now"` mit `reason` `late` | `prices` | `noPrices` | `small` | `cheapest` | `night` | `estimate`. `startUp` ist
   die Anlaufzeit in s, mit der gerechnet wurde (`null` ohne Druckzeit). Mitglieder dürfen sie abfragen (sie dürfen
@@ -2056,12 +2075,16 @@ Wünsche vom 16.12.2026:
 
   Die Namen der erhaltenen Schlüssel stehen einmal je Zugangsdaten im Journal (Stufe INFO), sobald eine Antwort mit
   `code` `"0"` kommt – vor der Prüfung auf bekannte Werte, also auch bei „keine bekannten Werte in der Antwort“. Nie
-  Werte, nie Zugangsdaten; trägt ein Name die Seriennummer, steht sie gekürzt da („TEST…01“). Bei einer Antwort ohne
+  Werte, nie Zugangsdaten; trägt ein Name die Seriennummer, steht sie gekürzt da („TEST…01“). Auf der echten Anlage
+  (16.12.2026, nachts): Solar `powGetPvSum` 0, Akku `cmsBattSoc` 31 %, Netz `powGetSysGrid` 356 W, Hausverbrauch
+  `powGetSysLoad` 356 W – Netz positiv = Bezug. `powGetBpCms` (Akkuleistung, Vorzeichen unbekannt) wird nicht gelesen;
+  25.2 leitet den Akku aus der Bilanz ab. Bei einer Antwort ohne
   einen bekannten Wert hängt `GET /api/energy` für den Besitzer die Namen an `error` an („keine bekannten Werte in der
   Antwort – erhaltene Schlüssel: …“); Mitglieder sehen nur den Fehler.
 - **Abruf:** alle 60 s, nur mit hinterlegten Zugangsdaten. Sofort nach dem Sichern neuer Daten. Solange er scheitert,
   verdoppelt sich die Pause: 1, 2, 4, 8, höchstens 15 min. Nach dem nächsten Erfolg oder neuen Zugangsdaten wieder 60 s.
-  Ein Ausfall steht als eine Zeile im Journal (Warnung bis zum nächsten Erfolg, dann „EcoFlow wieder abrufbar“).
+  Ein Ausfall steht als eine Zeile im Journal (Warnung bis zum nächsten Erfolg, dann „EcoFlow wieder abrufbar“). Jeder
+  neue Wert geht an `EcoFlow.listeners` (der Hub: Akku-Mischung, 25.2).
   `outbound.py` schreibt diese Aufrufe nur auf Stufe Debug (`request(…, quiet=True)`). Die letzten Werte bleiben. Nichts
   davon wirft in die Abfragen der Drucker. Schalter wie 23.1 (`MAKERSLICE_POWER_PRICES`): mit `--dev-user`,
   Test-Endpunkten und in `Config` ohne `load()` aus.
@@ -2079,12 +2102,197 @@ Wünsche vom 16.12.2026:
   Tage vor heute − 13 zählen nie, auch wenn tagelang kein Wert kam und sie deshalb noch nicht gelöscht sind
   (`expected`, `profileDays`).
 - **Wirksamer Preis** für jede Planung (Startplan 24.1, Trocknen 23.3/24.2): Börsenpreis × max(0, 1 − erwarteter
-  Solarstrom / Last). Last = Watt des Druckers bzw. 120 W fürs Trocknen. **Strom aus dem Akku zählt in dieser Fassung
-  zum Börsenpreis** (nicht kostenlos): Er fehlt später im Haus.
-- **Seite:** Die Preiszeile im Material-Block bekommt „· Solar jetzt 420 W · Akku 85 %“ (`PrinterState.power.solar` =
+  Solarstrom / Last). Last = Watt des Druckers bzw. 120 W fürs Trocknen. **Strom aus dem Akku zählt in der Planung
+  zum Börsenpreis** (nicht kostenlos): Er fehlt später im Haus. Die Abrechnung nach dem Druck (25.2) zählt ihn dagegen
+  nach seiner Herkunft: aus der Sonne 0, aus dem Netz zum Netzpreis.
+- **Seite:** Die Preiszeile im Material-Block (25.1) bekommt „· Solar jetzt 420 W · Akku 85 %“ (`PrinterState.power.solar` =
   `{"watts", "soc"}`, aus einem Wert, der höchstens 15 min alt ist). Ohne Zugangsdaten oder Werte fehlt das Feld, und
   alles verhält sich wie vorher.
 - **Nicht geprüft** (keine echte Anlage im Test): die Schlüsselnamen der STREAM Ultra. Offen ist auch das Vorzeichen von
-  „Netz“ (Bezug oder Einspeisung) – es wird nur angezeigt, nicht gerechnet. Ob die EU-Cloud für dieses Gerät
+  „Netz“ (Bezug oder Einspeisung). Die Herkunft des Stroms (25.2) rechnet mit „positiv = Bezug“; dafür spricht der echte
+  Nachtwert (Netz 356 W = Hausverbrauch 356 W bei Sonne 0). Ob die EU-Cloud für dieses Gerät
   `quota/all` liefert, ist ebenfalls nicht geprüft. Die Journalzeile „EcoFlow-Schlüssel in der Antwort: …“ (INFO) zeigt
   nach dem ersten Abruf, welche Kandidaten passen – bei „keine bekannten Werte“ auch die Seite „Energie“ des Besitzers.
+
+## 25. Strompreis mit Abgaben, Herkunft des Stroms, CO₂ und Bericht nach dem Druck
+
+Ziel: nach jedem Druck in ein paar Zeilen sehen, was er gekostet hat, woher sein Strom kam (Netz, Akku, Sonne) und wie
+viel CO₂ dahintersteckt – ohne neue Einstellung außer den zwei Zahlen des eigenen Tarifs.
+
+Wünsche vom 16.12.2026:
+- „Der Strom kostet mich jetzt grad 30 Cent und später 28,4 Cent inklusive netzendgelte. Packe das mal mit drauf und gib
+  mir am Ende jeden Drucks eine Übersicht mit Kostenaufschlüsselung etc. aus“
+- „Ich möchte auch den Anteil an solarstrom oder aus in Batterien zwischengespeicherten solarstrom separiert aufgelistet
+  haben. Inklusive co2 Abdruck. Gerne als kurzer Bericht nach Auftragsende“
+
+### 25.1 Dein Strompreis (`costs.end_price`)
+
+- **Formel:** Dein Preis = Börsenpreis × (1 + Mehrwertsteuer) + Aufschlag. Vorgaben: **19 %** und **15,3 ct/kWh**. Der
+  Aufschlag fasst Netzentgelte, Steuern, Umlagen und die Gebühr des Anbieters zusammen. Er ist an zwei Werten des
+  Besitzers angepasst (dynamischer Tarif, Tibber): Börse 12,3 ct → bezahlt 30,0 ct (Formel 29,9 ct), Börse 11,0 ct →
+  bezahlt 28,4 ct (Formel 28,4 ct).
+- **Einstellungen** bei den anderen Kosten-Einstellungen (`costs.json`, `HUB_FIELDS`): `vatPercent` (0…100 %) und
+  `surchargeCt` (0…100 ct/kWh), je mit `…Default` und `…Typical` wie in 5.6. Ändern mit `PUT /api/costs` (nur
+  Besitzer, `null` = Richtwert; falscher Wert → `400 invalid`: „Bitte 0 bis 100 %.“, „Bitte 0 bis 100 ct pro kWh.“).
+  Protokoll: „Mehrwertsteuer auf den Börsenpreis: 19 %“, „Abgaben und Netzentgelte: 15,3 ct/kWh“.
+- **Seite:** Einstellungen → Energie → Block „Strompreis“ (Zeile „Strompreis & EcoFlow“, nur Besitzer): „Dein Strompreis =
+  Börsenpreis × 1,19 + 15,3 ct“, darunter beide Zahlen zum Antippen (Eingabedialog, „-“ = Richtwert) und, wenn ein
+  Drucker Preise kennt, „Jetzt: Börse 12,3 ct → 30,0 ct/kWh für dich.“
+- **Preiszeile am Drucker** (Material-Block, 23.3): „Strom jetzt 30,0 ct/kWh (Börse 12,3 ct) · am günstigsten
+  0:30–4:30 (28,4 ct)“ – dein Preis zuerst, der Börsenpreis in Klammern. `PrinterState.power.nowTotal` und
+  `cheapest.avgTotal` (ct/kWh, 2 Stellen). Der günstigste Block wird weiter nach dem Börsenpreis gesucht.
+- **Stromgünstig starten** (24.1) sucht weiter nach dem Börsenpreis und zeigt die Ersparnis in echtem Geld (× 1,19).
+- **Ohne Börsenpreis** für eine Viertelstunde gilt der feste Strompreis `kwhPrice` (5.6, Richtwert 0,35 €/kWh).
+
+### 25.2 Herkunft des Stroms (`printreport.py`)
+
+**Messen, solange ein Druck läuft** (`printing` oder `paused`): bei jeder Abfrage des Druckers (2 s mit Zuschauern, sonst
+30 s). Die Energie seit der letzten Abfrage = Watt des Druckers (Kosten-Einstellung, Richtwert U1 150 W) × Zeit. Eine
+Lücke über 5 min (MakerSlice aus, Drucker nicht erreichbar) wird nicht aufgefüllt. Diese Energie wird aufgeteilt wie
+der Hausverbrauch in diesem Moment, mit den EcoFlow-Werten, wenn sie höchstens 5 min alt sind:
+
+- P = Watt des Druckers, L = Hausverbrauch (`loadW`), S = Sonne (`solarW`), G = Netz (`gridW`, positiv = Bezug).
+- Akku-Abgabe B = max(0, L − G − S), aus der Bilanz. So spielt das unbekannte Vorzeichen von `powGetBpCms` keine Rolle.
+- Anteile am Hausverbrauch: Sonne direkt min(S, L) / L, Akku B / L, Netz den Rest. Die Sonne deckt zuerst, dann der
+  Akku, das Netz den Rest; die Summe ist immer 1. Bei stimmigen Werten ist das die anteilige Aufteilung P × min(S, L)/L,
+  P × B/L, P × G/L. Lädt das Netz den Akku, während die Sonne das Haus deckt, bekommt der Drucker nur Sonne.
+- Ohne EcoFlow-Werte oder bei L ≤ 0: alles Netz. Ohne Netzwert: der Rest nach der Sonne ist Netz.
+
+**Herkunft des Akkustroms** (Akku-Mischung): Bei jedem EcoFlow-Wert (alle 60 s, auch ohne Druck) zählt der Hub, was in
+den Akku geht, und hält es in `print_energy.json` fest:
+
+- Ladung C = max(0, S + G − L). Davon aus der Sonne min(max(0, S − L), C), aus dem Netz der Rest. Das Netz lädt den Akku
+  z. B. bei EcoFlows „intelligentem Zeitplan“ in billigen Stunden. In den einfachen Fällen sind das die Formeln
+  max(0, S − L) bzw. max(0, G − L); was eingespeist wird, lädt nicht.
+- Entladung B nimmt Sonne und Netz anteilig heraus.
+- Liegt zwischen zwei Werten mehr als 5 min, zählt die Lücke nicht.
+- Der Sonnenanteil des Gezählten ist der Anteil des Akkustroms eines Drucks: „Akku 0,2 (~80 % Sonne)“. Solange nichts
+  gezählt ist (frisch eingerichtet) oder alles Gezählte verbraucht ist, ist die Herkunft unbekannt: „Akku 0,2“ ohne
+  Anteil.
+
+**Abrechnen am Druckende:** Jede Viertelstunde des Drucks hat die kWh aus Sonne, Akku (davon aus Sonne, aus Netz) und
+Netz. Am Ende wird alles auf die kWh des Kostenbuchs skaliert (Druckzeit × Watt, 5.6). Eine Lücke oder ein Druck, der
+vor diesem MakerSlice begann, zählt also wie der Schnitt der gemessenen Zeit. Gibt es keine einzige Messung, gilt die
+kWh des Kostenbuchs über die Viertelstunden des Drucks als Netz.
+
+- **Netz:** kWh je Viertelstunde × dein Preis dieser Viertelstunde (25.1).
+- **Sonne direkt:** 0 €.
+- **Akku:** Der Sonnenanteil kostet 0 €. Der Netzanteil kostet den Durchschnittspreis des Drucks, ebenso Akkustrom
+  unbekannter Herkunft (lieber zu teuer als eine Ersparnis, die nicht gesehen wurde).
+- **Ø ct/kWh** = Kosten des Netzstroms / Netz-kWh; ohne Netzstrom der zeitliche Schnitt deiner Preise über den Druck.
+- Diese Stromkosten stehen auch im Kostenbuch (`electricity`, 5.6) und damit im Verlauf und in den Monatssummen.
+
+**Speichern:** `print_energy.json` im Zustandsordner (0600, atomar): `battery` = `{"sun", "grid", "at"}` (kWh),
+`prints` = je Druck unter „Drucker|Start“ seine Viertelstunden, `reports` = die letzten 200 Berichte. Geschrieben wird
+höchstens jede Minute, solange ein Druck läuft (sonst alle 15 min), sofort beim Druckende und beim Bericht, und beim
+Beenden. Startet MakerSlice während eines Drucks neu, geht der Hub mit demselben Eintrag weiter: gleicher Drucker,
+gleiche Datei, Start höchstens 15 min daneben. Ein Drucker, der keine Druckzeit meldet (Bambu), beginnt dann einen neuen
+Eintrag. Ein laufender Eintrag ohne Messung seit 48 h fällt weg.
+
+### 25.3 CO₂
+
+- **Netz:** CO₂-Intensität des deutschen Stromnetzes von Energy-Charts (Fraunhofer ISE):
+  `GET https://api.energy-charts.info/co2eq?country=de&start=<Tag>&end=<Tag>` über `outbound.py` (13.3), ohne
+  Schlüssel. Gesendet werden nur Land und Tage. Antwort: `unix_seconds[]`, `co2eq[]` (gemessen) und `co2eq_forecast[]`
+  in g CO₂e/kWh, 15-Minuten-Raster (Stundenwerte gelten für ihre vier Viertelstunden).
+- **Je Viertelstunde** der gemessene Wert, sonst die Vorhersage, sonst der Richtwert **380 g/kWh** (deutscher Strommix,
+  UBA 2023: 380 g, 2024: 363 g – eine Schätzung).
+- **Abruf** zusammen mit den Börsenpreisen (23.1): gleicher Zeitplan, gleiche Datei `power_prices.json` (`co2`), gleich
+  lange gehalten (− 50 h bis + 36 h). Ein Ausfall steht einmal im Journal („CO₂-Werte des Stromnetzes nicht abrufbar“).
+  Die Preise kommen trotzdem.
+- **Strom eines Drucks:** Netz-kWh je Viertelstunde × Intensität dieser Viertelstunde. Sonne 0. Akkustrom aus dem Netz
+  (und unbekannter Herkunft) × die mittlere Netz-Intensität des Drucks. Hatte mehr als die Hälfte der kWh keinen Wert,
+  steht „Richtwert“ dabei.
+- **Material** (von der Herstellung bis zum Werkstor, grobe Schätzwerte aus veröffentlichten Ökobilanzen der Kunststoffe,
+  für keine Marke gemessen): Gramm je Kopf × Faktor des Materials in diesem Kopf.
+
+| Material | kg CO₂e je kg |
+|---|---|
+| PETG | 3,4 |
+| PLA | 2,0 |
+| PLA-Glow (PLA mit Untertyp oder Name „Glow“) | 2,5 |
+| alles andere | 3,0 |
+
+- **Anzeige:** „≈ 850 g“ unter 1 kg (ganze Gramm), sonst „≈ 1,4 kg“ (eine Nachkommastelle).
+
+### 25.4 Bericht nach dem Druck
+
+**Wann:** an jedem Druckende `complete`, `cancelled` oder `error` – dort, wo auch das Kostenbuch bucht (5.6), nach dem
+Kosteneintrag. Abgebrochene und fehlgeschlagene Drucke zählen Material bis zum Fortschritt wie das Kostenbuch.
+
+**Genau einmal je Druckende, auch über Neustarts:**
+- Der Bericht wird in `print_energy.json` festgehalten und der Eintrag des Drucks gelöscht, bevor er rausgeht. Gleicher
+  Drucker, gleiche Datei und Ende höchstens 10 min daneben → kein zweiter Bericht. Das gilt auch, wenn der Status
+  flattert oder MakerSlice danach neu startet.
+- Beim Druckende wird der Eintrag als beendet markiert (Zustand, Fortschritt, Druckzeit, Ende). Startet MakerSlice neu,
+  bevor der Bericht fertig ist, läuft beim ersten Status nach dem Start derselbe Weg noch einmal. Rollen-Füllstand,
+  Kostenbuch und Bericht zählen jedes Ende nur einmal.
+- Endet ein Druck, während MakerSlice aus ist: Der Eintrag läuft dann noch. Meldet der Drucker beim ersten Status dieselbe
+  Datei als `complete`/`cancelled`/`error` und eine Druckzeit (Klipper `total_duration`), gilt Ende = Start + Druckzeit.
+  Der Druck wird dann gebucht und berichtet, als hätte der Hub das Ende gesehen. Sonst (Bambu, Zeiten passen nicht)
+  fällt der Eintrag ohne Bericht weg.
+- Wechselt ein laufender Druck nach `standby` oder `unknown`, gibt es nichts zu buchen und keinen Bericht.
+
+**Zugestellt:**
+- (a) **An dich über netzpi** auf dem Weg der Druckmeldungen (18): `art` `report` (fertig, Gruppe „Druck fertig“) bzw.
+  `reportFailed` (abgebrochen/Fehler, Gruppe „Fehler und Abbruch“), Stufe `info`. Es gelten dieselben Schalter und die
+  Stundengrenze, aber kein Entprellen und kein Kamerabild („Druck fertig“ bringt das Bild der letzten Schicht).
+  Titel = erste Zeile („‹Drucker›: ✅ Fertig: ‹Datei›“), Text = die übrigen Zeilen. Berichte, die entstehen, bevor die
+  Meldungen nach einem Start bereit sind, warten (höchstens 20).
+- (b) **Protokoll:** ein Eintrag der Stufe `info` mit allen Zeilen. Die Protokollseite zeigt die Zeilenumbrüche.
+- (c) **Verlauf:** `GET /api/printers/{id}/history` gibt jedem Auftrag `report` = `{"title", "lines"}` oder `null`
+  (Zuordnung wie `cost`: gleiche Datei, Ende höchstens 15 min daneben). Die Zeile bekommt „Bericht“ zum Aufklappen.
+
+**Format** – kurz, keine Leerzeile, eine Zeile ohne Daten fehlt. Beispiel:
+
+```
+✅ Fertig: Nacht_17-12_8Paare_2Linse
+19:14–5:48 · 10 h 34 min (Slicer 7 h 49 min)
+Strom 1,6 kWh: Netz 1,4 · Akku 0,2 (~80 % Sonne) · Sonne direkt 0,0 kWh
+Kosten 4,02 €: Material 0,65 € · Strom 0,41 € (Ø 29,1 ct/kWh) · Maschine 2,96 € · je Teil 0,24 € (17 Teile)
+CO₂ ≈ 900 g: Strom 700 g (Netz Ø 480 g/kWh) · Material 200 g
+Hinweise: keine
+```
+
+- **Titel:** „✅ Fertig“, „⛔ Abgebrochen“ oder „⚠️ Fehler“ und der Dateiname ohne Ordner und ohne `.gcode`.
+- **Zeit:** Start–Ende (Ortszeit) · Druckzeit des Kostenbuchs (Aufheizen und Pausen mit), dazu die Schätzung des
+  Slicers. Ohne Druckzeit „Ende 5:48“.
+- **Strom:** kWh mit einer Nachkommastelle ab 1 kWh, darunter zwei. Der Sonnenanteil des Akkus ist auf 5 % gerundet und
+  fehlt, wenn die Herkunft unbekannt ist. Ohne EcoFlow-Werte während des Drucks: „Strom 0,42 kWh: Netz 0,42 kWh (ohne
+  EcoFlow-Werte)“.
+- **Kosten:** aus dem Kostenbuch (Material + Strom + Maschine, 5.6). Hatte mehr als die Hälfte der kWh keinen
+  Börsenpreis, steht „fester Preis“ beim Ø. „je Teil“ nur bei mehr als einem Teil. Die Teile
+  kommen aus Klippers `exclude_object`-Liste des Drucks, also aus den `EXCLUDE_OBJECT_DEFINE` des G-Codes, gezählt wie
+  `parts` (5.6). Nicht mitgezählt werden Prime-, Wipe- und Purge-Türme (`gcodecheck.is_helper`, gilt jetzt auch für „je
+  Teil“ vor dem Druck) und während des Drucks gestoppte Objekte. Ohne Kosteneintrag (unter 1 Cent) fehlt die Zeile.
+- **CO₂:** siehe 25.3.
+- **Hinweise:** die Hinweise des Vorab-Checks (21) zum gedruckten G-Code in der Bibliothek (höchstens 3), „keine“, wenn
+  er ohne Hinweis geprüft ist. Liegt der G-Code nicht in der Bibliothek oder wird er nicht geprüft, fehlt die Zeile.
+
+### 25.5 Annahmen und Grenzen
+
+- Der Drucker zieht über den ganzen Druck seine eingestellte mittlere Leistung (Watt der Kosten-Einstellung) – wie im
+  Kostenbuch. Ein Messgerät an der Steckdose macht die Zahl genauer.
+- Der Drucker hängt am Hausverbrauch, den die STREAM misst, und bekommt dieselbe Mischung wie das ganze Haus (anteilige
+  Aufteilung, keine Zuordnung einzelner Geräte).
+- `loadW` ist der Hausverbrauch ohne das Laden des Akkus, `gridW` positiv = Bezug. Das passt zum echten Nachtwert, ist
+  aber nicht mit einer Ladung aus dem Netz geprüft.
+- Die Akku-Mischung zählt nur, was MakerSlice gesehen hat: keine Akkugröße, keine Ladeverluste, keine Zeit, in der
+  MakerSlice oder EcoFlow aus war. Was vorher schon im Akku war, hat keine bekannte Herkunft.
+- Der Aufschlag von 15,3 ct ist aus zwei Werten angepasst. Ändert der Anbieter Netzentgelte oder Gebühren, gehört die
+  Zahl auf der Seite „Energie“ angepasst.
+- CO₂ des Materials sind grobe Schätzwerte. Der Richtwert 380 g/kWh gilt nur, wenn Energy-Charts keinen Wert hat.
+- Die Ersparnis im Startdialog (24.1) enthält die Abgaben auf zusätzliche kWh eines länger laufenden Nachtdrucks nicht.
+
+### 25.6 Tests
+
+`web/tests/test_print_report.py`, ohne Netz, mit falscher Uhr, falschen Preisen, CO₂- und EcoFlow-Werten, einem
+falschen U1 und einem Spool-Ordner im Temp-Verzeichnis:
+- Formel des Endpreises und Einstellungen;
+- Abrechnung über einen Preiswechsel;
+- Aufteilung: Sonnentag, Akku nachts, nur Netz, ohne EcoFlow;
+- Akku-Mischung: Laden aus Sonne und Netz, anteiliges Entladen, aufgebraucht;
+- CO₂ samt Richtwert;
+- Berichtstext für fertig, abgebrochen und Fehler, ohne Leerzeilen;
+- genau ein Bericht je Ende, auch nach Neustarts, und genau eine Meldung über netzpi;
+- Fortsetzen der Messung nach einem Neustart mitten im Druck.

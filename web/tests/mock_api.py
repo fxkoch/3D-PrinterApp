@@ -1875,7 +1875,9 @@ def plans_for(pid) -> list:
 def power_for(pid) -> dict:
     t = time.localtime()
     night = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 23, 0, 0, 0, 0, -1))
-    out = {"now": 24.3, "cheapest": {"from": "23:00", "to": "03:00", "start": night, "avg": 11.5}}
+    # with the end price (spot × 1.19 + 15.3 ct, API.md 25.1)
+    out = {"now": 24.3, "nowTotal": 44.22, "cheapest": {"from": "23:00", "to": "03:00", "start": night, "avg": 11.5,
+                                                        "avgTotal": 28.99}}
     e = W.setdefault("energy", {})
     if e.get("serial"):
         out["solar"] = {"watts": 420, "soc": 85}

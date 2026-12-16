@@ -215,7 +215,8 @@ class StartPlanTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(prev["available"])
             self.assertEqual((prev["finishBy"], prev["finishByText"]), (at(17, 7, 30), "07:30"), "default: the next 7:30")
             self.assertEqual((prev["mode"], prev["at"]), ("plan", int(at(16, 23))))
-            self.assertEqual(prev["text"], "Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 8 ct")
+            # 8.44 ct at the spot price, told in real money with VAT: × 1.19 = 10.04 ct (API.md 25.1)
+            self.assertEqual(prev["text"], "Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 10 ct")
             json.dumps(prev)
             with self.assertRaises(ApiError):
                 await r.hub.start_preview(r.rt, FILE, "33:00")
@@ -230,7 +231,7 @@ class StartPlanTests(unittest.IsolatedAsyncioTestCase):
                              (int(at(16, 23)), at(17, 3, 10), at(17, 7, 30), [1, 0, 2, 3]))
             self.assertEqual(r.driver.started, [], "the user consented to 23:00, not to now")
             text = r.hub.plans_json(r.rt)[0]["text"]
-            self.assertEqual(text, "Druck „box.gcode“: Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 8 ct")
+            self.assertEqual(text, "Druck „box.gcode“: Start 23:00 · fertig ca. morgen 3:10 · spart ≈ 10 ct")
             self.assertIn("Geplant: " + text + " (fertig bis morgen 7:30 gewünscht)", r.messages())
             json.dumps(r.rt.state_json())
             with self.assertRaises(ApiError) as e:
