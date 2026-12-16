@@ -992,7 +992,7 @@ class PrinterHub:
     QUIET_STRATEGY = "limit"
     QUIET_LIMIT = 120                # mm/s
     QUIET_LIMIT_FACTOR = 1.15        # how much longer a print takes with the limit – estimate until measured
-    LEFTOVER_WINDOW = 1800           # s after a start of MakerSlice: a print still at 50 % from "percent" goes to 100 %
+    LEFTOVER_WINDOW = 4 * 3600       # s after a start of MakerSlice: a print still at 50 % from "percent" goes to 100 %
     # „Haubenlüfter nur laut wenn unbedingt nötig bzw sinnvoll“ (16.12.2026): in the cooling mode (PLA/PETG) the cover
     # fan always runs at the quiet base speed and speeds up by itself above the target temperature. The filter modes
     # (ASA/ABS) keep the printer's own speed unless a quiet mode is on.
@@ -1125,6 +1125,19 @@ class PrinterHub:
         if time.monotonic() - self._quiet_applied.get(rt.conn.id, 0) < 20:
             return
         speed = rt.driver.capabilities(s)["speed"]
+        if mode == "full" and self.uses_limit(rt) and s.maxVelocity > self.QUIET_LIMIT + 1:
+            # the tempo limit does not touch the speed factor: set it also while an older wrapped file runs a
+            # section at 101 % (its top layer irons for hours, 16.12.2026)
+            try:
+                self._quiet_applied[pid] = time.monotonic()
+                self._limited.setdefault(pid, s.maxVelocity)
+                self._save_limited()
+                await rt.driver.run_gcode(f"SET_VELOCITY_LIMIT VELOCITY={self.QUIET_LIMIT}", timeout=30)
+                self.eventlog.add("info", f"Leise-Modus: Tempolimit {self.QUIET_LIMIT} mm/s", rt.conn.name, pid)
+            except PrinterError as e:
+                self._quiet_applied[pid] = time.monotonic() + 100
+                log.warning("Leise-Modus %s: %s", rt.conn.name, e)
+            return
         if self.in_fixed(s):
             return                                  # a protected section runs at the slicer's speed – after it
         try:
@@ -1142,13 +1155,6 @@ class PrinterHub:
             if mode != "full":
                 pass
             elif self.uses_limit(rt):
-                if s.maxVelocity > self.QUIET_LIMIT + 1:
-                    self._quiet_applied[pid] = time.monotonic()
-                    self._limited.setdefault(pid, s.maxVelocity)
-                    self._save_limited()
-                    await rt.driver.run_gcode(f"SET_VELOCITY_LIMIT VELOCITY={self.QUIET_LIMIT}", timeout=30)
-                    self.eventlog.add("info", f"Leise-Modus: Tempolimit {self.QUIET_LIMIT} mm/s", rt.conn.name, pid)
-                    return
                 if (speed == "percent" and s.speedPercent is not None and abs(s.speedPercent - self.QUIET_PERCENT) <= 2
                         and time.monotonic() - self._started < self.LEFTOVER_WINDOW):
                     # a print that still runs at half speed from before the tempo limit (deploy during a night print)
