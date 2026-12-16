@@ -30,7 +30,8 @@ USER_AGENT = "MakerSlice-Web/0.2"
 API_HOSTS = frozenset({"makerworld.com", "api.bambulab.com", "bambulab.com", "api.printables.com",
                        "files.printables.com", "api.github.com",
                        "api.energy-charts.info",         # spot prices DE-LU (power.py), no key, no user data
-                       "api-e.ecoflow.com"})             # EcoFlow IoT Open API, EU (ecoflow.py), owner's own keys
+                       "api-e.ecoflow.com",              # EcoFlow IoT Open API, EU (ecoflow.py), owner's own keys
+                       "api.tibber.com"})                # Tibber GraphQL: the owner's prices (tibber.py), own token
 IMAGE_HOSTS = frozenset({"makerworld.bblmw.com", "public-cdn.bblmw.com", "media.printables.com"})
 JSON_LIMIT = 4 * 1024 * 1024
 IMAGE_LIMIT = 1536 * 1024

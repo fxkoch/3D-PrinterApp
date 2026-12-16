@@ -150,12 +150,14 @@ def _spread(kwh: float, start: float, end: float) -> dict[str, list[float]]:
 
 
 def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, price_of: PriceOf,
-           co2_of: Co2Of) -> dict | None:
+           co2_of: Co2Of, tibber_of: Callable[[int], bool] | None = None) -> dict | None:
     """A print's electricity: {"kWh", "sun", "battery", "batterySun", "batteryGrid", "batteryUnknown", "grid",
     "batteryShare" (sun share of the battery energy, None when unknown), "eco" (EcoFlow values were there),
     "costCt", "avgCt" (ct/kWh the bought electricity cost on average), "spot" (priced with spot prices),
+    "tibber" (most of it priced with Tibber's own prices, API.md 26),
     "co2G", "avgCo2" (g/kWh of the grid on average), "co2Measured"} – None when nothing is known.
-    kwh_total: the cost book's kWh (print time × watts), the sampled slots are scaled to it."""
+    kwh_total: the cost book's kWh (print time × watts), the sampled slots are scaled to it. tibber_of(slot): the
+    slot's price is Tibber's own, not the estimate from the spot price."""
     slots = {k: list(v) for k, v in ((rec or {}).get("slots") or {}).items()}
     sampled = sum(sum(c[i] for i in (SUN, BAT, GRID)) for c in slots.values())
     if sampled > EPS:
@@ -167,7 +169,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
     sums = [0.0] * 5
     grid_cost = grid_co2 = 0.0
     all_cost = all_co2 = 0.0                       # every kWh at the grid's price / CO₂: the averages without grid
-    spot_kwh = measured_kwh = 0.0
+    spot_kwh = measured_kwh = tibber_kwh = 0.0
     total = 0.0
     for key, cell in slots.items():
         slot = int(key)
@@ -183,6 +185,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
         all_cost += here * price
         all_co2 += here * g
         spot_kwh += here if spot else 0.0
+        tibber_kwh += here if tibber_of is not None and tibber_of(slot) else 0.0
         measured_kwh += here if measured else 0.0
     if total <= EPS:
         return None
@@ -198,6 +201,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
             "batteryShare": sums[BAT_SUN] / battery if battery > EPS and known > EPS else None,
             "eco": bool((rec or {}).get("eco")),
             "costCt": grid_cost + from_grid * avg_ct, "avgCt": avg_ct, "spot": spot_kwh >= total / 2,
+            "tibber": tibber_kwh >= total / 2,
             "co2G": grid_co2 + from_grid * avg_co2, "avgCo2": avg_co2, "co2Measured": measured_kwh >= total / 2}
 
 
@@ -263,7 +267,9 @@ def build(*, printer: str, printer_id: str, file: str, state: str, start: float,
         if cost.get("material") is not None:
             bits.append(f"Material {euro(cost['material'])}")
         if cost.get("electricity") is not None:
-            fixed = "" if split is None or split["spot"] else ", fester Preis"     # no spot price for most of it
+            # Tibber's own prices for most of it; else estimated from the spot price (nothing said) or the fixed price
+            fixed = ("" if split is None else ", Tibber" if split.get("tibber") else "" if split["spot"]
+                     else ", fester Preis")
             avg = f" (Ø {_de(split['avgCt'], 1)} ct/kWh{fixed})" if split is not None else ""
             bits.append(f"Strom {euro(cost['electricity'])}{avg}")
         if cost.get("machine") is not None:

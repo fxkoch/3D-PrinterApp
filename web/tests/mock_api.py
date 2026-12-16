@@ -1879,6 +1879,8 @@ def power_for(pid) -> dict:
     out = {"now": 24.3, "nowTotal": 44.22, "cheapest": {"from": "23:00", "to": "03:00", "start": night, "avg": 11.5,
                                                         "avgTotal": 28.99}}
     e = W.setdefault("energy", {})
+    if e.get("tibber"):                       # Tibber's own price instead of the estimate (API.md 26)
+        out.update(nowTotal=30.2, nowSource="tibber")
     if e.get("serial"):
         out["solar"] = {"watts": 420, "soc": 85}
     return out
@@ -1942,10 +1944,21 @@ def energy_json() -> dict:
     return {"ecoflow": {"configured": on, "accessKey": "hinterlegt" if on else None, "secretKey": "hinterlegt" if on else None,
                         "serial": f"{e['serial'][:4]}…{e['serial'][-2:]}" if on else None,
                         "live": {"solarW": 420.0, "socPercent": 85.0, "gridW": -120.0, "loadW": 300.0, "at": now() - 30} if on else None,
-                        "error": None, "profileDays": 3 if on else 0}}
+                        "error": None, "profileDays": 3 if on else 0},
+            # API.md 26: never the token – only „hinterlegt“
+            "tibber": {"configured": bool(e.get("tibber")), "token": "hinterlegt" if e.get("tibber") else None,
+                       "now": 30.2 if e.get("tibber") else None, "error": None,
+                       "until": time.mktime((*time.localtime()[:3], 23, 45, 0, 0, 0, -1)) + 86400 if e.get("tibber") else None,
+                       "fetchedAt": now() - 60 if e.get("tibber") else None}}
 
 
 def api_energy(h: "Handler", m, path, parts, q) -> bool:
+    if path == "/api/energy/tibber" and m in ("PUT", "DELETE"):
+        if m == "PUT" and not re.fullmatch(r"[A-Za-z0-9._~+/=-]{16,512}", str(body_of(h).get("token") or "").strip()):
+            raise ApiError(400, "invalid", "Bitte den Access Token von developer.tibber.com eintragen.", field="token")
+        W.setdefault("energy", {})["tibber"] = m == "PUT"
+        h.reply(200, energy_json()) if m == "PUT" else h.reply(204)
+        return True
     if path != "/api/energy":
         return False
     if m == "GET":
@@ -1956,7 +1969,7 @@ def api_energy(h: "Handler", m, path, parts, q) -> bool:
             W.setdefault("energy", {})["serial"] = str(b["serial"]).upper()
         h.reply(200, energy_json())
     elif m == "DELETE":
-        W["energy"] = {}
+        W["energy"] = {"tibber": W.get("energy", {}).get("tibber")}
         h.reply(204)
     else:
         return False

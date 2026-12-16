@@ -819,7 +819,7 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
 | Regel | Wert |
 |---|---|
 | Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
-| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1; CO₂ des Stromnetzes, 25.3), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3) |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1; CO₂ des Stromnetzes, 25.3), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3), `api.tibber.com` (Tibber-Preise, 26) |
 | Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
 | Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
 | Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
@@ -1839,7 +1839,8 @@ Wünsche vom 16.12.2026:
 - `PrinterState.power` = `{"now": 15.1, "nowTotal": 33.27, "cheapest": {"from": "00:00", "to": "04:00", "start":
   1765926000, "avg": 11.0, "avgTotal": 28.39}}`: Preis der laufenden Viertelstunde und der günstigste 4-h-Block der
   nächsten 24 h, jeweils Börsenpreis und was du zahlst (`…Total`, 25.1). `now` und `cheapest` einzeln `null`, ohne
-  Preise das ganze Feld.
+  Preise das ganze Feld. Seit 17.12.2026 dazu `nowSource` und `cheapest.source`: `"tibber"` (genauer Tibber-Preis)
+  oder `"spot"` (aus der Börse geschätzt), siehe 26.
 
 ### 23.2 Geplante Aktionen (`plans.py`, `hub.run_plans`)
 
@@ -2163,6 +2164,8 @@ Wünsche vom 16.12.2026:
   `cheapest.avgTotal` (ct/kWh, 2 Stellen). Der günstigste Block wird weiter nach dem Börsenpreis gesucht.
 - **Stromgünstig starten** (24.1) sucht weiter nach dem Börsenpreis und zeigt die Ersparnis in echtem Geld (× 1,19).
 - **Ohne Börsenpreis** für eine Viertelstunde gilt der feste Strompreis `kwhPrice` (5.6, Richtwert 0,35 €/kWh).
+- **Mit Tibber-Schlüssel** (26) gilt für jede Viertelstunde, für die Tibber einen Preis liefert, dieser statt der
+  Formel. Die Formel ist dann nur noch die Schätzung für Viertelstunden ohne Tibber-Preis.
 
 ### 25.2 Herkunft des Stroms (`printreport.py`)
 
@@ -2316,3 +2319,72 @@ falschen U1 und einem Spool-Ordner im Temp-Verzeichnis:
 - Berichtstext für fertig, abgebrochen und Fehler, ohne Leerzeilen;
 - genau ein Bericht je Ende, auch nach Neustarts, und genau eine Meldung über netzpi;
 - Fortsetzen der Messung nach einem Neustart mitten im Druck.
+
+## 26. Tibber: genauer Strompreis je Viertelstunde (`tibber.py`)
+
+Ziel: statt der Schätzung aus dem Börsenpreis (25.1) den Preis, den Tibber wirklich berechnet – ohne neue Einstellung
+außer dem eigenen Schlüssel.
+
+Wunsch vom 17.12.2026: „Wo kann ich Tibber jetzt hinterlegen?“ → Einstellungen → Energie → Block „Tibber“.
+
+- **Schlüssel:** Der Besitzer legt unter developer.tibber.com einen „Access Token“ an und trägt ihn auf der Seite
+  Energie selbst ein. Er liegt im Tresor `secrets/tibber.json` (0600, 13.2) und steht nie in einer Antwort, im
+  Protokoll oder im Journal; die Seite erfährt nur „hinterlegt“. Taucht er in einer Fehlermeldung auf, wird er durch
+  „…“ ersetzt.
+- **Routen:**
+  - `GET /api/energy` → zusätzlich `"tibber": {"configured", "token": "hinterlegt" | null, "now": 30.2 | null,
+    "until": 1797547500 | null, "fetchedAt", "error"}`. `now` = ct/kWh der laufenden Viertelstunde, `until` = Beginn
+    der letzten Viertelstunde mit Preis („Preise bis morgen 23:45 vorhanden“). Lesen dürfen alle.
+  - `PUT /api/energy/tibber` `{"token": "…"}`: nur Besitzer. 16–512 Zeichen aus `[A-Za-z0-9._~+/=-]`, sonst
+    `400 invalid` (Feld `token`). Antwort: das ganze Dokument von `GET /api/energy`. Die Abfrage startet sofort.
+  - `DELETE /api/energy/tibber`: nur Besitzer, `204`. Löscht den Schlüssel, die Preise im Speicher und
+    `tibber_prices.json`.
+  - `PUT /api/energy` antwortet jetzt ebenfalls mit dem ganzen Dokument (`ecoflow` und `tibber`).
+- **Quelle:** `POST https://api.tibber.com/v1-beta/gql` (in `outbound.API_HOSTS`, 13.3), Kopfzeile
+  `Authorization: Bearer <Schlüssel>`, eine kleine Abfrage:
+  `{ viewer { homes { currentSubscription { priceInfo(resolution: QUARTER_HOURLY) { today { total energy tax startsAt }
+  tomorrow { total energy tax startsAt } } } } } }`.
+  - `total` (Energie + Steuern und Abgaben, je kWh in der Währung des Zuhauses) × 100 = ct/kWh; `startsAt` (ISO mit
+    Zeitzone) → Beginn der Viertelstunde.
+  - Lehnt die API das Argument `resolution` ab (Validierungsfehler), wird einmal ohne es gefragt (Stundenwerte). Eine
+    Stunde gilt dann für ihre vier Viertelstunden; ob Stunden oder Viertelstunden kamen, zeigt der Abstand der Zeilen.
+  - Bei mehreren Zuhause zählt das erste, dessen Vertrag Preise hat.
+  - Anmeldefehler kommen als HTTP 200 mit `errors[].extensions.code` `UNAUTHENTICATED`: Geprüft wird `errors`, nicht
+    der Status („Tibber lehnt den Schlüssel ab – bitte den Access Token prüfen“).
+- **Abruf:** alle 30 min; zwischen 13:00 und 15:00 Ortszeit alle 10 min, bis die Preise für morgen da sind (vor 13:00
+  spätestens um 13:00). Dazu jedes Mal bis zu 30 s Zufall, damit nie zur vollen Minute gefragt wird. Nur mit
+  hinterlegtem Schlüssel, sofort nach dem Sichern. Schalter wie 23.1 (`MAKERSLICE_POWER_PRICES`): mit `--dev-user`,
+  Test-Endpunkten und in `Config` ohne `load()` aus.
+- **Fehler:** Die Pause verdoppelt sich: 1, 2, 4, 8, höchstens 15 min. Ein Ausfall steht als eine Zeile im Journal
+  („Tibber nicht abrufbar: …“, nach dem nächsten Erfolg „Tibber wieder abrufbar“); `outbound.py` schreibt die Aufrufe
+  nur auf Stufe Debug. Die letzten Preise bleiben. Nichts davon wirft in die Abfragen der Drucker.
+- **Gehalten** von jetzt − 50 h bis zum Ende von morgen: im Speicher und in `tibber_prices.json` im Zustandsordner
+  (`{"fetchedAt", "prices": [[Viertelstunde, ct], …]}`) – nur Preise, nie der Schlüssel. Ohne Schlüssel wird die Datei
+  beim Start nicht gelesen.
+- **Preis einer Viertelstunde** (`hub.slot_total` → (ct/kWh, Quelle)): 1. `"tibber"` – der Tibber-Preis, wenn es für
+  die Viertelstunde einen gibt; 2. `"spot"` – geschätzt mit der Formel aus 25.1; 3. `"fixed"` – der feste Strompreis
+  `kwhPrice`. Das gilt für:
+  - die **Preiszeile am Drucker**: `PrinterState.power.nowTotal` mit `nowSource`; `cheapest.avgTotal` ist das Mittel
+    der Tibber-Preise, wenn alle 16 Viertelstunden des Blocks einen haben (`cheapest.source`), sonst die Formel. Der
+    Block selbst wird weiter nach dem Börsenpreis gesucht. Text: „Strom jetzt 30,2 ct/kWh (Tibber)“ bzw. „Strom jetzt
+    30,0 ct/kWh (geschätzt aus Börse 12,3 ct)“; ein nur geschätzter Block neben einem Tibber-Preis bekommt „≈“. Hat nur
+    Tibber Preise (Energy-Charts fehlt), ist `now` `null` und `nowTotal` gesetzt.
+  - den **Bericht nach dem Druck und das Kostenbuch** (25.2): jede Viertelstunde mit ihrem Preis. Kam der Preis für
+    mindestens die Hälfte der kWh von Tibber, steht „(Ø 30,2 ct/kWh, Tibber)“ im Bericht (`split.tibber`).
+  - **Stromgünstig starten** (24.1): Hat Tibber für jede Viertelstunde von jetzt bis `finishBy` einen Preis, wird nach
+    den Tibber-Preisen (abzüglich erwartetem Sonnenstrom, 24.3) gesucht. `savingCt`, `costCt` und `costNowCt` sind dann
+    echtes Geld ohne den Faktor 1,19 – samt der Abgaben auf zusätzliche kWh eines länger laufenden Nachtdrucks (25.5).
+    Die Schwelle von 5 ct gilt in echtem Geld, der Text endet auf „(Tibber)“ und `priceSource` ist `"tibber"`. Fehlt
+    auch nur eine Viertelstunde, bleibt alles wie bisher: Suche nach dem Börsenpreis, Beträge × 1,19 (`priceSource`
+    `"spot"`, ohne Preise `null`) – dort wird nicht je Viertelstunde gemischt.
+  - Das Trocknen (23.3, 24.2) plant weiter nach dem Börsenpreis.
+- **Seite:** Einstellungen → Energie → Block „Tibber“ zwischen „Strompreis“ und „EcoFlow-Speicher“: ein Passwortfeld
+  für den Schlüssel („Access Token: hinterlegt“), „Sichern“, darunter der letzte Fehler, „Preis jetzt“, „Preise bis
+  morgen 23:45 vorhanden“ und „Entfernen“. „Gesichert“ und Eingabefehler stehen direkt unter dem Block.
+- **Annahmen und Grenzen:** `total` wird als Euro je kWh gelesen (keine Währungsprüfung). Nicht gegen die echte API
+  geprüft: ob `total` beim Vertrag des Besitzers alle Netzentgelte enthält und wie die API ein abgelehntes
+  `resolution` genau meldet. Tibber-Preise gibt es erst ab dem ersten Abruf; ältere Viertelstunden bleiben geschätzt.
+- **Tests:** `web/tests/test_tibber.py`, ohne Netz, mit falscher Abfrage, falscher Uhr und einem erfundenen Schlüssel:
+  Viertelstunden- und Stundenantworten; die Kette Tibber → Formel → fester Preis in Preiszeile, Startvorschau, Bericht
+  und Kostenbuch; der Schlüssel in keiner Antwort, keiner Datei außer dem Tresor und keinem Journal; Abrufplan und
+  Pausen nach Fehlern; die Preisdatei ohne Schlüssel.

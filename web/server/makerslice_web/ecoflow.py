@@ -540,10 +540,15 @@ def _is_owner(request) -> bool:
     return request.get(ROLE, "owner") == "owner"
 
 
+def energy_json(hub, owner: bool) -> dict:
+    """GET /api/energy: the EcoFlow STREAM and Tibber (API.md 26) – never a key or a token."""
+    return {"ecoflow": hub.solar.public(owner=owner), "tibber": hub.tibber.public()}
+
+
 async def get_energy(request):
     from aiohttp import web
     from .hub import HUB
-    return web.json_response({"ecoflow": request.app[HUB].solar.public(owner=_is_owner(request))})
+    return web.json_response(energy_json(request.app[HUB], _is_owner(request)))
 
 
 async def put_energy(request):
@@ -557,7 +562,7 @@ async def put_energy(request):
     names = {"accessKey": "Access Key", "secretKey": "Secret Key", "serial": "Seriennummer"}
     hub.eventlog.add("info", "EcoFlow: " + ", ".join(names[k] for k in values) + " hinterlegt"
                      + (f" (STREAM {mask(serial)})" if serial else ""), "MakerSlice")
-    return web.json_response({"ecoflow": hub.solar.public(owner=True)})            # PUT: owner only (users.py)
+    return web.json_response(energy_json(hub, owner=True))                          # PUT: owner only (users.py)
 
 
 async def delete_energy(request):

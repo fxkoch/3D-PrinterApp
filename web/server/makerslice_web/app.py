@@ -14,7 +14,7 @@ import time
 
 from aiohttp import web
 
-from . import VERSION, constants, ecoflow, features, memguard
+from . import VERSION, constants, ecoflow, features, memguard, tibber
 from .config import Config
 from .drivers.base import close_http
 from .errors import FORBIDDEN_ORIGIN_TEXT, INTERNAL_TEXT, UNAUTHORIZED_TEXT, ApiError, not_found
@@ -190,6 +190,8 @@ async def _services_ctx(app: web.Application):
         hub.power.start(outbound_fetch(outbound))      # spot prices for the plans (API.md 23.1); stopped in hub.close()
         # EcoFlow STREAM (API.md 24.3): same switch – never on dev/test servers; asks only once keys are entered
         hub.solar.start(ecoflow.outbound_fetch(outbound))
+        # Tibber (API.md 26): same switch; asks only once the owner entered the access token
+        hub.tibber.start(tibber.outbound_fetch(outbound))
 
     def counted(n: int) -> None:
         if n:
@@ -240,6 +242,7 @@ def create_app(cfg: Config) -> web.Application:
     app.router.add_get("/api/events", events_stream)
     hub_routes(app)
     ecoflow.setup(app)                                # /api/energy (owner: PUT/DELETE, users.OWNER_ONLY)
+    tibber.setup(app)                                 # /api/energy/tibber (owner only)
     upload_routes(app)
     log_routes(app)
     features.install(app)

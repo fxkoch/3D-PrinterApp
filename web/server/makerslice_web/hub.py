@@ -28,11 +28,12 @@ from .maintenance import Maintenance
 from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_filament_gcode
 from .plans import (MAX_MINUTES, PlanStore, box_materials, clock_text, ct_text, dry_settings, dry_text, file_name,
                     load_text, span_text, start_text)
-from .power import PowerPrices
+from .power import BLOCK_MINUTES, PowerPrices
 from .printreport import EnergyBook
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
+from .tibber import Tibber
 from .vault import Vault
 
 log = logging.getLogger("makerslice.hub")
@@ -522,6 +523,9 @@ class PrinterHub:
         # EcoFlow STREAM (API.md 24.3): solar, battery and grid from the EcoFlow cloud (polled only when app.py starts it
         # and the owner entered the keys), the learned solar profile – planning prices = spot minus expected solar
         self.solar = EcoFlow(store.path.parent, Vault(store.path.parent), clock=self.clock)
+        # Tibber (API.md 26): what a kWh really costs in each 15-min slot, with the owner's access token (same vault);
+        # a slot without it is estimated from the spot price (slot_total)
+        self.tibber = Tibber(store.path.parent, self.solar.vault, clock=self.clock)
         self._ace_armed: set[tuple[str, str]] = set()   # (printer, box) observed since this start without a gap
         self._running: set[str] = set()                 # plans whose command runs in this process
         self._too_hot: dict[tuple[str, int], dict] = {}  # (printer, box) drying hotter than a new spool takes
@@ -625,6 +629,7 @@ class PrinterHub:
     async def close(self) -> None:
         await self.power.stop()
         await self.solar.stop()
+        await self.tibber.stop()
         self.energy.flush()
         for rt in list(self.runtimes.values()):
             await rt.stop()
@@ -833,20 +838,31 @@ class PrinterHub:
         else:
             self.energy.drop(pid)
 
-    def slot_price(self, slot: int) -> tuple[float, bool]:
-        """(ct/kWh the owner pays in this 15-min slot, from the spot price): spot × (1 + VAT) + surcharge, without a
-        spot price the fixed kWh price."""
-        spot = self.power.prices.get(int(slot) // printreport.SLOT * printreport.SLOT)
+    def slot_total(self, slot: int) -> tuple[float, str]:
+        """(ct/kWh the owner pays in this 15-min slot, where the number is from) – API.md 26: "tibber" – Tibber's own
+        price of the slot (VAT and fees included); else "spot" – estimated, spot × (1 + VAT) + surcharge (API.md
+        25.1); without a spot price "fixed" – the fixed kWh price."""
+        s = int(slot) // printreport.SLOT * printreport.SLOT
+        exact = self.tibber.prices.get(s)
+        if exact is not None:
+            return exact, "tibber"
+        spot = self.power.prices.get(s)
         if spot is None:
-            return self.costs.price() * 100, False
-        return self.costs.end_price(spot), True
+            return self.costs.price() * 100, "fixed"
+        return self.costs.end_price(spot), "spot"
+
+    def slot_price(self, slot: int) -> tuple[float, bool]:
+        """slot_total for printreport.settle: (ct/kWh, from a price of that slot – not the fixed kWh price)."""
+        price, source = self.slot_total(slot)
+        return price, source != "fixed"
 
     def energy_split(self, rt: Runtime, rec: dict | None, seconds: float | None, end: float) -> dict | None:
         """printreport.settle of a print that ended at `end`, scaled to the cost book's kWh (time × watts)."""
         secs = max(0.0, float(seconds or 0.0))
         watts = self.costs.watts_for(rt.conn.id, rt.conn.model)
         kwh = secs / 3600 * watts / 1000 if secs > 0 else None
-        return printreport.settle(rec, kwh, end - secs, end, self.slot_price, self.power.co2_of)
+        return printreport.settle(rec, kwh, end - secs, end, self.slot_price, self.power.co2_of,
+                                  tibber_of=lambda slot: self.slot_total(slot)[1] == "tibber")
 
     async def _report_hints(self, file_name: str, slicer: float | None, start: float) -> list[str] | None:
         """The Vorab-Check hints (API.md 21) of the printed G-code in the library; None when it is not there or was not
@@ -1330,14 +1346,22 @@ class PrinterHub:
 
     # --- energy: spot price minus expected solar (API.md 24.3) ------------------------------------------------------
     def power_json(self) -> dict | None:
-        """PrinterState.power: the spot prices (power.summary) with what the owner pays at them ("nowTotal",
-        "cheapest.avgTotal": spot × (1 + VAT) + surcharge, API.md 25.1), plus "solar": {"watts", "soc"} while EcoFlow
-        delivers."""
+        """PrinterState.power: the spot prices (power.summary) with what the owner pays ("nowTotal",
+        "cheapest.avgTotal") and where that number is from ("nowSource", "cheapest.source"): "tibber" – Tibber's own
+        price of the slot, of the block when every slot of it has one (API.md 26); else "spot" – estimated, spot ×
+        (1 + VAT) + surcharge (API.md 25.1). Plus "solar": {"watts", "soc"} while EcoFlow delivers."""
         out = self.power.summary()
-        if out is not None:                         # summary() is cached: never changed in place
+        exact = self.tibber.price_now()
+        if out is not None or exact is not None:    # summary() is cached: never changed in place
+            out = out or {"now": None, "cheapest": None}
             cheap = out["cheapest"]
-            out = {**out, "nowTotal": self._total(out["now"]),
-                   "cheapest": {**cheap, "avgTotal": self._total(cheap["avg"])} if cheap else None}
+            if cheap:
+                avg = self.tibber.average(cheap["start"], BLOCK_MINUTES * 60)
+                cheap = {**cheap, "avgTotal": self._total(cheap["avg"]) if avg is None else round(avg, 2),
+                         "source": "spot" if avg is None else "tibber"}
+            total = self._total(out["now"]) if exact is None else round(exact, 2)
+            out = {**out, "nowTotal": total, "cheapest": cheap,
+                   "nowSource": None if total is None else "spot" if exact is None else "tibber"}
         solar = self.solar.summary()
         if solar is None:
             return out
@@ -1347,10 +1371,11 @@ class PrinterHub:
         p = self.costs.end_price(spot)
         return None if p is None else round(p, 2)
 
-    def price_fn(self, load_w: float) -> Callable[[int], float | None]:
+    def price_fn(self, load_w: float, prices: dict[int, float] | None = None) -> Callable[[int], float | None]:
         """slot start → ct/kWh to plan `load_w` watts with: spot × max(0, 1 − expected solar / load_w). The battery is
-        not free (counted at the spot price); without EcoFlow data this is the spot price."""
-        solar, prices = self.solar.expected_fn(), self.power.prices
+        not free (counted at the spot price); without EcoFlow data this is the spot price. prices: another table
+        instead of the spot prices (Tibber's totals, start_preview)."""
+        solar, prices = self.solar.expected_fn(), self.power.prices if prices is None else prices
 
         def price(slot: int) -> float | None:
             p = prices.get(int(slot))
@@ -1564,8 +1589,9 @@ class PrinterHub:
     async def start_preview(self, rt: Runtime, path: str, finish_by=None) -> dict:
         """When a print of `path` would start and end with the option „Stromgünstig – fertig bis ca. …“ (startplan.py):
         {"available", "mode": "plan" | "now", "at", "end", "endNow", "latest", "finishBy", "finishByText", "savingCt",
-        "costCt", "costNowCt", "text", "reason"}. available = prices and the slicer's time are known (else the dialog
-        shows no option)."""
+        "costCt", "costNowCt", "priceSource", "text", "reason"}. available = prices and the slicer's time are known (else
+        the dialog shows no option). priceSource: "tibber" – ranked and told with Tibber's own prices (API.md 26), "spot"
+        – with the spot price, null without prices."""
         pid, now = rt.conn.id, self.clock()
         if finish_by is not None and startplan.parse_finish_by(finish_by, now) is None:
             raise invalid("Bitte eine Uhrzeit wie 07:30 angeben (höchstens 48 h voraus).", "finishBy")
@@ -1575,7 +1601,7 @@ class PrinterHub:
                 est = await asyncio.wait_for(rt.driver.file_estimate(path), 15)
         out = {"available": False, "mode": "now", "at": None, "end": None, "endNow": None, "latest": None,
                "finishBy": None, "finishByText": None, "savingCt": 0.0, "costCt": None, "costNowCt": None,
-               "startUp": None}
+               "startUp": None, "priceSource": None}
         if not isinstance(est, (int, float)) or isinstance(est, bool) or not est > 0:
             return {**out, "reason": "estimate", "text": "Druckzeit der Datei unbekannt – startet sofort"}
         work = float(est) * self.pace_factor(pid)
@@ -1587,7 +1613,15 @@ class PrinterHub:
         fb = (startplan.parse_finish_by(finish_by, now) if finish_by is not None
               else startplan.default_finish_by(now, end_now))
         watts = self.costs.watts_for(pid, rt.conn.model)
-        if self.power.prices:
+        source = None
+        if self.tibber.series(now, fb) is not None:
+            # Tibber's own price for every 15-min slot up to finishBy (API.md 26): ranked by what the owner pays (minus
+            # expected solar) and told as it is – VAT and fees are in it
+            r = startplan.optimise(now, fb, work, start_up, watts, self.price_fn(watts, self.tibber.prices), night,
+                                   slow_all)
+            source = "tibber"
+        elif self.power.prices:
+            source = "spot"
             r = startplan.optimise(now, fb, work, start_up, watts, self.price_fn(watts), night, slow_all)
             # ranked by the spot price; told in real money: the spot part with VAT (the surcharge per kWh is the same
             # at any hour, API.md 25.1)
@@ -1602,7 +1636,7 @@ class PrinterHub:
         reason = r.get("reason")
         if r["mode"] == "plan":
             text = (f"Start {at(r['at'])} · fertig ca. {at(r['end'])} · spart ≈ "
-                    f"{startplan.saving_text(r['savingCt'])}")
+                    f"{startplan.saving_text(r['savingCt'])}" + (" (Tibber)" if source == "tibber" else ""))
         elif reason == "late":
             text = f"Bis {at(fb)} nicht zu schaffen (fertig frühestens {at(end_now)}) – startet sofort"
         elif reason in ("prices", "noPrices"):
@@ -1615,8 +1649,8 @@ class PrinterHub:
             text = f"Jetzt ist es am günstigsten – startet sofort, fertig ca. {at(end_now)}"
         return {**out, **{k: r.get(k) for k in ("mode", "at", "end", "endNow", "latest", "savingCt", "costCt",
                                                   "costNowCt")},
-                "available": bool(self.power.prices), "finishBy": fb, "finishByText": f"{fbd.hour:02d}:{fbd.minute:02d}",
-                "startUp": start_up, "reason": reason, "text": text}
+                "available": source is not None, "finishBy": fb, "finishByText": f"{fbd.hour:02d}:{fbd.minute:02d}",
+                "startUp": start_up, "priceSource": source, "reason": reason, "text": text}
 
     EXPECT_SLACK = 60               # plan_start: the recomputed start may differ this little from the one confirmed
 

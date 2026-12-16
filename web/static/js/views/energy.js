@@ -1,7 +1,9 @@
-// Settings → "Energie" (API.md 24.3, 25.1): first the owner's tariff – „Dein Strompreis = Börsenpreis × 1,19 + 15,3 ct“,
-// both numbers editable (cost settings, PUT /api/costs) –, then the EcoFlow STREAM: the owner enters the Access Key,
-// the Secret Key (EcoFlow developer console) and the serial of the STREAM Ultra. The keys stay on the Pi – the page
-// only learns „hinterlegt“. Below: what the STREAM reports right now and how many days of solar the hub has learned.
+// Settings → "Energie" (API.md 24.3, 25.1, 26): first the owner's tariff – „Dein Strompreis = Börsenpreis × 1,19 + 15,3 ct“,
+// both numbers editable (cost settings, PUT /api/costs) –, then Tibber: the owner enters the access token and the hub
+// gets the exact price per quarter hour (the formula is then only the estimate for a slot without one). Then the EcoFlow
+// STREAM: the owner enters the Access Key, the Secret Key (EcoFlow developer console) and the serial of the STREAM
+// Ultra. Keys and token stay on the Pi – the page only learns „hinterlegt“. Below: what the STREAM reports right now
+// and how many days of solar the hub has learned.
 
 import { h, icon } from '../dom.js';
 import * as ui from '../ui.js';
@@ -9,18 +11,24 @@ import * as fmt from '../format.js';
 import { put, del } from '../api.js';
 import { store, changed, resource, setResource, resourceError } from '../store.js';
 
-const E = { accessKey: '', secretKey: '', serial: '', busy: null, error: null, saved: false, gen: 0 };
-const energy = () => resource('energy', '/api/energy', { maxAge: 30000 })?.ecoflow ?? null;
+const E = { accessKey: '', secretKey: '', serial: '', token: '', busy: null, last: null, error: null, saved: false, gen: 0 };
+const energyDoc = () => resource('energy', '/api/energy', { maxAge: 30000 });
+const energy = () => energyDoc()?.ecoflow ?? null;
+const NO_TIBBER = { configured: false, token: null, now: null, until: null, fetchedAt: null, error: null };
+const tibber = () => energyDoc()?.tibber ?? NO_TIBBER;      // an older server: no Tibber yet
 
 export function settingsRows() {
   const e = energy();
-  const value = e ? (e.configured ? (e.error ? 'Fehler' : 'Eingerichtet') : 'Nicht eingerichtet') : (resourceError('energy') ? '–' : '');
-  return [ui.group({ header: 'Energie', footer: 'Dein Strompreis (Börse mit Abgaben), Solarstrom und Akku: für „Stromgünstig drucken“, das Trocknen und den Bericht nach jedem Druck.' },
-    ui.navRow({ iconName: 'bulb', label: 'Strompreis & EcoFlow', value, href: '#/einstellungen/energie', warn: !!e?.error }))];
+  const t = tibber();
+  const on = e?.configured || t.configured;
+  const error = (e?.configured && e.error) || (t.configured && t.error);
+  const value = e ? (on ? (error ? 'Fehler' : 'Eingerichtet') : 'Nicht eingerichtet') : (resourceError('energy') ? '–' : '');
+  return [ui.group({ header: 'Energie', footer: 'Dein Strompreis (genau von Tibber, sonst aus der Börse mit Abgaben geschätzt), Solarstrom und Akku: für „Stromgünstig drucken“, das Trocknen und den Bericht nach jedem Druck.' },
+    ui.navRow({ iconName: 'bulb', label: 'Strompreis, Tibber & EcoFlow', value, href: '#/einstellungen/energie', warn: !!error }))];
 }
 
 async function run(label, fn) {
-  E.busy = label; E.error = null; E.saved = false; changed();
+  E.busy = label; E.last = label; E.error = null; E.saved = false; changed();
   try { await fn(); } catch (err) { E.error = err.message; }
   E.busy = null; changed();
 }
@@ -39,8 +47,51 @@ async function remove() {
   if (!ok) return;
   run('delete', async () => {
     await del('/api/energy');
-    setResource('energy', { ecoflow: { configured: false, accessKey: null, secretKey: null, serial: null, live: null, error: null, profileDays: energy()?.profileDays ?? 0 } });
+    setResource('energy', { ...energyDoc(), ecoflow: { configured: false, accessKey: null, secretKey: null, serial: null, live: null, error: null, profileDays: energy()?.profileDays ?? 0 } });
   });
+}
+
+// ---------- Tibber: the exact price per quarter hour (API.md 26) ----------
+const saveTibber = () => run('tibber-save', async () => {
+  setResource('energy', await put('/api/energy/tibber', { token: E.token.trim() }));
+  Object.assign(E, { token: '', saved: true, gen: E.gen + 1 });   // a new, empty input
+});
+
+async function removeTibber() {
+  const ok = await ui.actionSheet({ title: 'Tibber-Schlüssel entfernen?', message: 'netzpi löscht den Schlüssel und die Tibber-Preise. Dein Strompreis wird dann wieder aus dem Börsenpreis geschätzt.',
+    actions: [{ label: 'Entfernen', value: true, destructive: true }] });
+  if (!ok) return;
+  run('tibber-delete', async () => {
+    await del('/api/energy/tibber');
+    setResource('energy', { ...energyDoc(), tibber: NO_TIBBER });
+  });
+}
+
+// „morgen 23:45“: the start of the last quarter hour Tibber has a price for
+function untilText(unix) {
+  const d = new Date(unix * 1000);
+  const n = new Date();
+  const days = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 86400000);
+  return `${days === 0 ? 'heute' : days === 1 ? 'morgen' : fmt.shortDate(unix)} ${fmt.clockTime(unix)}`;
+}
+
+// „Gesichert“ or the error of the last action, right below the block it belongs to (Tibber or EcoFlow)
+const notes = (mine, savedText) => [
+  mine && E.saved && h('p', { class: 'callout-line c-green' }, icon('check-circle-fill'), h('span', null, savedText)),
+  mine && E.error && h('p', { class: 'callout-line c-red form-error' }, icon('xmark-octagon'), h('span', null, E.error))];
+
+function tibberGroup(t, busy) {
+  return ui.group({ header: 'Tibber', footer: 'Den Schlüssel („Access Token“) legst du unter developer.tibber.com an und trägst ihn hier selbst ein.' },
+    h('div', { class: 'row' }, field('tibber-token', { type: 'password', placeholder: t.token ? `Access Token: ${t.token}` : 'Access Token', 'aria-label': 'Tibber Access Token',
+      value: E.token, disabled: busy,
+      oninput: (ev) => { const had = !!E.token.trim(); E.token = ev.target.value; if (had !== !!E.token.trim()) changed(); } })),
+    h('button', { type: 'button', class: 'row accent w600', disabled: busy || !E.token.trim(), onclick: saveTibber },
+      h('span', { class: 'grow' }, 'Sichern'), E.busy === 'tibber-save' && ui.spinnerIcon()),
+    t.configured && t.error && h('div', { class: 'row multiline' }, h('div', { class: 'result-line' }, icon('warn-fill', 'c-orange'), h('span', null, t.error))),
+    t.configured && h('div', { class: 'row' }, h('span', null, 'Preis jetzt'), h('span', { class: 'value num' }, t.now != null ? `${fmt.decimal(t.now, 1)} ct/kWh` : '–')),
+    t.configured && h('div', { class: 'row' }, h('span', null, 'Stand'), h('span', { class: 'value' }, t.until != null ? `Preise bis ${untilText(t.until)} vorhanden` : 'noch keine Preise')),
+    t.configured && h('button', { type: 'button', class: 'row destructive', disabled: busy, onclick: removeTibber },
+      h('span', { class: 'grow' }, 'Entfernen'), E.busy === 'tibber-delete' && ui.spinnerIcon()));
 }
 
 // data-key: morph keeps each input (and what was typed) in place – until a save, then empty ones replace them
@@ -59,10 +110,13 @@ const TARIFF = {
     ask: 'Wie viel kommt je kWh fest dazu (Netzentgelte, Steuern, Umlagen, Grundgebühr des Anbieters)? So findest du es: Preis jetzt in der Tibber-App − Börsenpreis jetzt × 1,19.' },
 };
 
-// „Jetzt: Börse 12,3 ct → 30,0 ct/kWh“ from any printer's PrinterState.power
+// „Jetzt: Börse 12,3 ct → 30,0 ct/kWh“ from any printer's PrinterState.power – with Tibber's own price (API.md 26)
+// „Jetzt: 30,2 ct/kWh von Tibber.“, the formula then only estimates a quarter hour without one
 function priceNow() {
-  const p = Object.values(store.states ?? {}).map((st) => st?.power).find((x) => x?.now != null && x?.nowTotal != null);
-  return p ? `Jetzt: Börse ${fmt.decimal(p.now, 1)} ct → ${fmt.decimal(p.nowTotal, 1)} ct/kWh für dich.` : null;
+  const p = Object.values(store.states ?? {}).map((st) => st?.power).find((x) => x?.nowTotal != null && (x.now != null || x.nowSource === 'tibber'));
+  if (!p) return null;
+  if (p.nowSource === 'tibber') return `Jetzt: ${fmt.decimal(p.nowTotal, 1)} ct/kWh von Tibber – die Formel schätzt nur noch Viertelstunden ohne Tibber-Preis.`;
+  return `Jetzt: Börse ${fmt.decimal(p.now, 1)} ct → ${fmt.decimal(p.nowTotal, 1)} ct/kWh für dich.`;
 }
 
 async function saveTariff(body, label) {
@@ -124,10 +178,13 @@ export function energyView({ back }) {
     ...attrs,
   }));
   const live = e.live;
+  const ofTibber = String(E.last).startsWith('tibber');
   return {
     nav,
     body: h('div', { class: 'settings-page' },
       tariffGroup(),
+      tibberGroup(tibber(), busy),
+      notes(ofTibber, 'Gesichert. Die Tibber-Preise erscheinen innerhalb einer Minute.'),
       ui.group({ header: 'EcoFlow-Speicher' }, h('div', { class: 'row multiline' }, h('p', { class: 't-callout' },
         'Die STREAM Ultra mit Solarmodulen meldet Sonnenstrom und Akkustand über die EcoFlow-Cloud. MakerSlice plant damit: '
         + 'Druckstarts und Trocknen kosten im Plan den Börsenpreis minus erwarteten Sonnenstrom; Strom aus dem Akku zählt dort zum Börsenpreis. '
@@ -147,7 +204,6 @@ export function energyView({ back }) {
         live?.gridW != null && h('div', { class: 'row' }, h('span', null, 'Netz'), h('span', { class: 'value num' }, watts(live.gridW))),
         live?.loadW != null && h('div', { class: 'row' }, h('span', null, 'Hausverbrauch'), h('span', { class: 'value num' }, watts(live.loadW))),
         live?.at && h('div', { class: 'row' }, h('span', null, 'Stand'), h('span', { class: 'value num' }, fmt.clockTime(live.at)))),
-      E.saved && h('p', { class: 'callout-line c-green' }, icon('check-circle-fill'), h('span', null, 'Gesichert. Die ersten Werte kommen innerhalb einer Minute.')),
-      E.error && h('p', { class: 'callout-line c-red form-error' }, icon('xmark-octagon'), h('span', null, E.error))),
+      notes(!ofTibber, 'Gesichert. Die ersten Werte kommen innerhalb einer Minute.')),
   };
 }

@@ -159,8 +159,8 @@ function cheapRow({ time, onTime, onToggle }) {
     ui.toggle({ checked: false, label: 'Stromgünstig drucken', onChange: onToggle }));
 }
 
-// The switch can be offered when the hub has spot prices (PrinterState.power) and starts files on this printer.
-export const cheapOffered = (st) => !!(st?.power && (st.power.now != null || st.power.cheapest) && st?.capabilities?.files);
+// The switch can be offered when the hub has prices (PrinterState.power: spot or Tibber) and starts files on this printer.
+export const cheapOffered = (st) => !!(st?.power && (st.power.now != null || st.power.nowTotal != null || st.power.cheapest) && st?.capabilities?.files);
 
 // „Hochladen und drucken“ (send.js, API.md 24.1): the same switch. The file is not on the printer yet, so the start is
 // worked out after the upload (uploadPlanned). On: the button says „Hochladen und einplanen“, the file goes up with
