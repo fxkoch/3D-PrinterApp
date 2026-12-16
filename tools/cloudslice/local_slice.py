@@ -57,6 +57,7 @@ def main() -> int:
     ap.add_argument("--printer-upload", action="store_true", help="also upload to the printer (never starts)")
     ap.add_argument("--out", type=Path, help="also keep a copy of the G-code here (to check it before the printer upload)")
     ap.add_argument("--no-library", action="store_true", help="only slice (with --out): nothing goes to netzpi")
+    ap.add_argument("--bed-after", type=int, help="bed °C from layer 2 for every filament (test plates; layer 1 unchanged)")
     a = ap.parse_args()
     body = json.loads(a.body.read_text())
     name = a.name or a.model.stem
@@ -96,6 +97,8 @@ def main() -> int:
             if kind == "pressureAdvance":
                 over["enable_pressure_advance"] = "1"
         o = {**base, **tip_fil[k], **over}
+        if a.bed_after:
+            o.update({key: str(a.bed_after) for key in orcajob.BED_KEYS if not key.endswith("_initial_layer")})
         if s["printerModel"] == "snapmakerU1" and "pressure_advance" not in o:
             o["enable_pressure_advance"] = "0"
         extra.append(o)
