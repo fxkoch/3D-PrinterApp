@@ -1,6 +1,7 @@
-"""Tested speeds stay tested speeds (API.md 22): the first layer, top surfaces and ironing of a print run at the speed
-the slicer wrote, whatever tempo the printer is set to – quiet mode at night (50 %), "schnell" or a speed chosen by
-hand only changes the rest of the print.
+"""Tested speeds stay tested speeds (API.md 22): the first layer and every visible surface of a print – outer and
+overhang walls, bridges, bottom and top surfaces, gap fill, ironing – run at the speed the slicer wrote, whatever tempo
+the printer is set to. Quiet mode at night (50 %), "schnell" or a speed chosen by hand only change what nobody sees:
+infill, inner walls, the prime tower and every travel (and there the loud fast moves are).
 
 Each such section of an OrcaSlicer G-code is wrapped with Klipper built-ins:
 
@@ -11,18 +12,25 @@ Each such section of an OrcaSlicer G-code is wrapped with Klipper built-ins:
     G1 F<last feed rate>             ; the feed rate the slicer expects to continue with
 
 101 instead of 100 % lets the hub see that a protected section is running (it must not set quiet mode then). Sections
-never span a layer change or a head change, so a head change macro always runs at the printer's tempo.
-User feedback 16.12.2026: „die Einstellungen für Bügeln sollten egal ob leise oder normal identisch sein“."""
+never span a layer change or a head change, so a head change macro always runs at the printer's tempo; a travel longer
+than 2 mm inside a section is cut out of it the same way.
+User feedback 16.12.2026: „die Einstellungen für Bügeln sollten egal ob leise oder normal identisch sein“, „auch die
+erste Schicht sollte immer gleich sein … damit gerade solche heiklen Teile identisch gedruckt werden“."""
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
-MARK = "; MakerSlice speedlock 1"                  # in the file once: already wrapped
+MARK = "; MakerSlice speedlock 2"                  # in the file once: already wrapped (any version)
 PERCENT = 101
-PROTECTED = frozenset({"Top surface", "Ironing"})   # plus the whole first layer
+# OrcaSlicer feature types that end up visible, plus the whole first layer
+PROTECTED = frozenset({"Outer wall", "Overhang wall", "Bridge", "Bottom surface", "Top surface", "Ironing", "Gap infill"})
 OPEN = f"SAVE_GCODE_STATE NAME=MS_FIX\nM220 S{PERCENT}\n"
 CLOSE = "RESTORE_GCODE_STATE NAME=MS_FIX\n"
+TRAVEL_MM = 2.0      # longer moves without extrusion inside a section run at the printer's tempo
+TIP = ("Gleiche Qualität leise wie normal: erste Schicht, Außenwände, Brücken, Ober- und Unterseiten und Bügeln laufen "
+       "immer mit den getesteten Werten – der Leise-Modus verlangsamt nur Füllung, Innenwände und Fahrwege")
 
 
 def _feed(line: str) -> str | None:
@@ -39,9 +47,10 @@ def apply(path: Path) -> int:
     path = Path(path)
     tmp = path.with_name(path.name + ".speedlock")
     layer, typ, inside, feed, count = 0, None, False, None, 0
+    x = y = 0.0
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as src:
         head = src.read(4096)
-        if MARK in head:
+        if "; MakerSlice speedlock" in head:
             return 0
         src.seek(0)
         with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as out:
@@ -64,6 +73,31 @@ def apply(path: Path) -> int:
                     if want and not inside and layer >= 1:
                         out.write(OPEN)
                         inside, count = True, count + 1
+                    continue
+                if s.startswith(("G0 ", "G1 ")):
+                    nx, ny, has_e, f = x, y, False, None
+                    for tok in s.split(";", 1)[0].split()[1:]:
+                        c = tok[:1]
+                        try:
+                            if c == "X":
+                                nx = float(tok[1:])
+                            elif c == "Y":
+                                ny = float(tok[1:])
+                        except ValueError:
+                            pass
+                        if c == "E":
+                            has_e = True
+                        elif c == "F":
+                            f = tok[1:]
+                    if inside and not has_e and math.hypot(nx - x, ny - y) > TRAVEL_MM:
+                        # a travel is no surface: it follows the printer's tempo (quiet at night), the section goes on
+                        out.write(CLOSE + (f"G1 F{feed}\n" if feed else "") + line + OPEN)
+                        count += 1
+                    else:
+                        out.write(line)
+                    x, y = nx, ny
+                    if f is not None:
+                        feed = f
                     continue
                 f = _feed(s)
                 if f is not None:

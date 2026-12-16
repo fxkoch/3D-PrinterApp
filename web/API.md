@@ -1747,15 +1747,23 @@ Groß-/Kleinschreibung verglichen (Bibliothek und Drucker bereinigen gleich, 7.6
 
 ### 22.1 Feste Abschnitte (`speedlock.py`)
 
-Erste Schicht, Oberseiten (`;TYPE:Top surface`) und Bügeln (`;TYPE:Ironing`) laufen in jedem Tempo mit den Werten
-des Slicers – also mit den getesteten. Der Leise-Modus (50 %), „Schnell“ oder ein Tempo von Hand ändern nur den Rest.
-Wunsch vom 16.12.2026: „die Einstellungen für Bügeln sollten egal ob leise oder normal identisch sein“.
+Die erste Schicht und alles Sichtbare laufen in jedem Tempo mit den Werten des Slicers, also mit den getesteten.
+Sichtbar sind die Typen `Outer wall`, `Overhang wall`, `Bridge`, `Bottom surface`, `Top surface`, `Ironing` und
+`Gap infill`. Der Leise-Modus (50 %), „Schnell“ oder ein Tempo von Hand ändern nur das Unsichtbare: Füllung,
+Innenwände, innere Brücken und den Spülturm. Dort liegen auch die lauten, schnellen Bewegungen. Das Slice-Ergebnis zeigt
+die Regel „Gleiche Qualität leise wie normal …“.
+
+Wünsche vom 16.12.2026:
+- „die Einstellungen für Bügeln sollten egal ob leise oder normal identisch sein“
+- „Auch die erste Schicht sollte immer gleich sein … damit gerade solche heiklen Teile identisch gedruckt werden“
 
 - Jeder U1-G-Code wird nach dem Slicen umschlossen (Website: `cloud/jobs.py`, nicht bei Kalibriertests; lokal:
-  `tools/cloudslice/local_slice.py`). Vorn steht einmal `; MakerSlice speedlock 1`, ein zweiter Lauf ändert nichts.
+  `tools/cloudslice/local_slice.py`). Vorn steht einmal `; MakerSlice speedlock 2`, ein zweiter Lauf ändert nichts.
   - **Anfang:** `SAVE_GCODE_STATE NAME=MS_FIX` und `M220 S101`.
   - **Ende:** `RESTORE_GCODE_STATE NAME=MS_FIX` und `G1 F<letzter Vorschub>`.
 - Abschnitte reichen nie über einen Schicht- oder Kopfwechsel. Die Wechsel-Makros laufen also im Tempo des Druckers.
+  Auch Fahrwege über 2 mm (`G0`/`G1` ohne `E`) innerhalb eines Abschnitts laufen so: Sie werden genauso
+  ausgeschnitten.
 - **101 % markiert den Abschnitt für den Hub:** In dieser Zeit stellt er nie das Tempo um. Der Abschnitt stellt am Ende
   selbst das Tempo von vorher wieder her. Die Live-Ansicht zeigt dann „100 % (getestete Werte)“.
 - **Bekannte Grenze:** Setzt ein Druck nach Stromausfall mitten in einem Abschnitt fort, fehlt der gespeicherte Zustand.

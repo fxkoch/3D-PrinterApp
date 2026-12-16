@@ -21,8 +21,12 @@ G1 X2 Y2 E.1 F1500
 G1 Z.4 F600
 ;TYPE:Inner wall
 G1 X3 Y3 E.1 F6000
+;TYPE:Sparse infill
+G1 X3 Y4 E.1 F9000
 ;TYPE:Top surface
 G1 X4 Y4 E.1 F4800
+G1 X40 Y40 F30000
+G1 X41 Y40 E.1 F4800
 ;TYPE:Ironing
 G1 X5 Y5 E.01 F1200
 ;TYPE:Sparse infill
@@ -51,22 +55,32 @@ class SpeedlockTests(unittest.TestCase):
     def test_first_layer_top_and_ironing_are_wrapped(self):
         n, out = self.run_on(GCODE)
         lines = out.splitlines()
-        self.assertEqual(n, 4)      # layer 1 before and after the head change, top+ironing, the last top surface
+        self.assertEqual(n, 5)      # layer 1 before/after the head change, top+ironing (split by a travel), last top
+        # visible walls too: the outer wall of layer 1 is part of the first layer section
+        self.assertEqual(speedlock.PROTECTED >= {"Outer wall", "Bridge", "Top surface", "Ironing"}, True)
         self.assertEqual(out.count("SAVE_GCODE_STATE NAME=MS_FIX"), out.count("RESTORE_GCODE_STATE NAME=MS_FIX"))
         # a head change always runs at the printer's tempo: closed before T3, opened again at the next feature
         i = lines.index("T3")
         self.assertEqual(lines[i - 2:i], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F1500"])
         self.assertEqual(lines[i + 1:i + 4], [";TYPE:Bottom surface", "SAVE_GCODE_STATE NAME=MS_FIX", "M220 S101"])
-        # layer 2: walls unprotected, top surface + ironing one section, closed before the sparse infill with its F
+        # layer 2: inner wall and infill unprotected, top surface + ironing one section, closed before the infill
         j = lines.index(";TYPE:Top surface")
+        self.assertNotIn("MS_FIX", "\n".join(lines[lines.index(";TYPE:Inner wall"):j]))
         self.assertEqual(lines[j + 1:j + 3], ["SAVE_GCODE_STATE NAME=MS_FIX", "M220 S101"])
-        k = lines.index(";TYPE:Sparse infill")
+        k = lines.index(";TYPE:Sparse infill", j)
         self.assertEqual(lines[k - 2:k], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F1200"])
         self.assertNotIn("M220", "\n".join(lines[k:k + 3]))
         # closed at the layer change, the travel and the end G-code are not protected
         m = len(lines) - 1 - lines[::-1].index(";LAYER_CHANGE")
         self.assertEqual(lines[m - 2:m], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F4800"])
         self.assertNotIn("MS_FIX", "\n".join(lines[m:]))
+
+    def test_travel_inside_a_section_follows_the_printer(self):
+        _, out = self.run_on(GCODE)
+        lines = out.splitlines()
+        i = lines.index("G1 X40 Y40 F30000")
+        self.assertEqual(lines[i - 2:i], ["RESTORE_GCODE_STATE NAME=MS_FIX", "G1 F4800"])
+        self.assertEqual(lines[i + 1:i + 3], ["SAVE_GCODE_STATE NAME=MS_FIX", "M220 S101"])
 
     def test_second_run_and_foreign_files_change_nothing(self):
         d = Path(tempfile.mkdtemp())

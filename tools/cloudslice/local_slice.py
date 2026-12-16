@@ -123,7 +123,7 @@ def main() -> int:
           f"{info.get('filament_g')} g")
     from makerslice_web import gcodecheck, preflight, speedlock
     if s["printerModel"] == "snapmakerU1":            # first layer, tops, ironing: same speed in every tempo (API.md 22)
-        print("Feste Geschwindigkeit (erste Schicht, Oberseiten, Bügeln):", speedlock.apply(gcode), "Abschnitte")
+        print(f"{speedlock.TIP} ({speedlock.apply(gcode)} Abschnitte)")
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)
     check = preflight.scan(gcode)                     # Vorab-Check (API.md 21): rules from real prints

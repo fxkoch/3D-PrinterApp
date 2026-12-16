@@ -264,7 +264,7 @@ async function chooseLoaded(printer, st, i) {
 export function speedLabel(s) {
   const modes = store.session.limits.speedModes;
   if (s.speedMode != null && modes[s.speedMode]) return modes[s.speedMode];
-  // 101 %: a section at the slicer's tested speed (first layer, top surface, ironing – speedlock, API.md 22)
+  // 101 %: a section at the slicer's tested speed (first layer, visible surfaces – speedlock, API.md 22)
   if (s.speedPercent != null && Math.abs(s.speedPercent - 101) < 0.5) return '100 % (getestete Werte)';
   if (s.speedPercent != null) return `${Math.round(s.speedPercent)} %`;
   return null;
@@ -326,7 +326,7 @@ function devicePanel(printer, st) {
       h('p', { class: 't-caption secondary' }, {
         off: 'Normales Tempo, Haube wie vom Drucker vorgegeben.',
         hood: 'Nur die Haubenlüfter laufen mit 30 % – leiser bei vollem Tempo. Wird es in der Kammer zu warm, dreht die Haube selbst hoch.',
-        full: 'Haube 30 % und halbes Tempo – am leisesten. Erste Schicht, Oberseiten und Bügeln laufen weiter mit den getesteten Werten.',
+        full: 'Haube 30 % und halbes Tempo für Füllung und Innenwände – am leisesten. Erste Schicht und alles Sichtbare (Außenwände, Brücken, Ober- und Unterseiten, Bügeln) läuft wie bei normalem Tempo, damit die Teile gleich aussehen.',
       }[q]));
     // Nachts automatisch leise (API.md 22.2): "Ganz leise" from–to, afterwards back to the mode from before.
     const night = st.quietNight;

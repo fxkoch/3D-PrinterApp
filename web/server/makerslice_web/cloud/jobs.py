@@ -539,8 +539,8 @@ class SliceManager:
             # first layer, top surfaces and ironing keep the slicer's (tested) speed in quiet mode or any other tempo
             # (speedlock.py, API.md 22) – Klipper on the U1; calibration tests set their own speeds
             from .. import gcodecheck, preflight, speedlock
-            if s["printerModel"] == "snapmakerU1" and not calib:
-                await asyncio.to_thread(speedlock.apply, gcode)
+            if s["printerModel"] == "snapmakerU1" and not calib and await asyncio.to_thread(speedlock.apply, gcode):
+                tips.append(speedlock.TIP)
             # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
             from ..library.store import run_check
             stacked, objects = await asyncio.to_thread(gcodecheck.scan_file, gcode)
