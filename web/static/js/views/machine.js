@@ -27,6 +27,7 @@ async function ask(title, message, label, destructive = false) {
 }
 
 const ACE_NOTE = 'Der Drucker heizt die Düse selbst auf, zieht altes Filament zurück und führt das neue durch den Schlauch. Das dauert einige Minuten. Düse und Bett nicht anfassen.';
+const planned = (st, head) => (st.plans ?? []).some((p) => p.kind === 'loadHead' && p.head === head);
 
 export function filamentPanel(printer, st) {
   const caps = st.capabilities?.filament;
@@ -48,9 +49,14 @@ export function filamentPanel(printer, st) {
     content.push(h('div', { class: 'subtitle' }, icon('hexgrid'), h('span', null, 'Druckkopf aus dem ACE')),
       ui.segmented(Array.from({ length: n }, (_, k) => ({ value: k, label: label(k) })), head, (v) => { heads.set(printer.id, v); changed(); }, { label: 'Druckkopf' }),
       h('div', { class: 'btn-wrap' },
-        ui.button(`Kopf ${head + 1} laden`, { iconName: 'doc-down', prominent: true, size: 'sub', disabled: locked, onClick: async () => {
-          if (await ask(`Kopf ${head + 1} laden?`, ACE_NOTE, 'Laden')) act.command(printer, { command: 'loadHead', head }, `Kopf ${head + 1} laden`);
-        } }),
+        printing
+          // during a print: queued, the hub loads once the print has finished – never in the quiet night (API.md 23.2)
+          ? ui.button(planned(st, head) ? `Kopf ${head + 1} ist vorgemerkt` : `Kopf ${head + 1} nach dem Druck laden`, {
+            iconName: 'clock', prominent: true, size: 'sub', disabled: busy || planned(st, head),
+            onClick: () => act.command(printer, { command: 'plan', kind: 'loadHead', head }, 'Vormerken') })
+          : ui.button(`Kopf ${head + 1} laden`, { iconName: 'doc-down', prominent: true, size: 'sub', disabled: locked, onClick: async () => {
+            if (await ask(`Kopf ${head + 1} laden?`, ACE_NOTE, 'Laden')) act.command(printer, { command: 'loadHead', head }, `Kopf ${head + 1} laden`);
+          } }),
         ui.button(`Kopf ${head + 1} entladen`, { iconName: 'doc-up', size: 'sub', disabled: locked, onClick: async () => {
           if (await ask(`Kopf ${head + 1} entladen?`, 'Das Filament wird zurück in den ACE gezogen. Der Drucker heizt dabei selbst.', 'Entladen', true)) act.command(printer, { command: 'unloadHead', head }, `Kopf ${head + 1} entladen`);
         } })),

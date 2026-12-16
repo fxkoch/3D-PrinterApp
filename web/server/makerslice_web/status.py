@@ -138,6 +138,9 @@ class MultiACE:
     units: list[AceUnit]
     headSlots: list[AceSlot | None]  # noqa: N815
     swapInProgress: bool  # noqa: N815
+    # Not in the JSON: which ACE box (unit index) feeds head k (multiACE head_source.ace_index), None when unknown –
+    # plans.box_materials needs it to tell the boxes apart.
+    headUnits: list[int | None] = field(default_factory=list)  # noqa: N815
 
     def to_json(self) -> dict:
         return {"mode": self.mode, "isMultiMode": self.mode in ("multi", "head"), "swapInProgress": self.swapInProgress,
@@ -422,6 +425,7 @@ class PrinterStatus:
                                           material, hex_color(sl.get("color")) if material else None))
             units.append(unit)
         heads: list[AceSlot | None] = [None] * 4
+        owners: list[int | None] = [None] * 4
         sources = obj(ace, "head_source") or {}
         for key, src in sources.items():
             if not str(key).isdigit() or not isinstance(src, dict):
@@ -433,11 +437,13 @@ class PrinterStatus:
             sub = nonempty(sval(src, "subtype"))
             heads[head] = AceSlot(int(num(src.get("slot")) or 0), typ is not None,
                                   " ".join(x for x in (typ, sub) if x) or None, hex_color(src.get("color")))
+            if (unit_no := num(src.get("ace_index"))) is not None:
+                owners[head] = int(unit_no)
             if typ is not None:
                 while len(self.filaments) <= head:
                     self.filaments.append(LoadedFilament(False))
                 self.filaments[head] = LoadedFilament(True, nonempty(sval(src, "brand")), typ, sub, hex_color(src.get("color")))
-        self.ace = MultiACE(sval(ace, "mode") or "normal", units, heads, ace.get("swap_in_progress") is True)
+        self.ace = MultiACE(sval(ace, "mode") or "normal", units, heads, ace.get("swap_in_progress") is True, owners)
         if units:
             f = units[0]
             self.filamentBox = FilamentBox(f.temperature, f.humidity, f.drying, f.dryingTarget, f.dryingRemainingMinutes, None)

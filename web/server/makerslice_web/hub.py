@@ -24,6 +24,8 @@ from .preflight import GoodPrints
 from .models import PrinterConnection, check_host, parse_input, require_id
 from .maintenance import Maintenance
 from .filaments import CATALOG, LoadedStore, expected_report, report_of, u1_filament_gcode
+from .plans import MAX_MINUTES, PlanStore, box_materials, ct_text, dry_settings, dry_text, load_text, span_text
+from .power import PowerPrices
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
 from .status import PrinterStatus
 from .store import PrinterStore
@@ -141,6 +143,8 @@ class Runtime:
             "loaded": self.hub.loaded.get(self.conn.id),     # per head: brand filament {id, vendor, product, …} | None
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
+            "plans": self.hub.plans_json(self),             # API.md 23.2: [{id, kind, at, afterPrint, text, …}]
+            "power": self.hub.power.summary(),              # API.md 23.1: {now, cheapest} | None
         }
 
     def emit(self) -> None:
@@ -199,11 +203,13 @@ class Runtime:
                 self._received(new)
                 await self.hub.enforce_quiet(self)
                 await self.hub.enforce_replenish(self)
+                await self.hub.run_plans(self)
             await self._collect_events()
             self.emit()
             self.hub.notify(self, "status" if self.online else "failed")
 
     def _failed(self, message: str) -> None:
+        self.hub.forget_boxes(self.conn.id)              # the ACE was not looked at: the next look only records
         if self.offline_since is None and self.had_success:
             self.offline_since = time.time()
         if self.error is None:
@@ -232,6 +238,8 @@ class Runtime:
             self.hub.loaded.sync(self.conn.id, self.conn.model, new)
         self.updated_at = time.time()
         if old is not None and old.state != new.state:
+            if old.is_active and not new.is_active:
+                self.hub.print_ended(self, new.state)    # a head load planned for after this print follows how it ended
             msg = {
                 "error": ("error", "Druckfehler" + (f": {new.stateMessage}" if new.stateMessage else "")),
                 "complete": ("info", f"Druck fertig: {new.fileName or ''}"),
@@ -460,7 +468,15 @@ class PrinterHub:
         # at its end, so the poll loop sets the normal tempo (and cover fan) right after it
         self._speed_back: dict[str, dict] = {}
         self.now = datetime.now                     # local time of netzpi (tests set their own)
+        self.mono = time.monotonic                  # debounce of new spools: immune to clock steps (tests set it)
         self._replenish_set: dict[str, float] = {}
+        # Geplante Aktionen (API.md 23): ACE drying at the cheapest spot price, loading a head after the print; the
+        # spot prices of DE-LU (power.py, fetched only when app.py starts it). Both on self.clock = self.now.
+        self.plans = PlanStore(store.path.parent / "plans.json")
+        self.power = PowerPrices(store.path.parent / "power_prices.json", clock=self.clock)
+        self._ace_armed: set[tuple[str, str]] = set()   # (printer, box) observed since this start without a gap
+        self._running: set[str] = set()                 # plans whose command runs in this process
+        self._too_hot: dict[tuple[str, int], dict] = {}  # (printer, box) drying hotter than a new spool takes
         # Start options per printer (Snapmaker U1, like the printer's own print dialog): calibrate the flow (pressure
         # advance) and the vibration compensation before the print, timelapse. start_prefs.json in the state dir.
         self.start_prefs_path = store.path.parent / "start_prefs.json"
@@ -547,6 +563,7 @@ class PrinterHub:
         return rt
 
     async def close(self) -> None:
+        await self.power.stop()
         for rt in list(self.runtimes.values()):
             await rt.stop()
         self.runtimes.clear()
@@ -602,6 +619,7 @@ class PrinterHub:
         self._refuse_while_running(rt, "Entfernen")
         self.store.remove(pid)
         del self.runtimes[pid]
+        self.plans.forget(pid)
         await rt.stop()
         self.notify(rt, "removed")
         self.eventlog.add("info", f"Drucker entfernt: {rt.conn.name}", "MakerSlice", pid)
@@ -983,6 +1001,379 @@ class PrinterHub:
         except PrinterError as e:
             log.warning("Nachladen %s: %s", rt.conn.name, e)
 
+    # --- Geplante Aktionen (API.md 23) --------------------------------------------------------------------------------
+    # A refusal with one of these codes passes (print running, printer busy, upload on its way, offline): try again at
+    # the next poll. Any other refusal drops the plan with its reason.
+    PLAN_WAIT = frozenset({"not_allowed_now", "printer_working", "upload_running", "command_running", "unreachable"})
+    DRY_LEAD = 600                  # a new spool dries at the earliest 10 min later …
+    DRY_HORIZON = 20 * 3600         # … and is done within 20 h
+    DRY_LATE = 1800                 # a dry plan held up longer than this (print, offline) looks for the cheapest start again
+    DRY_GIVE_UP = 24 * 3600         # box not reported for a day after the planned start: dropped
+    PLAN_TRIES = 3                  # a planned command that failed this often is dropped …
+    PLAN_RETRY = 300                # … before that it is tried again 5 min after the failure
+    LOAD_KEEP = 24 * 3600           # a load after a print: dropped 24 h after the print ended …
+    LOAD_UNSEEN = 48 * 3600         # … or 48 h after it was planned when no end was seen
+    DRY_STALE = 36 * 3600            # an automatic dry plan older than this is dropped, not run days later
+    EMPTY_SETTLE = 20.0             # new spool: the slot read empty on 2+ observable polls at least this far apart
+
+    def clock(self) -> float:
+        """Epoch seconds of self.now() – one clock for the night window, the plans and the prices (tests set hub.now)."""
+        return self.now().timestamp()
+
+    @staticmethod
+    def _what(p: dict) -> str:
+        return (f"Geplantes Trocknen (ACE {p['unit'] + 1})" if p["kind"] == "dry"
+                else f"Geplantes Laden von Kopf {p['head'] + 1}")
+
+    @staticmethod
+    def _plan_busy(rt: Runtime) -> bool:
+        return rt.command_lock.locked() or getattr(rt, "long_task", None) is not None
+
+    def plans_json(self, rt: Runtime) -> list[dict]:
+        """PrinterState.plans: [{id, kind, at, afterPrint, text}] (+ unit of a dry plan, head of a load)."""
+        now, s = self.clock(), rt.status
+        active = s is not None and s.state in ("printing", "paused")
+        night = self.night.get(rt.conn.id)
+        out = []
+        for p in self.plans.of(rt.conn.id):
+            running = bool(p.get("running"))
+            if p["kind"] == "dry":
+                text = dry_text(p, now) + (" – läuft" if running else
+                                           " – startet nach dem Druck" if active and p["at"] <= now else "")
+                out.append({"id": p["id"], "kind": "dry", "at": p["at"], "afterPrint": False, "unit": p["unit"], "text": text})
+            else:
+                when = ("läuft" if running else "nach dem Druck" if active or (s is None and p.get("afterPrint"))
+                        else f"nach der Nachtruhe ({night['to']})" if night and in_night(night, self.now()) else "gleich")
+                out.append({"id": p["id"], "kind": "loadHead", "at": None, "afterPrint": bool(p.get("afterPrint")),
+                            "head": p["head"], "text": f"{load_text(p)} – {when}"})
+        return out
+
+    async def run_plans(self, rt: Runtime) -> None:
+        """After every status: notice new spools in the ACE (a dry plan, or a cooler drying when the box already dries)
+        and start what is due. Never raises."""
+        if rt.status is None:
+            return
+        pid = rt.conn.id
+        try:
+            for unit, slots in self._watch_spools(rt):
+                await self._auto_dry(rt, unit, slots)
+            for key in [k for k in self._too_hot if k[0] == pid]:
+                if self._plan_busy(rt):
+                    return
+                await self._step_cool(rt, key[1])
+            for p in list(self.plans.of(pid)):
+                if self._plan_busy(rt):
+                    return                  # never next to a running command; at most one start per poll
+                if p.get("running"):
+                    if p["id"] not in self._running:
+                        # started, then cut off (MakerSlice restarted): whether it worked is unknown – not again by itself
+                        self._plan_done(rt, p, f"{self._what(p)} entfällt: unterbrochen, Ergebnis unbekannt "
+                                               "(MakerSlice wurde neu gestartet)")
+                    continue
+                await (self._step_dry(rt, p) if p["kind"] == "dry" else self._step_load(rt, p))
+        except Exception:  # noqa: BLE001 – a plan never breaks polling
+            log.exception("Geplante Aktionen %s", rt.conn.name)
+
+    def _plan_done(self, rt: Runtime, p: dict, text: str) -> None:
+        """Dropped: out of the list and into the log."""
+        self.plans.remove(rt.conn.id, p["id"])
+        self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
+        rt.emit()
+
+    def _plan_started(self, rt: Runtime, p: dict, text: str) -> None:
+        """Its command runs: the plan stays (marked) until the command has ended – _plan_result."""
+        p["running"] = self.clock()
+        self._running.add(p["id"])
+        self.plans.save()
+        self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
+        rt.emit()
+
+    def _plan_result(self, rt: Runtime, plan_id: str) -> Callable:
+        """_run_long reports how the planned command ended: done → the plan goes; failed → tried again in 5 min, after
+        the third failure dropped with the reason; stopped or cut off → left marked (Stopp drops it itself, after a
+        restart run_plans drops it as unknown)."""
+        pid = rt.conn.id
+
+        def done(err: BaseException | None) -> None:
+            self._running.discard(plan_id)
+            p = self.plans.find(pid, plan_id)
+            if p is None or isinstance(err, asyncio.CancelledError):
+                return                      # cancelled meanwhile (planCancel, Stopp) or cut off
+            p.pop("running", None)
+            if err is None:
+                self.plans.remove(pid, plan_id)
+                rt.emit()
+                return
+            p["fails"] = int(p.get("fails") or 0) + 1
+            if p["fails"] >= self.PLAN_TRIES:
+                self._plan_done(rt, p, f"{self._what(p)} entfällt nach {p['fails']} Fehlversuchen: {err}")
+                return
+            p["retryAt"] = self.clock() + self.PLAN_RETRY
+            self.plans.save()
+            self.eventlog.add("warning", f"{self._what(p)}: Versuch {p['fails']} von {self.PLAN_TRIES} fehlgeschlagen "
+                                         f"({err}) – nächster Versuch in {self.PLAN_RETRY // 60} min", rt.conn.name, pid)
+            rt.emit()
+        return done
+
+    async def _launch(self, rt: Runtime, body: dict, done: Callable | None = None) -> tuple[str, str | None]:
+        """A planned command through the checks of POST …/command (_plan → machine_ops, _guard_busy), then run like a
+        long command: under the command lock but detached, so this poll never waits for the printer; `done(error)`
+        when it has ended (None = it worked). ("started" | "wait" | "drop", reason)."""
+        if rt.command_lock.locked():
+            return "wait", None
+        try:
+            title, text, action = self._plan(rt, body)
+            self._guard_busy(rt, body["command"])
+        except ApiError as e:
+            return ("wait" if e.code in self.PLAN_WAIT else "drop"), e.message
+        timeout = machine_ops.LONG.get(body["command"], COMMAND_TIMEOUT)
+        await rt.command_lock.acquire()     # free (checked above, nothing awaited since): returns at once
+        rt.last_command = (body["command"], time.time())
+        rt.busy = title
+        task = asyncio.create_task(self._run_long(rt, title, text, action, timeout, done))
+        if timeout > COMMAND_TIMEOUT:
+            rt.long_task = task             # minutes (ACE load): the page offers "Stopp"
+        self._long_tasks.add(task)
+        task.add_done_callback(self._long_tasks.discard)
+        rt.emit()
+        return "started", None
+
+    async def _step_dry(self, rt: Runtime, p: dict) -> None:
+        now, s, pid = self.clock(), rt.status, rt.conn.id
+        what = self._what(p)
+        # the ACE's report counts only while Klipper is ready – else as if the box did not report (wait)
+        ready = getattr(s, "klippyState", None) in (None, "ready")
+        units = s.ace.units if ready and s.ace is not None else []
+        unit = next((u for u in units if u.index == p["unit"] and u.connected), None)
+        if unit is not None and unit.drying:
+            # dried meanwhile (by hand, from the display) or already drying at its start: no second round
+            self._plan_done(rt, p, f"{what} entfällt: die Box trocknet schon")
+            return
+        if p.get("auto") and now - (p.get("created") or now) > self.DRY_STALE:
+            self._plan_done(rt, p, f"{what} entfällt: vor über 36 h geplant (Drucker war aus) – bei Bedarf von Hand trocknen")
+            return
+        if p["at"] > now or (p.get("retryAt") or 0) > now:
+            return
+        if unit is None:
+            if now > p["at"] + self.DRY_GIVE_UP:
+                self._plan_done(rt, p, f"{what} entfällt: die Box meldet sich seit 24 h nicht")
+            return
+        mats = box_materials(s, unit)
+        if not mats:
+            self._plan_done(rt, p, f"{what} entfällt: keine Spule mehr in der Box")
+            return
+        if s.state in ("printing", "paused") or self.print_upload_pending(pid):
+            return                          # machine_ops refuses during a print, and an upload is about to start one
+        if now > p["at"] + self.DRY_LATE:
+            # held up (a print, offline): the cheapest start from now on instead of whatever hour it is now
+            w = self.power.cheapest_window(p["minutes"], now, now + self.DRY_HORIZON)
+            if w is not None and w[0] > now + 900:
+                p["at"], p["avg"] = w
+                self.plans.save()
+                self.eventlog.add("info", f"{what} verschoben: {dry_text(p, now)}", rt.conn.name, pid)
+                rt.emit()
+                return
+        # the box may hold other spools by now: never hotter than every one of them takes
+        temp, minutes = dry_settings(mats, machine_ops.dry_max(unit))
+        if temp < p["temp"]:
+            minutes = max(p["minutes"], minutes)
+        else:
+            temp, minutes = p["temp"], p["minutes"]
+        result, why = await self._launch(rt, {"command": "aceDry", "unit": p["unit"], "on": True,
+                                              "temperature": temp, "minutes": minutes}, self._plan_result(rt, p["id"]))
+        if result == "started":
+            cheap = f" (günstigster Strom, Ø {ct_text(p['avg'])} ct/kWh)" if p.get("avg") is not None else ""
+            self._plan_started(rt, p, f"{what} startet: {temp} °C · {span_text(minutes)}{cheap}")
+        elif result == "drop":
+            self._plan_done(rt, p, f"{what} entfällt: {why}")
+
+    def print_ended(self, rt: Runtime, state: str) -> None:
+        """Runtime._received saw a print end (active → `state`): the loads planned for after it remember how it ended,
+        _step_load decides by that (API.md 23.2)."""
+        plans = [p for p in self.plans.of(rt.conn.id) if p["kind"] == "loadHead" and p.get("afterPrint")]
+        for p in plans:
+            p["ended"] = {"state": state, "at": self.clock(), "file": getattr(rt.status, "fileName", None)}
+        if plans:
+            self.plans.save()
+
+    async def _step_load(self, rt: Runtime, p: dict) -> None:
+        s, pid, now = rt.status, rt.conn.id, self.clock()
+        what = self._what(p)
+        ended = p.get("ended") if isinstance(p.get("ended"), dict) else None
+        if ended is None and now - (p.get("created") or now) > self.LOAD_UNSEEN:
+            self._plan_done(rt, p, f"{what} entfällt: seit 48 h geplant, "
+                                   + ("kein Druckende gesehen" if p.get("afterPrint") else "nicht ausführbar"))
+            return
+        if ended is not None and now - ended["at"] > self.LOAD_KEEP:
+            self._plan_done(rt, p, f"{what} entfällt: 24 h nach dem Druckende nicht geladen")
+            return
+        if s.state in ("printing", "paused"):
+            if not p.get("afterPrint") or ended is not None:
+                p["afterPrint"] = True          # a print started in between: wait for its end like any other
+                p.pop("ended", None)
+                self.plans.save()
+            return
+        if p.get("afterPrint"):
+            # only a print the hub saw finish as „Fertig“ – everything else may have left the head in any state
+            end = ended["state"] if ended is not None else None
+            reason = (None if end == "complete" else "Druckende nicht gesehen" if end is None
+                      else "der Druck wurde abgebrochen" if end == "cancelled"
+                      else "der Druck endete mit einem Fehler" if end == "error"
+                      else f"der Druck endete nicht mit „Fertig“ (Status: {constants.JOB_STATES.get(end, end)})")
+            if reason is None and (s.state != "complete" or (ended.get("file") and s.fileName != ended.get("file"))):
+                # since that end the printer restarted or ran another print the hub did not see: unknown state
+                reason = "seit dem Druckende lief ein anderer Druck oder der Drucker startete neu"
+            if reason is not None:
+                self._plan_done(rt, p, f"{what} entfällt: {reason}")
+                return
+        elif s.state == "unknown":
+            return
+        if (p.get("retryAt") or 0) > now or getattr(s, "klippyState", None) not in (None, "ready"):
+            return
+        night = self.night.get(pid)
+        if night and in_night(night, self.now()):
+            return                              # loading heats, purges and cuts – not in the quiet night
+        result, why = await self._launch(rt, {"command": "loadHead", "head": p["head"]}, self._plan_result(rt, p["id"]))
+        if result == "started":
+            self._plan_started(rt, p, f"{what}: startet jetzt" + (" (Druck fertig)" if p.get("afterPrint") else ""))
+        elif result == "drop":
+            self._plan_done(rt, p, f"{what} entfällt: {why}")
+
+    def _drop_after_stop(self, rt: Runtime) -> None:
+        """„Stopp“ (emergency stop, firmware restart): no planned load, and no drying that is due, starts by itself
+        afterwards. Dry plans for later stay."""
+        now = self.clock()
+        for p in list(self.plans.of(rt.conn.id)):
+            if p["kind"] == "loadHead" or p["at"] <= now:
+                self._plan_done(rt, p, f"{self._what(p)} entfällt: „Stopp“ wurde gedrückt")
+
+    def forget_boxes(self, pid: str) -> None:
+        """The ACE of this printer could not be looked at on a poll (offline, Klipper not ready, no ACE, a swap): its
+        boxes start again with a first look that only records (API.md 23.3)."""
+        self._ace_armed = {a for a in self._ace_armed if a[0] != pid}
+        if self.plans.presence.pop(pid, None):
+            self.plans.save()
+
+    def _watch_spools(self, rt: Runtime) -> list[tuple]:
+        """A slot that read empty on at least two observable polls 20 s apart and then holds a spool = a new spool →
+        [(box, [slot, …])] for _auto_dry (the user's standing wish, 16.12.2026 – the only heating MakerSlice starts by
+        itself, so it must not fire on a blip).
+        - Not observable (forgets the box: the next look only records): Klipper not ready, no ACE, a swap, a box not
+          connected or without slots – and a failed poll (Runtime._failed). Also the first look after a start.
+        - Skipped (nothing recorded, a real insertion is only noticed later): a command of the hub runs, or Klipper
+          works through something (touchscreen macro, a print: idle_timeout "Printing") – slots may read empty then."""
+        s, pid = rt.status, rt.conn.id
+        ace = getattr(s, "ace", None)
+        if ace is None or ace.swapInProgress or getattr(s, "klippyState", None) != "ready":
+            self.forget_boxes(pid)
+            return []
+        if self._plan_busy(rt) or getattr(s, "klipperBusy", False):
+            return []
+        now = self.clock()
+        seen = self.plans.presence.setdefault(pid, {})
+        units = {str(u.index): u for u in ace.units}
+        new, dirty = [], False
+        for key in [k for k in seen if k not in units]:
+            del seen[key]
+            dirty = True
+        self._ace_armed = {a for a in self._ace_armed if a[0] != pid or a[1] in units}
+        for key, u in units.items():
+            if not u.connected or not u.slots:
+                self._ace_armed.discard((pid, key))
+                dirty |= seen.pop(key, None) is not None
+                continue
+            first = (pid, key) not in self._ace_armed
+            self._ace_armed.add((pid, key))
+            box = {} if first else seen.get(key, {})        # a record from before counts for nothing
+            fresh, slots = {}, []
+            for sl in u.slots:
+                k, old = str(sl.index), box.get(str(sl.index))
+                if sl.present:
+                    if old is not None and old["state"] == "settled":
+                        slots.append(sl.index)
+                    fresh[k] = {"state": "present"}
+                elif old is None or old["state"] == "present":
+                    fresh[k] = {"state": "empty", "since": now, "mono": self.mono()}
+                elif old["state"] == "empty" and now - old["since"] >= self.EMPTY_SETTLE \
+                        and self.mono() - old.get("mono", self.mono()) >= self.EMPTY_SETTLE:
+                    fresh[k] = {"state": "settled", "since": old["since"], "mono": old.get("mono")}
+                else:
+                    fresh[k] = old
+            if fresh != seen.get(key):
+                seen[key] = fresh
+                dirty = True
+            if slots:
+                new.append((u, slots))
+        if dirty:
+            self.plans.save()
+        return new
+
+    async def _auto_dry(self, rt: Runtime, unit, slots: list[int]) -> None:
+        """One dry plan for a box with a new spool, at the cheapest window of the next 20 h (API.md 23.3). A box that
+        already dries hotter than the spools in it take is cooled down instead (_step_cool)."""
+        s, pid = rt.status, rt.conn.id
+        if not (machine_ops.capabilities(rt.conn, s)["filament"] or {}).get("aceDry"):
+            return
+        names = [sl.material for sl in unit.slots if sl.index in slots and sl.material]
+        where = f"ACE {unit.index + 1}, Fach {', '.join(str(i + 1) for i in slots)}" + (f" ({', '.join(names)})" if names else "")
+        temp, minutes = dry_settings(box_materials(s, unit), machine_ops.dry_max(unit))
+        if unit.drying:
+            if unit.dryingTarget is not None and unit.dryingTarget > temp:
+                self.eventlog.add("warning", f"Neue Spule in {where} – die Box trocknet mit {unit.dryingTarget:g} °C, "
+                                             f"die Spulen darin vertragen {temp} °C: Trocknen wird gesenkt",
+                                  rt.conn.name, pid)
+                self._too_hot[(pid, unit.index)] = {"fails": 0, "retryAt": 0.0}
+            else:
+                self.eventlog.add("info", f"Neue Spule in {where} – die Box trocknet schon", rt.conn.name, pid)
+            return
+        if any(p["kind"] == "dry" and p["unit"] == unit.index for p in self.plans.of(pid)):
+            return                              # one plan per box – it looks at all spools again when it starts
+        now = self.clock()
+        w = self.power.cheapest_window(minutes, now + self.DRY_LEAD, now + self.DRY_HORIZON)
+        at, avg = w if w is not None else (int(now + self.DRY_LEAD), None)
+        p = self.plans.add(pid, {"kind": "dry", "unit": unit.index, "temp": temp, "minutes": minutes, "at": at,
+                                 "avg": avg, "afterPrint": False, "auto": True, "created": now})
+        self.eventlog.add("info", f"Neue Spule in {where} – geplant: {dry_text(p, now)}", rt.conn.name, pid)
+        rt.emit()
+
+    async def _step_cool(self, rt: Runtime, index: int) -> None:
+        """A new spool went into a box that dries hotter than it takes: the rest of that drying at the safe temperature
+        (ACE_DRY through _launch, at least 30 min). Lowering heat needs no wish; it waits like a plan and gives up after
+        3 failures."""
+        s, pid, key = rt.status, rt.conn.id, (rt.conn.id, index)
+        mark = self._too_hot[key]
+        if getattr(s, "klippyState", None) not in (None, "ready") or mark["retryAt"] > self.clock():
+            return
+        unit = next((u for u in (s.ace.units if s.ace is not None else []) if u.index == index and u.connected), None)
+        if unit is None or not unit.drying:
+            self._too_hot.pop(key, None)        # stopped meanwhile: nothing to lower
+            return
+        temp, _ = dry_settings(box_materials(s, unit), machine_ops.dry_max(unit))
+        if unit.dryingTarget is None or unit.dryingTarget <= temp:
+            self._too_hot.pop(key, None)
+            return
+        minutes = max(30, min(MAX_MINUTES, round(unit.dryingRemainingMinutes or 0)))
+        box = f"ACE {index + 1}"
+
+        def done(err: BaseException | None) -> None:
+            if err is None or isinstance(err, asyncio.CancelledError):
+                self._too_hot.pop(key, None)
+                return
+            mark["fails"] += 1
+            mark["retryAt"] = self.clock() + self.PLAN_RETRY
+            if mark["fails"] >= self.PLAN_TRIES:
+                self._too_hot.pop(key, None)
+                self.eventlog.add("warning", f"{box}: Trocknen ließ sich nicht senken ({err}) – bitte am Drucker "
+                                             f"auf {temp} °C stellen", rt.conn.name, pid)
+        result, why = await self._launch(rt, {"command": "aceDry", "unit": index, "on": True, "temperature": temp,
+                                              "minutes": minutes}, done)
+        if result == "started":
+            self.eventlog.add("warning", f"{box}: Trocknen auf {temp} °C gesenkt, noch {span_text(minutes)} "
+                                         "(neue Spule)", rt.conn.name, pid)
+        elif result == "drop":
+            self._too_hot.pop(key, None)
+            self.eventlog.add("warning", f"{box}: Trocknen ließ sich nicht senken: {why}", rt.conn.name, pid)
+
     QUIET_HOOD = 0.3
 
     async def _quiet_hood(self, rt: Runtime) -> None:
@@ -1012,6 +1403,16 @@ class PrinterHub:
             raise invalid("Ungültige Anfrage.", "command")
         if body["command"] == "stop":
             return await self.stop(rt, body)
+        if body["command"] in ("plan", "planCancel"):
+            # bookkeeping only, nothing goes to the printer here: no command lock (a queued load waits for it itself)
+            title, text, action = self._plan(rt, body)
+            await action(rt.driver)
+            self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
+            if body["command"] == "plan":
+                await rt.poll()             # an idle printer outside the night window starts a queued load right away
+            else:
+                rt.emit()                   # planCancel works offline too: no poll that waits for the printer
+            return rt
         if rt.command_lock.locked():
             raise ApiError(409, "command_running", f"Gerade läuft „{rt.busy}“. Zum Abbrechen „Stopp“ antippen."
                            if rt.long_task is not None and rt.busy else "Es läuft schon ein Befehl für diesen Drucker.")
@@ -1049,20 +1450,33 @@ class PrinterHub:
         await rt.poll()
         return rt
 
-    async def _run_long(self, rt: Runtime, title: str, text: str, action: Callable, timeout: float) -> None:
+    async def _run_long(self, rt: Runtime, title: str, text: str, action: Callable, timeout: float,
+                        done: Callable[[BaseException | None], None] | None = None) -> None:
+        """A long or planned command, detached under the command lock. `done(error)` (planned commands): None when it
+        worked, the error when it failed, CancelledError when it was stopped – before the poll that follows."""
+        err: BaseException | None = None
         try:
             await asyncio.wait_for(action(rt.driver), timeout)
             self.eventlog.add("info", text, rt.conn.name, rt.conn.id)
         except (PrinterError, asyncio.TimeoutError) as e:
             err = e if isinstance(e, PrinterError) else PrinterTimeout()
             self.eventlog.add("error", f"{title} fehlgeschlagen: {err}", rt.conn.name, rt.conn.id)
+        except asyncio.CancelledError as e:
+            err = e
+            raise
         except Exception as e:  # noqa: BLE001 – never lose the lock
+            err = e
             log.exception("Befehl %s", title)
             self.eventlog.add("error", f"{title} fehlgeschlagen: {e}", rt.conn.name, rt.conn.id)
         finally:
             rt.busy = None
             rt.long_task = None
             rt.command_lock.release()
+            if done is not None:
+                try:
+                    done(err)
+                except Exception:  # noqa: BLE001 – the lock is free already, the poll below still runs
+                    log.exception("Befehl %s: Ergebnis", title)
             rt.emit()
             with contextlib.suppress(Exception):
                 await rt.poll()
@@ -1098,6 +1512,8 @@ class PrinterHub:
         task, title = rt.long_task, rt.busy
         if task is None and not (s is not None and s.klipperBusy):
             raise ApiError(409, "nothing_running", "Gerade läuft nichts, das gestoppt werden müsste.")
+        # before the task ends: its result must not count as a failure that is tried again (API.md 23.2)
+        self._drop_after_stop(rt)
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1171,7 +1587,7 @@ class PrinterHub:
         cmd = body["command"]
         known = {"pause", "resume", "cancel", "stop", "filament", "setTemperature", "heatersOff", "preheat", "light", "speedMode",
                  "speedPercent", "startFile", "quiet", "quietNight", "startPrefs", "excludeObject", "spool", "maintenance", "defectDetection",
-                 *machine_ops.COMMANDS}
+                 "plan", "planCancel", *machine_ops.COMMANDS}
         if cmd not in known:
             raise invalid("Unbekannter Befehl.", "command")
         if cmd in ("cancel", "heatersOff", "startFile", "excludeObject") and body.get("confirm") is not True:
@@ -1205,6 +1621,18 @@ class PrinterHub:
             async def mark(d: Driver) -> None:
                 self.maintenance.done(rt.conn.id, what, head)
             return "Wartung", text, mark
+        if cmd == "planCancel":
+            # API.md 23.2: a planned action goes (works offline too)
+            p = self.plans.find(rt.conn.id, body.get("id")) if isinstance(body.get("id"), str) else None
+            if p is None:
+                raise not_found("Diese Aktion ist nicht (mehr) geplant.")
+            if p["id"] in self._running:
+                raise ApiError(409, "command_running", "Diese Aktion läuft schon. Zum Abbrechen „Stopp“ antippen.")
+            what = next((x["text"] for x in self.plans_json(rt) if x["id"] == p["id"]), "")
+
+            async def unplan(d: Driver) -> None:
+                self.plans.remove(rt.conn.id, p["id"])
+            return "Geplante Aktion", f"Geplante Aktion abgebrochen: {what}", unplan
         if cmd == "filament":
             return self._plan_filament(rt, body)
         if cmd == "spool":
@@ -1237,6 +1665,28 @@ class PrinterHub:
         caps = rt.driver.capabilities(s)
         if cmd in machine_ops.COMMANDS:
             return machine_ops.plan(rt, body)
+        if cmd == "plan":
+            # API.md 23.2: load a head from the ACE once the running print has finished – idle: right away, but never
+            # in the quiet night window. The load itself goes through machine_ops when it starts (run_plans).
+            if body.get("kind") != "loadHead":
+                raise invalid("Unbekannte Aktion.", "kind")
+            head = body.get("head")
+            if not isinstance(head, int) or isinstance(head, bool) or not 0 <= head <= 3:
+                raise invalid("Ungültiger Druckkopf.", "head")
+            fcaps = machine_ops.capabilities(rt.conn, s)["filament"]
+            if not fcaps or not fcaps.get("aceLoad"):
+                raise ApiError(409, "unsupported", "Der ACE ist an diesem Drucker nicht über multiACE eingerichtet.")
+            active = s.state in ("printing", "paused")
+            night = self.night.get(rt.conn.id)
+            when = ("nach dem Druck" if active else f"nach der Nachtruhe ({night['to']})"
+                    if night and in_night(night, self.now()) else "jetzt")
+            known_plan = any(p["kind"] == "loadHead" and p["head"] == head for p in self.plans.of(rt.conn.id))
+
+            async def queue(d: Driver) -> None:
+                if not known_plan:                  # the same load twice is one plan
+                    self.plans.add(rt.conn.id, {"kind": "loadHead", "head": head, "at": None, "afterPrint": active,
+                                                "created": self.clock()})
+            return "Vormerken", f"Geplant: {load_text({'head': head})} – {when}", queue
         if cmd == "excludeObject":
             # One object of the running print stops, the others go on (Klipper EXCLUDE_OBJECT). Only names the printer
             # itself reported for this print, nothing that is already excluded.

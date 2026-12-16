@@ -48,6 +48,10 @@ class Config:
     # For netzpi's Funnel-Wache: {"v":1,"aktive_zugaenge":n,"zeit":t}, 0644, every TICK and on every change.
     # None (default, local tests) = not written.
     zugang_status: Path | None = None
+    # Day-ahead spot prices DE-LU from api.energy-charts.info (power.py, API.md 23.1). On in operation (load()),
+    # off by default so tests never reach the internet – and always off with dev_user or test_endpoints (ui_e2e and
+    # local dev servers never call the real service).
+    power_prices: bool = False
     # Only with dev_user: base URLs of fake services, {"github": "http://127.0.0.1:28700", …}.
     test_endpoints: dict = field(default_factory=dict)
 
@@ -67,6 +71,9 @@ class Config:
         unknown = set(self.test_endpoints) - set(TEST_ENDPOINT_NAMES)
         if unknown:
             raise ValueError(f"Unbekannte Test-Endpunkte: {', '.join(sorted(unknown))}")
+        if self.power_prices and (self.dev_user is not None or self.test_endpoints):
+            # local tests and dev servers: never api.energy-charts.info, whatever the environment says
+            object.__setattr__(self, "power_prices", False)
         if self.test_endpoints and self.dev_user is None:
             # Never in operation: the endpoints would redirect GitHub/Bambu traffic (and tokens) elsewhere.
             object.__setattr__(self, "test_endpoints", {})
@@ -149,6 +156,8 @@ def load(argv: list[str] | None = None, env: dict | None = None) -> Config:
     ap.add_argument("--guest-port", type=int, default=_env_int(env, "MAKERSLICE_GUEST_PORT", 8097))
     ap.add_argument("--guest-funnel-state", default=env.get("MAKERSLICE_GUEST_FUNNEL_STATE", "/run/makerslice-guest-funnel/state"))
     ap.add_argument("--zugang-status", default=env.get("MAKERSLICE_ZUGANG_STATUS", ""))
+    ap.add_argument("--power-prices", default=env.get("MAKERSLICE_POWER_PRICES", "1"),
+                    help="Börsenstrompreise (Energy-Charts) abrufen: 1 = ja, 0 = nein (mit --dev-user immer aus)")
     ap.add_argument("--dev-user", default=None, help="NUR lokale Tests: Login, wenn der Tailscale-Kopf fehlt")
     ap.add_argument("--allow-loopback-printers", action="store_true", help="NUR lokale Tests: Simulatoren auf 127.0.0.1")
     ap.add_argument("--test-endpoints", default=None, help="NUR mit --dev-user: JSON mit Basis-URLs der Attrappen")
@@ -174,6 +183,7 @@ def load(argv: list[str] | None = None, env: dict | None = None) -> Config:
             spool_dir=Path(a.spool_dir), funnel_state=Path(a.funnel_state), cloud_repo=a.cloud_repo,
             guest_port=a.guest_port, guest_funnel_state=Path(a.guest_funnel_state),
             zugang_status=Path(a.zugang_status) if a.zugang_status else None,
+            power_prices=str(a.power_prices).strip().lower() not in ("0", "", "no", "nein", "false", "off"),
             test_endpoints=endpoints,
         )
     except ValueError as e:

@@ -815,7 +815,7 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
 | Regel | Wert |
 |---|---|
 | Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
-| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com` |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1) |
 | Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
 | Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
 | Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
@@ -1780,3 +1780,133 @@ Wünsche vom 16.12.2026:
   Leise-Modus selbst eingeschaltet hat. Ein nachts von Hand gewählter Modus bleibt.
 - Läuft beim Umschalten gerade ein fester Abschnitt (22.1), stellt der Hub das Tempo direkt nach dem Abschnitt um.
 - Die Seite zeigt beim Leise-Modus den Schalter „Nachts automatisch ganz leise“ mit „von“ und „bis“.
+
+## 23. Strompreis und geplante Aktionen
+
+Ziel: Heizen, das MakerSlice selbst plant, in die billigsten Stunden des dynamischen Tarifs (Tibber, folgt dem
+Börsenpreis) legen – ohne Einstellung.
+
+Wünsche vom 16.12.2026:
+- „Aktiviere auch gerne den Trockner fürs Filament wenn der Strom günstig ist und neues Filament eingesetzt wurde.
+  Orientiere dich an der Strombörse …“
+- „… auf meine Stromtarif optimiert drucken.“
+- „Slot 1 ist beladen. Kannst du im Anschluss des Druckes dann laden.“
+
+### 23.1 Börsenstrompreis (`power.py`)
+
+- **Quelle:** `GET https://api.energy-charts.info/price?bzn=DE-LU&start=<Tag>&end=<Tag>` (Fraunhofer ISE, ohne
+  Schlüssel) über `outbound.py` (13.3). Gesendet werden nur die Gebotszone und die Tage, nie Nutzerdaten.
+- **Antwort:** `unix_seconds[]` und `price[]` in EUR/MWh im 15-Minuten-Raster. Stundenwerte gelten für ihre vier
+  Viertelstunden, `null` wird übersprungen. ct/kWh = EUR/MWh ÷ 10, ohne Netzentgelte, Steuern und Tibber-Aufschlag.
+- **Abruf:** etwa alle 3 h, nach einem Fehler alle 30 min. Ab 13:20 alle 15 min, bis der Folgetag da ist (EPEX
+  veröffentlicht gegen 13 Uhr). Ein Fehler steht einmal im Journal, die alten Preise bleiben.
+- **Gehalten** von jetzt − 1 h bis jetzt + 36 h: im Speicher und in `power_prices.json` im Zustandsordner.
+- **Schalter** `MAKERSLICE_POWER_PRICES` / `--power-prices` (Vorgabe `1`). `Config` ohne `load()` (Tests): aus. Mit
+  `--dev-user` oder Test-Endpunkten (`ui_e2e`, lokale Dev-Server) immer aus, auch wenn der Schalter `1` sagt.
+- `cheapest_window(minutes, earliest, latest)`: Start im 15-Minuten-Raster ab `earliest`, Ende bis `latest`, nur über
+  lückenlose Preise. Ergebnis: (Start, Ø ct/kWh) oder nichts.
+- `PrinterState.power` = `{"now": 15.1, "cheapest": {"from": "00:00", "to": "04:00", "start": 1765926000, "avg": 11.0}}`:
+  Preis der laufenden Viertelstunde und der günstigste 4-h-Block der nächsten 24 h. `now` und `cheapest` einzeln
+  `null`, ohne Preise das ganze Feld.
+
+### 23.2 Geplante Aktionen (`plans.py`, `hub.run_plans`)
+
+- Je Drucker in `plans.json` im Zustandsordner, übersteht Neustarts. Die Abfrage startet sie nach jedem erfolgreichen
+  Status (nach `enforce_quiet`/`enforce_replenish`): höchstens eine je Abfrage und nie neben einem laufenden Befehl.
+- Beide Arten warten, solange `klippyState` weder `ready` noch leer ist.
+- Gestartet wird über denselben Weg wie `POST …/command` (`_plan` → `machine_ops`, `_guard_busy`), abgelöst unter der
+  Befehlssperre wie ein langer Befehl. Weigert er sich mit `not_allowed_now`, `printer_working`, `upload_running`,
+  `command_running` oder `unreachable`, wartet der Plan. Jede andere Weigerung streicht ihn.
+- **Bis der Befehl fertig ist**, bleibt der Plan in der Liste (`text` endet auf „läuft“, `planCancel` → `409
+  command_running`, abbrechen geht mit „Stopp“). Klappt der Befehl, fällt der Plan weg.
+- **Schlägt der Befehl fehl** (Fehler oder Zeitüberschreitung des Druckers), bleibt der Plan und wird frühestens 5 min
+  später neu versucht. Nach dem dritten Fehlschlag wird er gestrichen. Das gilt für `dry` und `loadHead`.
+- Lief der Befehl noch, als MakerSlice neu startete, ist das Ergebnis unbekannt: Der Plan wird gestrichen und nicht
+  wiederholt.
+- **„Stopp“** (`{"command": "stop", "confirm": true}`: Not-Aus und Neustart der Drucker-Software) streicht vorher alle
+  `loadHead`-Pläne des Druckers, auch einen laufenden, und jeden `dry`-Plan, dessen `at` erreicht ist. `dry`-Pläne für
+  später bleiben.
+- Jede gestartete, fehlgeschlagene oder gestrichene Aktion steht mit Grund im Protokoll.
+
+**`dry`** (ab `at`): `aceDry` der Box.
+- Entfällt sofort, wenn die Box schon trocknet – auch vor `at`.
+- Entfällt, wenn ab `at` keine Spule mehr in der Box ist.
+- Meldet sich die Box nicht (nicht verbunden, kein ACE, Klipper nicht bereit), wartet der Plan. Ist das 24 h nach
+  `at` noch so, wird er gestrichen.
+- Wartet während eines Drucks und solange eine Datei zum Drucken an diesen Drucker unterwegs ist. Der Knopf
+  „Trocknen“ wartet darauf nicht.
+- Mehr als 30 min zu spät: neuer günstigster Start der nächsten 20 h, wenn er mehr als 15 min später liegt.
+- Beim Start nie heißer, als jede Spule in der Box verträgt (23.3).
+
+**`loadHead`** (nach dem Druck): `loadHead` (`ACE_LOAD_HEAD`), nie im Nachtfenster (22.2).
+- Runtime merkt sich das Ende jedes Drucks (`printing`/`paused` → etwas anderes) an den `loadHead`-Plänen „nach dem
+  Druck“: `ended = {"state", "at"}` in `plans.json`. Beginnt vorher ein neuer Druck, gilt dessen Ende.
+- Geladen wird nur nach einem gesehenen Ende `complete`. Gestrichen wird der Plan bei `cancelled`, `error`, einem
+  Sprung auf `standby` oder `unknown` und wenn kein Ende gesehen wurde („Druckende nicht gesehen“: nach einem
+  Neustart von MakerSlice steht der Drucker schon still).
+- Gestrichen 24 h nach dem gesehenen Ende, falls bis dahin nicht geladen, und 48 h nach dem Planen, wenn kein Ende
+  gesehen wurde (auch ein Plan ohne Druck, der so lange nicht starten konnte).
+- Ein Plan, der ohne Druck entstand (sofort oder nach dem Nachtfenster), wird zum Plan „nach dem Druck“, sobald einer
+  läuft.
+
+Befehle (`POST /api/printers/{id}/command`, ohne Befehlssperre – nur Buchhaltung):
+- `{"command": "plan", "kind": "loadHead", "head": 0..3}`: Kopf nach dem laufenden Druck laden. Ohne Druck sofort,
+  nachts nach dem Nachtfenster. Derselbe Kopf zweimal ergibt einen Plan. Ohne multiACE `409 unsupported`.
+- `{"command": "planCancel", "id": "…"}`: streicht den Plan; unbekannte `id` → `404`, ein laufender → `409
+  command_running`. Geht auch offline, ohne den Drucker abzufragen. Die Seite zeigt die Pläne deshalb auch im Block
+  „Nicht erreichbar“.
+
+`PrinterState.plans`:
+
+```json
+[ { "id": "3f9c0a1b", "kind": "dry", "at": 1765922400, "afterPrint": false, "unit": 0,
+    "text": "Trocknen 45 °C · 9 h ab 23:00 (günstigster Strom, Ø 11,5 ct/kWh)" },
+  { "id": "8d02e4c7", "kind": "loadHead", "at": null, "afterPrint": true, "head": 0,
+    "text": "Kopf 1 aus dem ACE laden – nach dem Druck" } ]
+```
+
+### 23.3 Neue Spule → Trocknen
+
+- **Auslöser:** Ein Fach einer ACE-Box war bei mindestens zwei beobachtbaren Abfragen hintereinander leer, die
+  mindestens 20 s auseinander liegen, und ist jetzt belegt (`status.ace.units[].slots[].present`). Dann gibt es einen
+  `dry`-Plan für diese Box. Das ist die stehende Erlaubnis des Nutzers und das einzige Heizen, das MakerSlice von selbst
+  plant – darum darf es nicht auf einen kurzen Aussetzer reagieren.
+- **Beobachtbar** ist eine Box bei einer Abfrage, wenn die Abfrage klappt, `klippyState` `ready` ist, der Drucker einen
+  ACE meldet, kein Wechsel läuft (`swapInProgress`) und die Box verbunden ist und Fächer meldet. Fehlt eins davon,
+  vergisst der Hub die Box: Der nächste Blick auf sie merkt nur, die Zählung beginnt neu.
+- **Übersprungen** (nichts gemerkt, nichts vergessen) wird eine Abfrage, solange ein Befehl des Hubs läuft
+  (Befehlssperre oder langer Befehl) oder Klipper etwas abarbeitet (`klipperBusy`: Makro vom Display, ein Druck). Eine
+  echte neue Spule fällt dann erst danach auf.
+- **Gemerkt** wird je Fach `present`, `empty` (seit wann) oder `settled` (leer wie oben verlangt) in `plans.json` →
+  `presence`, geschrieben nur bei einer Änderung. Nach einem Neustart von MakerSlice zählt das Gemerkte nicht: Der
+  erste Blick auf jede Box merkt nur.
+- **Kein Auslöser** sind außerdem schon belegte Fächer. Gibt es schon einen `dry`-Plan für die Box, kommt kein zweiter.
+- **Box trocknet schon:** kein Plan. Trocknet sie heißer (`dryingTarget`), als die Spulen jetzt darin vertragen (Regeln
+  unten), senkt der Hub sofort: `ACE_DRY` mit der sicheren Temperatur für die Restzeit (`dryingRemainingMinutes`,
+  mindestens 30, höchstens 720 min), auf demselben Weg wie ein Plan. Das steht als Warnung im Protokoll. Senken braucht
+  keine Erlaubnis. Nach drei Fehlschlägen bittet das Protokoll, am Drucker zu senken.
+- **Material je belegtem Fach:** das Material des Fachs, dazu der Filamenttyp des Kopfes, den es speist
+  (`headSlots[k].index`, die Box aus multiACE `head_source.ace_index`). Ein Fach ohne Kopfzuordnung speist im
+  Multi-Modus mit einer Box den Kopf gleicher Nummer, wenn dieser keine andere Quelle hat. Jeder gefundene Name zählt –
+  ein Widerspruch senkt nur die Temperatur. Ohne Namen gilt „unbekannt“.
+- **Temperatur:** die niedrigste über alle Spulen der Box, höchstens 65 °C (ACE 2 Pro, `kind` v2/ace2k), sonst 55 °C.
+- **Dauer:** die längste. Liegt die Temperatur unter der des Materials, 50 % länger; höchstens 720 min.
+
+| | PLA | PETG/PCTG | ASA | ABS | TPU | PA | PC | unbekannt |
+|---|---|---|---|---|---|---|---|---|
+| °C | 45 | 65 | 65 | 65 | 50 | 70 | 70 | 45 |
+| min | 240 | 360 | 240 | 240 | 240 | 480 | 480 | 240 |
+
+- **Start:** `cheapest_window(Dauer, jetzt + 10 min, jetzt + 20 h)`, ohne Preise in 10 min. Beim Start rechnet der Hub
+  mit den Spulen, die dann in der Box liegen, nochmals: nie heißer, als jede von ihnen verträgt.
+- **Seite:** im Material-Block „Börsenstrom jetzt 15,1 ct/kWh · am günstigsten 0:00–4:00 (11,0 ct)“ und jede geplante
+  Aktion mit „Abbrechen“. Unter „Filament & Kalibrierung“ während eines Drucks „Kopf n nach dem Druck laden“.
+
+### 23.4 Zusätzliche Sicherungen (16.12., nach der zweiten Prüfung)
+
+- **Laden nach dem Druck:** Das gemerkte Druckende enthält die Datei. Geladen wird nur, wenn der Drucker beim Start noch
+  „Fertig“ mit derselben Datei meldet. Lief inzwischen ein anderer Druck oder startete der Drucker neu, entfällt der
+  Plan mit Grund.
+- **Neue Spule:** Die 20 s Entprellung zählen zusätzlich mit einer monotonen Uhr. Ein Sprung der Systemuhr nach dem
+  Start von netzpi (NTP) verkürzt sie nicht.
+- **Automatisches Trocknen:** Ein Plan, der älter als 36 h ist (Drucker war aus), entfällt, statt Tage später zu heizen.

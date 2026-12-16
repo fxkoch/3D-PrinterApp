@@ -28,7 +28,8 @@ log = logging.getLogger("makerslice.outbound")
 
 USER_AGENT = "MakerSlice-Web/0.2"
 API_HOSTS = frozenset({"makerworld.com", "api.bambulab.com", "bambulab.com", "api.printables.com",
-                       "files.printables.com", "api.github.com"})
+                       "files.printables.com", "api.github.com",
+                       "api.energy-charts.info"})        # spot prices DE-LU (power.py), no key, no user data
 IMAGE_HOSTS = frozenset({"makerworld.bblmw.com", "public-cdn.bblmw.com", "media.printables.com"})
 JSON_LIMIT = 4 * 1024 * 1024
 IMAGE_LIMIT = 1536 * 1024

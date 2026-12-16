@@ -25,6 +25,7 @@ from .hub import HUB, PrinterHub
 from .hub import setup as hub_routes
 from .sse import EventHub
 from .outbound import Outbound
+from .power import outbound_fetch
 from .store import PrinterStore
 from .uploads import UPLOADS, UploadManager
 from .uploads import setup as upload_routes
@@ -185,6 +186,8 @@ async def _services_ctx(app: web.Application):
     app[EVENTLOG], app[HUB], app[UPLOADS] = eventlog, hub, uploads
     outbound = Outbound(cfg.test_endpoints)
     app[OUTBOUND], app[VAULT] = outbound, Vault(cfg.state_dir)
+    if cfg.power_prices:
+        hub.power.start(outbound_fetch(outbound))      # spot prices for the plans (API.md 23.1); stopped in hub.close()
 
     def counted(n: int) -> None:
         if n:

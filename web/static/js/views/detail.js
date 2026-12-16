@@ -81,7 +81,9 @@ function offlinePanel(printer, st) {
   return ui.panel('Nicht erreichbar', 'wifi-excl',
     st.error && h('p', { class: 't-callout secondary' }, st.error),
     h('p', { class: 't-caption secondary' }, hint),
-    h('div', null, ui.button('Erneut versuchen', { onClick: () => act.refresh(printer) })));
+    h('div', null, ui.button('Erneut versuchen', { onClick: () => act.refresh(printer) })),
+    // planned actions can be cancelled while the printer is off (planCancel works offline, API.md 23.2)
+    (st.plans ?? []).length ? plansContent(printer, { ...st, power: null }) : null);
 }
 
 // ---------- job ----------
@@ -245,7 +247,32 @@ function materialPanel(printer, s0) {
       ui.metric('thermo', 'Box', box.temperature != null ? fmt.temp(box.temperature) : null),
       ui.metric('sun', 'Trocknen', box.drying ? `${box.dryingRemainingMinutes ?? 0} min` : 'aus')));
   }
+  content.push(plansContent(printer, s0));
   return ui.panel(materialTitle(printer, s), 'hexgrid', content);
+}
+
+// Börsenstrom and planned actions (API.md 23): the spot price now and the cheapest 4 h in one line, then every plan
+// (a new spool dried at the cheapest hours, a head loaded after the print) with „Abbrechen“.
+const shortTime = (t) => (t || '').replace(/^0(\d)/, '$1');
+
+function powerLine(p) {
+  const parts = [];
+  if (p.now != null) parts.push(`jetzt ${fmt.decimal(p.now, 1)} ct/kWh`);
+  if (p.cheapest) parts.push(`am günstigsten ${shortTime(p.cheapest.from)}–${shortTime(p.cheapest.to)} (${fmt.decimal(p.cheapest.avg, 1)} ct)`);
+  return `Börsenstrom ${parts.join(' · ')}`;
+}
+
+function plansContent(printer, st) {
+  const plans = st.plans ?? [];
+  const p = st.power;
+  if (!plans.length && !(p && st.status?.ace)) return null;
+  return [ui.divider(),
+    p && h('p', { class: 't-caption secondary' }, powerLine(p)),
+    plans.map((pl) => h('div', { class: 'file-row', 'data-key': pl.id },
+      h('div', { class: 't-subheadline' }, icon(pl.kind === 'dry' ? 'sun' : 'clock'), ' ', pl.text),
+      // only bookkeeping on the server – also while the printer is busy
+      ui.button('Abbrechen', { size: 'sub', tone: 'gray', ariaLabel: `Abbrechen: ${pl.text}`,
+        onClick: () => act.command(printer, { command: 'planCancel', id: pl.id }, 'Abbrechen') })))];
 }
 
 // What is loaded in a head: brand → product → colour (+ new roll) in one sheet; written to the printer (filaments.py).

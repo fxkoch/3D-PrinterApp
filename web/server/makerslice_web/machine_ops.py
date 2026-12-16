@@ -40,6 +40,11 @@ def capabilities(conn, status) -> dict:
             "calibrationSteps": [{"id": k, "name": CAL_STEPS[k]} for k in CAL_ORDER if k != "pa" or ace] if moon else []}
 
 
+def dry_max(box) -> int:
+    """Highest drying temperature of an ACE box: 65 °C on the ACE 2 Pro (kind v2/ace2k), else 55 °C."""
+    return 65 if box is not None and (box.kind or "").lower() in ("v2", "ace2k") else 55
+
+
 def _int(body: dict, key: str, lo: int, hi: int, message: str) -> int:
     v = body.get(key)
     if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
@@ -112,8 +117,7 @@ def plan(rt, body: dict) -> tuple[str, str, Callable]:
         if not on:
             return "Trocknen aus", f"ACE {unit + 1}: Trocknen beendet", \
                 lambda d: d.run_gcode(f"ACE_STOP_DRYING ACE={unit}", timeout=60)
-        box = next((u for u in s.ace.units if u.index == unit), None)
-        top = 65 if box is not None and (box.kind or "").lower() in ("v2", "ace2k") else 55
+        top = dry_max(next((u for u in s.ace.units if u.index == unit), None))
         temp = _int({"t": body.get("temperature", min(45, top))}, "t", 30, top, f"Erlaubt: 30–{top} °C.")
         minutes = _int({"m": body.get("minutes", 240)}, "m", 30, 720, "Erlaubt: 30–720 Minuten.")
         return "Trocknen", f"ACE {unit + 1}: Trocknen {temp} °C, {minutes} min", \
