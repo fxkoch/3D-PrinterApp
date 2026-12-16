@@ -29,14 +29,18 @@ async function load(printer) {
 const when = (t) => (t ? new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '–');
 const prints = (n) => `${n} ${n === 1 ? 'Druck' : 'Drucke'}`;
 
-// "Dezember: 12,34 € für 18 Drucke (Material 9,80 € + Strom 2,54 €)", last month below in grey.
-const monthLine = (x) => `${x.label}: ${fmt.euro(x.total)} für ${prints(x.count)} (Material ${fmt.euro(x.material)} + Strom ${fmt.euro(x.electricity)})`;
+// "Dezember: 20,44 € für 18 Drucke (Material 9,80 € + Strom 2,54 € + Maschine 8,10 €)", last month below in grey. Per
+// print and per month: material + electricity + machine (Selbstkosten without failed prints, labour and markup).
+const parts = (x) => [x.material != null && `Material ${fmt.euro(x.material)}`, x.electricity != null && `Strom ${fmt.euro(x.electricity)}`,
+  x.machine != null && `Maschine ${fmt.euro(x.machine)}`].filter(Boolean).join(' + ');
+const monthLine = (x) => `${x.label}: ${fmt.euro(x.total)} für ${prints(x.count)} (${parts(x)})`;
 function costLines(sum) {
   if (!sum?.month) return null;
   const m = sum.month, p = sum.previous;
   return h('div', { class: 'hist-cost' },
-    h('p', { class: 't-caption w600' }, m.count ? monthLine(m) : `${m.label}: noch keine Druckkosten erfasst`),
-    p?.count > 0 && h('p', { class: 't-caption secondary' }, monthLine(p)));
+    h('p', { class: 't-caption w600' }, m.count ? monthLine(m) : `${m.label}: noch keine Kosten erfasst`),
+    p?.count > 0 && h('p', { class: 't-caption secondary' }, monthLine(p)),
+    (m.count > 0 || p?.count > 0) && h('p', { class: 't-caption2 tertiary' }, 'Material + Strom + Maschine, ohne Fehldrucke, Arbeit und Aufschlag'));
 }
 
 export function historyPanel(printer, st) {
@@ -54,7 +58,7 @@ export function historyPanel(printer, st) {
     return h('div', { class: 'hist-row' },
       h('div', { class: 'prow tight' },
         h('span', { class: ['t-caption', 'w600', cls] }, label),
-        h('span', { class: 't-caption secondary grow hist-meta' }, `${when(j.start)} · ${j.printSeconds ? fmt.duration(j.printSeconds) : '–'}${j.filamentMm ? ` · ${(j.filamentMm / 1000).toFixed(1).replace('.', ',')} m` : ''}${j.cost?.total != null ? ` · ≈ ${fmt.euro(j.cost.total)}` : ''}`)),
+        h('span', { class: 't-caption secondary grow hist-meta', title: j.cost?.total != null ? parts(j.cost) : null }, `${when(j.start)} · ${j.printSeconds ? fmt.duration(j.printSeconds) : '–'}${j.filamentMm ? ` · ${(j.filamentMm / 1000).toFixed(1).replace('.', ',')} m` : ''}${j.cost?.total != null ? ` · ≈ ${fmt.euro(j.cost.total)}` : ''}`)),
       h('div', { class: 't-body ellipsis' }, name),
       (j.reasons ?? []).map((r) => h('p', { class: 't-caption c-orange' }, '• ', r)),
       j.status !== 'completed' && j.status !== 'in_progress' && !(j.reasons ?? []).length

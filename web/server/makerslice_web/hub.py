@@ -13,7 +13,8 @@ from aiohttp import web
 
 from . import constants, drivers, machine_ops
 from .camera import Feed
-from .costs import KWH_PRICE_RANGE, WATTS_RANGE, CostStore, check_number, describe, price_text
+from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTER_FIELDS as COST_PRINTER_FIELDS, CostStore,
+                    check_field, describe, setting_text)
 from .drivers.base import Driver
 from .errors import ApiError, PrinterError, PrinterTimeout, UnreachableError, invalid, not_found
 from .eventlog import EventLog
@@ -117,7 +118,7 @@ class Runtime:
             "startPrefs": {**PrinterHub.START_PREFS, "hardened": [], "uncalibrated": [], **self.hub.start_prefs.get(self.conn.id, {})},
             "spools": self.hub.spools.get(self.conn.id),     # per head {grams, size, setAt, used} | None
             "spoolsLive": self.hub.spools.live(self.conn.id) if self.status is not None and self.status.is_active else None,
-            "costs": self.hub.costs.settings(self.conn.id, self.conn.model),   # watts while printing, euro per kWh
+            "costs": self.hub.costs.settings(self.conn.id, self.conn.model),   # watts, kWh price, machine, calculation
             "loaded": self.hub.loaded.get(self.conn.id),     # per head: brand filament {id, vendor, product, …} | None
             "pauseReason": self.pause_reason if self.status is not None and self.status.state == "paused" else None,
             "maintenance": self.hub.maintenance.items(self.conn.id, self.hub.start_prefs.get(self.conn.id, {}).get("hardened")),
@@ -441,6 +442,7 @@ class PrinterHub:
             self.start_prefs = {}
         self.spools = SpoolStore(store.path.parent / "spools.json")
         self.costs = CostStore(store.path.parent / "costs.json")      # watts, euro per kWh, cost of finished prints
+        self.costs.backfill({c.id: c.model for c in store.printers})   # older log entries: their machine part, once
         self.loaded = LoadedStore(store.path.parent / "loaded-filaments.json", CATALOG)   # brand filament per head
         # Head map for the next start (file head → physical head, U1 SET_PRINT_EXTRUDER_MAP) and the one of the
         # running print (spool counting / wear go to the heads that really print).
@@ -641,44 +643,48 @@ class PrinterHub:
     def record_cost(self, rt: Runtime, file_name: str, state: str, seconds: float | None, used: list[float] | None,
                     key: str, end: float | None = None) -> dict | None:
         """Cost of a finished print: grams per head it really used × that head's price, the time the printer was busy
-        × its watts × euro per kWh. Logged as „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €)“."""
+        × its watts × euro per kWh, that time × its machine rate (costs.py). Logged as „Kosten des Drucks ≈ 3,82 €
+        (Material 1,49 € + Strom 0,37 € + Maschine 1,96 €)“ – not „Druckkosten“, which before a print means material +
+        electricity only."""
         fil = rt.status.filaments if rt.status else []
         material = self.spools.cost(rt.conn.id, used, [f.type if f.present else None for f in fil]) if used else None
         entry = self.costs.record(rt.conn.id, rt.conn.model, file_name, state, seconds, used, material, key, end)
         if entry is not None:
-            self.log("info", f"Druckkosten ≈ {describe(entry)}", rt.conn)
+            self.log("info", f"Kosten des Drucks ≈ {describe(entry)}", rt.conn)
         return entry
 
     # --- Druckkosten (API.md 5.6) -------------------------------------------------------------------------------------
     def costs_json(self, pid: str | None = None) -> dict:
-        """GET /api/costs: euro per kWh, watts per printer, the cost of this and last month (one printer or all)."""
-        return {**{k: v for k, v in self.costs.settings(None, None).items() if k.startswith("kwh")},
-                "printers": {p: {k: v for k, v in self.costs.settings(p, rt.conn.model).items() if k.startswith("watts")}
-                             for p, rt in self.runtimes.items()},
+        """GET /api/costs: the settings for all printers (euro per kWh, the calculation), per printer its own (watts,
+        machine, amortisation), the cost of this and last month (one printer or all)."""
+        return {**self.costs.hub_settings(),
+                "printers": {p: self.costs.printer_settings(p, rt.conn.model) for p, rt in self.runtimes.items()},
                 "summary": self.costs.summary(pid)}
 
     def set_costs(self, body: dict) -> dict:
-        """{"kwhPrice": euro per kWh | null} for the hub and/or {"printerId", "watts": W | null} for one printer
-        (null = Richtwert). Everything is checked before anything is saved."""
-        if "kwhPrice" not in body and "watts" not in body:
+        """Any of costs.HUB_FIELDS for the hub ({"kwhPrice": euro per kWh | null, "markupPercent": …}) and/or
+        {"printerId", …} with costs.PRINTER_FIELDS for one printer ("watts", "purchasePrice", …); null = Richtwert.
+        Everything is checked before anything is saved."""
+        hub_values = {f: body[f] for f in COST_HUB_FIELDS if f in body}
+        printer_values = {f: body[f] for f in COST_PRINTER_FIELDS if f in body}
+        if not hub_values and not printer_values:
             raise invalid("Ungültige Anfrage.")
-        price, watts, rt = body.get("kwhPrice"), body.get("watts"), None
-        if "kwhPrice" in body and price is not None and not check_number(price, *KWH_PRICE_RANGE):
-            raise invalid("Bitte 0,01 bis 2 € pro kWh.", "kwhPrice")
-        if "watts" in body:
+        for f, v in hub_values.items():
+            if not check_field(f, v):
+                raise invalid(COST_ERRORS[f], f)
+        rt = None
+        if printer_values:
             pid = body.get("printerId")
             rt = self.runtime(pid if isinstance(pid, str) else "")
-            if watts is not None and not check_number(watts, *WATTS_RANGE):
-                raise invalid(f"Bitte {WATTS_RANGE[0]} bis {WATTS_RANGE[1]} W.", "watts")
-        if "kwhPrice" in body:
-            self.costs.set_kwh_price(price)
-            self.eventlog.add("info", f"Strompreis: {price_text(self.costs.price())} €/kWh"
-                              + ("" if price is not None else " (Richtwert)"), "MakerSlice")
-        if rt is not None:
-            self.costs.set_watts(rt.conn.id, watts)
-            self.log("info", f"Strom beim Drucken: {self.costs.watts_for(rt.conn.id, rt.conn.model):.0f} W"
-                     + ("" if watts is not None else " (Richtwert)"), rt.conn)
-        for r in (list(self.runtimes.values()) if "kwhPrice" in body else [rt]):
+            for f, v in printer_values.items():
+                if not check_field(f, v):
+                    raise invalid(COST_ERRORS[f], f)
+        self.costs.update({**hub_values, **printer_values}, rt.conn.id if rt is not None else None)
+        for f, v in hub_values.items():
+            self.eventlog.add("info", setting_text(f, self.costs.value(f), v is None), "MakerSlice")
+        for f, v in printer_values.items():
+            self.log("info", setting_text(f, self.costs.value(f, rt.conn.id, rt.conn.model), v is None), rt.conn)
+        for r in (list(self.runtimes.values()) if hub_values else [rt]):
             r.emit()
         return self.costs_json()
 

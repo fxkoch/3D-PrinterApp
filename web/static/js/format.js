@@ -73,5 +73,38 @@ export function printCost(c) {
     + (c.perPart != null ? ` · je Teil ≈\u00a0${euro(c.perPart)}` : '');
 }
 
+// The calculation on top (server: costs.calculation): "Selbstkosten ≈ 8,03 € · Preisvorschlag ≈ 10,44 €", with more than
+// one piece " · je Teil ≈ 2,68 € / 3,48 €". null when material or print time is unknown (then there is no calculation).
+export function priceLine(c) {
+  if (c?.selbstkosten == null || c.preis == null) return null;
+  return `Selbstkosten ≈\u00a0${euro(c.selbstkosten)} · Preisvorschlag ≈\u00a0${euro(c.preis)}`
+    + (c.selbstkostenPerPart != null && c.preisPerPart != null ? ` · je Teil ≈\u00a0${euro(c.selbstkostenPerPart)} /\u00a0${euro(c.preisPerPart)}` : '');
+}
+
+// The way there as rows [label, amount, isSum] – the server rounds every part, so the rows add up.
+const plainNum = (v) => Number(v ?? 0).toLocaleString('de-DE', { maximumFractionDigits: 2 });   // 0,5 · 10 · 11,5
+// Print hours as the app shows a time, to the minute: 1.08 → "1 h 5 min", 7 → "7 h", 0.5 → "30 min".
+const hoursMinutes = (hrs) => {
+  const m = Math.round((hrs ?? 0) * 60);
+  return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`;
+};
+// The machine rate with the digits the server uses (4): "0,2798 €" – rounded to 0,28 the row would not multiply out.
+const rate = (v) => `${Number(v ?? 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} €`;
+export function priceSteps(c) {
+  if (c?.selbstkosten == null) return [];
+  const rows = [
+    ['Material', euro(c.material)],
+    ['Strom', euro(c.electricity)],
+    [`Maschine (${hoursMinutes(c.hours)} × ${rate(c.machineRate)}/h)`, euro(c.machine)],
+    [`Fehldrucke (+${plainNum(c.scrapPercent)} %)`, euro(c.scrap)],
+    [`Arbeit (${plainNum(c.labourMinutes)} min × ${plainNum(c.labourPerHour)} €/h)`, euro(c.labour)],
+    ['Selbstkosten', euro(c.selbstkosten), true],
+    [`Aufschlag (+${plainNum(c.markupPercent)} %)`, euro(c.markup)],
+    ['Preisvorschlag', euro(c.preis), true],
+  ];
+  if (c.selbstkostenPerPart != null) rows.push([`Selbstkosten je Teil (${c.parts} Stück)`, euro(c.selbstkostenPerPart)], ['Preisvorschlag je Teil', euro(c.preisPerPart)]);
+  return rows;
+}
+
 // Grams: "12,4 g" (one digit below 100 g, else whole grams).
 export const grams = (g) => (g == null ? null : g < 100 ? `${decimal(g, 1).replace(/,0$/, '')} g` : `${Math.round(g)} g`);

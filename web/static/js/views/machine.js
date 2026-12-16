@@ -7,6 +7,7 @@ import * as ui from '../ui.js';
 import * as act from '../actions.js';
 import { changed, resource, resourceError, setResource, store } from '../store.js';
 import { post, put, del } from '../api.js';
+import * as fmt from '../format.js';
 import { busyLine } from './detail.js';
 import { filamentName } from './filamentpick.js';
 
@@ -204,10 +205,66 @@ export function spoolPanel(printer, st) {
     h('p', { class: 't-caption2 tertiary' }, 'Gezählt von MakerSlice: Verbrauch laut Slicer nach jedem Druck, abgebrochene Drucke anteilig. Rolle neu einlegen → „Ändern“.')]);
 }
 
-// ---------- print costs (server: costs.py): this printer's watts while printing, euro per kWh for all printers ----------
-// Material comes from the roll prices above (per head), electricity = print hours × watts × price per kWh.
+// ---------- print costs and calculation (server: costs.py, API.md 5.6) ----------
+// Per printer: watts while printing and the machine (purchase price / lifetime + wear = euro per print hour, how much
+// is paid off); for all printers: euro per kWh and the calculation (failed prints, labour, setup, handling, markup).
+// Material comes from the roll prices above (per head).
 const comma = (v) => String(v).replace('.', ',');
 const kwh = (v) => Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 4 });   // 0,30 – 0,3215
+const num = (v, digits = 2) => Number(v).toLocaleString('de-DE', { maximumFractionDigits: digits });            // 5.000 · 0,5
+// field → title, a short help line under it, the value as shown, the question in the input dialog, limits (costs.py)
+const COST_FIELDS = {
+  watts: { printer: true, title: 'Strom beim Drucken', help: 'Watt im Schnitt, während er druckt', min: 10, max: 2000, unit: 'Watt',
+    show: (v) => `${Math.round(v)} W`, bad: 'Bitte 10 bis 2000 W.',
+    ask: 'Wie viel Watt zieht der Drucker im Schnitt, während er druckt? Ein Strommessgerät an der Steckdose zeigt es.' },
+  purchasePrice: { printer: true, title: 'Anschaffungspreis', help: 'was der Drucker gekostet hat', min: 0, max: 20000, unit: '€', big: true,
+    show: (v) => `${num(v)} €`, bad: 'Bitte 0 bis 20.000 €.',
+    ask: 'Was hat der Drucker gekostet (mit Zubehör wie dem ACE)? Der Preis verteilt sich auf seine Lebensdauer: jede Druckstunde zahlt einen Teil ab.' },
+  lifetimeHours: { printer: true, title: 'Lebensdauer', help: 'Druckstunden, bis er ersetzt wird', min: 100, max: 100000, unit: 'Stunden', big: true,
+    show: (v) => `${num(v, 0)} h`, bad: 'Bitte 100 bis 100.000 Stunden.',
+    ask: 'Wie viele Druckstunden soll der Drucker halten, bis er ersetzt wird? 5000 Stunden sind etwa 3 Jahre mit 5 Stunden am Tag.' },
+  wearPerHour: { printer: true, title: 'Verschleiß', help: 'Düsen, Druckplatten, Riemen, Wartung', min: 0, max: 5, unit: '€ pro Stunde',
+    show: (v) => `${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} €/h`, bad: 'Bitte 0 bis 5 € pro Stunde.',
+    ask: 'Was kosten Ersatzteile und Wartung je Druckstunde? Düsen (Glow schleift sie aus), PEI-Platten, Riemen, Lüfter. 0,10 € je Stunde sind 100 € auf 1000 Stunden.' },
+  kwhPrice: { title: 'Strompreis', help: 'Arbeitspreis laut Stromrechnung', min: 0.01, max: 2, unit: '€ pro kWh', cent: true,
+    show: (v) => `${kwh(v)} €/kWh`, bad: 'Bitte in Euro (z. B. 0,35) oder in Cent (z. B. 35).',
+    ask: 'Was kostet eine Kilowattstunde? Steht auf der Stromrechnung als „Arbeitspreis“, meist in Cent: 32 ct = 0,32 €.' },
+  scrapPercent: { title: 'Fehldrucke', help: 'Zuschlag für misslungene Drucke', min: 0, max: 100, unit: '%',
+    show: (v) => `+${num(v)} %`, bad: 'Bitte 0 bis 100 %.',
+    ask: 'Wie viel geht im Schnitt schief? Der Anteil kommt auf Material, Strom und Maschine drauf: 10 % heißt, etwa jeder zehnte Druck muss neu.' },
+  labourPerHour: { title: 'Arbeitslohn', help: 'was eine Stunde deiner Zeit kostet', min: 0, max: 200, unit: '€ pro Stunde',
+    show: (v) => `${num(v)} €/h`, bad: 'Bitte 0 bis 200 € pro Stunde.',
+    ask: 'Was soll eine Stunde deiner Arbeit kosten? Gezählt wird nur die Zeit, in der du etwas tust (Rüsten, Handgriffe), nicht die Druckzeit. 0 = ohne Arbeit.' },
+  setupMinutes: { title: 'Rüsten je Druck', help: 'Platte vorbereiten, starten, abnehmen', min: 0, max: 240, unit: 'Minuten',
+    show: (v) => `${num(v)} min`, bad: 'Bitte 0 bis 240 Minuten.',
+    ask: 'Wie viele Minuten Arbeit macht ein Druck, egal wie viele Teile darauf sind? Slicen, Platte reinigen, starten, Teile abnehmen.' },
+  partMinutes: { title: 'Handgriffe je Teil', help: 'Stützen entfernen, entgraten, verpacken', min: 0, max: 60, unit: 'Minuten',
+    show: (v) => `${num(v)} min`, bad: 'Bitte 0 bis 60 Minuten.',
+    ask: 'Wie viele Minuten braucht jedes einzelne Teil nach dem Druck? Stützen entfernen, entgraten, verpacken.' },
+  markupPercent: { title: 'Aufschlag', help: 'Gewinn und Puffer auf die Selbstkosten', min: 0, max: 500, unit: '%',
+    show: (v) => `+${num(v)} %`, bad: 'Bitte 0 bis 500 %.',
+    ask: 'Wie viel Prozent sollen auf die Selbstkosten drauf (Gewinn, Puffer)? Das ergibt den Preisvorschlag.' },
+};
+
+// "899 €", "0,10 €/h", "+10 %" (also "+ 10 %"), "1.299" (thousands, only for big values) → number; NaN when it is none.
+function parseNumber(text, big) {
+  let t = String(text).trim().replace(/^\+\s*/, '').replace(/[^\d.,]+$/, '').trim();
+  if (big && /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) t = t.replace(/\./g, '');
+  return t === '' ? NaN : Number(t.replace(',', '.'));
+}
+
+const hoursText = (hrs) => (hrs < 10 ? num(hrs, 1) : num(Math.round(hrs), 0));
+// "Abgeschrieben: 22 € von 899 € (3 %) · 125 Druckstunden" – only the device: print hours / lifetime × purchase price
+// (server: CostStore.amortisation, the print hours MakerSlice counted for this printer). Number and unit never wrap apart.
+function amortisationText(a) {
+  if (!a) return null;
+  if (!(a.price > 0)) return `${hoursText(a.hours)} Druckstunden – ohne Anschaffungspreis nichts abzuschreiben`;
+  if (!(a.hours > 0)) return 'Abgeschrieben: noch nichts – MakerSlice zählt die Druckstunden ab dem nächsten Druck.';
+  // the server rounds percent to 0.1: a few minutes are 0.0 % next to a few cents
+  const pct = (a.amount > 0 || a.percent > 0) && a.percent < 1 ? '< 1' : num(Math.round(a.percent), 0);
+  return `Abgeschrieben: ${a.amount < 10 ? fmt.euro(a.amount) : `${num(Math.round(a.amount), 0)} €`} von ${num(a.price)} € (${pct} %) · ${hoursText(a.hours)} Druckstunden${a.percent >= 100 ? ' – abbezahlt' : ''}`;
+}
+
 export function costPanel(printer, st) {
   const c = st.costs;
   if (!c) return null;
@@ -215,40 +272,45 @@ export function costPanel(printer, st) {
   const save = async (body, label) => {
     try {
       const res = await put('/api/costs', body);
-      for (const [id, p] of Object.entries(res?.printers ?? {})) {
-        if (store.states[id]) store.states[id] = { ...store.states[id], costs: { ...p, kwhPrice: res.kwhPrice, kwhPriceDefault: res.kwhPriceDefault, kwhPriceTypical: res.kwhPriceTypical } };
+      const { printers = {}, summary: _, ...hub } = res ?? {};   // the hub-wide settings go next to each printer's own
+      for (const [id, p] of Object.entries(printers)) {
+        if (store.states[id]) store.states[id] = { ...store.states[id], costs: { ...p, ...hub } };
       }
       changed();
     } catch (err) {
       await ui.showError(err.title || `${label} fehlgeschlagen`, err.message);
     }
   };
-  const setWatts = async () => {
-    const v = await ui.promptDialog({ title: `Strom beim Drucken · ${printer.name}`, message: `Wie viel Watt zieht der Drucker im Schnitt, während er druckt? Ein Strommessgerät an der Steckdose zeigt es. „-“ = Richtwert (${c.wattsTypical} W).`,
-      value: c.wattsDefault ? '' : comma(c.watts), placeholder: 'Watt', maxLength: 6, okLabel: 'Übernehmen' });
+  const edit = async (f) => {
+    const F = COST_FIELDS[f];
+    const v = await ui.promptDialog({ title: F.printer ? `${F.title} · ${printer.name}` : F.title,
+      message: `${F.ask}${F.printer ? '' : ' Gilt für alle Drucker.'} „-“ = Richtwert (${F.show(c[`${f}Typical`])}).`,
+      value: c[`${f}Default`] ? '' : F.cent ? kwh(c[f]) : comma(c[f]), placeholder: F.unit, maxLength: 12, okLabel: 'Übernehmen' });
     if (v == null) return;
-    const t = String(v).trim().replace(',', '.').replace(/\s*w$/i, '');
-    const watts = t === '-' ? null : Number(t);
-    if (watts != null && !(watts >= 10 && watts <= 2000)) { ui.showError('Ungültige Wattzahl', 'Bitte 10 bis 2000 W.'); return; }
-    save({ printerId: printer.id, watts }, 'Wattzahl');
+    let value = String(v).trim() === '-' ? null : parseNumber(v, F.big);
+    if (F.cent && value != null && value >= 5 && value <= 200) value /= 100;   // typed in cent, as on the bill
+    if (value != null && !(value >= F.min && value <= F.max)) { ui.showError(`${F.title}: ungültiger Wert`, F.bad); return; }
+    save({ ...(F.printer ? { printerId: printer.id } : {}), [f]: value }, F.title);
   };
-  const setPrice = async () => {
-    const v = await ui.promptDialog({ title: 'Strompreis', message: `Was kostet eine Kilowattstunde? Steht auf der Stromrechnung als „Arbeitspreis“, meist in Cent: 32 ct = 0,32 €. Gilt für alle Drucker. „-“ = Richtwert (${kwh(c.kwhPriceTypical)} €/kWh).`,
-      value: c.kwhPriceDefault ? '' : kwh(c.kwhPrice), placeholder: '€ pro kWh', maxLength: 8, okLabel: 'Übernehmen' });
-    if (v == null) return;
-    const t = String(v).trim().replace(',', '.').replace(/\s*(€|ct)$/i, '');
-    const price = t === '-' ? null : Number(t);
-    const eur = price != null && price >= 5 && price <= 200 ? price / 100 : price;   // typed in cent, as on the bill
-    if (eur != null && !(eur >= 0.01 && eur <= 2)) { ui.showError('Ungültiger Strompreis', 'Bitte in Euro (z. B. 0,35) oder in Cent (z. B. 35).'); return; }
-    save({ kwhPrice: eur }, 'Strompreis');
+  const row = (f) => {
+    const F = COST_FIELDS[f];
+    if (c[f] == null) return null;
+    const value = F.show(c[f]);
+    return h('div', { class: 'spool-row cost-row' },
+      h('div', { class: 'grow' }, h('div', { class: 't-subheadline' }, F.title), h('div', { class: 't-caption2 tertiary' }, F.help)),
+      h('div', { class: 'spool-actions' },
+        owner ? ui.plain(value, { cls: 't-footnote', onClick: () => edit(f) }) : h('span', { class: 't-footnote secondary' }, value),
+        c[`${f}Default`] && h('span', { class: 't-caption2 tertiary' }, 'Richtwert')));
   };
-  const row = (title, value, onClick) => h('div', { class: 'spool-row' },
-    h('span', { class: 't-subheadline grow' }, title),
-    owner ? ui.plain(value, { cls: 't-footnote', onClick }) : h('span', { class: 't-footnote secondary' }, value));
-  return ui.panel('Druckkosten', 'bulb', [
-    row('Strom beim Drucken', `${Math.round(c.watts)} W${c.wattsDefault ? ' (Richtwert)' : ''}`, setWatts),
-    row('Strompreis', `${kwh(c.kwhPrice)} €/kWh${c.kwhPriceDefault ? ' (Richtwert)' : ''}`, setPrice),
-    h('p', { class: 't-caption2 tertiary' }, `Der Strompreis gilt für alle Drucker. Druckkosten = Material (${printer.model === 'snapmakerU1' ? 'Gramm je Kopf × Preis der Rolle, oben unter „Füllstand der Rollen“' : 'Gramm × Richtwert fürs Material, z. B. PLA/PETG 20 €/kg'}) + Strom (Druckzeit × Watt × Strompreis). Zu sehen nach dem Slicen, beim Senden und unter „Letzte Drucke“ mit der Summe des Monats.`)]);
+  return ui.panel('Druckkosten & Kalkulation', 'bulb', [
+    h('div', { class: 'subtitle' }, icon('printer'), h('span', null, 'Dieser Drucker')),
+    ['watts', 'purchasePrice', 'lifetimeHours', 'wearPerHour'].map(row),
+    c.machineRate != null && h('p', { class: 't-caption secondary' }, `Maschine ≈ ${fmt.euro(c.machineRate)} je Druckstunde (Anschaffung ÷ Lebensdauer + Verschleiß)`),
+    c.amortisation && h('p', { class: 't-caption secondary' }, amortisationText(c.amortisation)),
+    ui.divider(),
+    h('div', { class: 'subtitle' }, icon('sliders'), h('span', null, 'Für alle Drucker')),
+    ['kwhPrice', 'scrapPercent', 'labourPerHour', 'setupMinutes', 'partMinutes', 'markupPercent'].map(row),
+    h('p', { class: 't-caption2 tertiary' }, `Druckkosten = Material (${printer.model === 'snapmakerU1' ? 'Preis der Rolle je Kopf, oben' : 'Richtwert, z. B. PLA/PETG 20 €/kg'}) + Strom. Selbstkosten = Druckkosten + Maschine + Fehldrucke + Arbeit, Preisvorschlag = Selbstkosten + Aufschlag – zu sehen nach dem Slicen, beim Senden und vor dem Start; die Summe je Monat unter „Verlauf → Letzte Drucke“. Abgeschrieben wird nach den Druckstunden, die MakerSlice gezählt hat.`)]);
 }
 
 // ---------- camera AI of the U1 (defect_detection): spaghetti, plate not empty, residue ----------

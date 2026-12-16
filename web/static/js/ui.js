@@ -5,6 +5,7 @@
 
 import { h, icon, svg, safeColor, inkFor } from './dom.js';
 import { changed } from './store.js';
+import { euro, printCost as printCostText, priceLine, priceSteps } from './format.js';
 
 // ---------- small pieces ----------
 
@@ -341,6 +342,36 @@ export async function promptDialog({ title, message, value = '', placeholder, ma
 // Numbered setup steps (CloudSetupView).
 export function steps(list) {
   return h('ol', { class: 'steps' }, list.map((t, i) => h('li', null, h('span', { class: 'step-num' }, String(i + 1)), h('span', null, t))));
+}
+
+// ---------- print cost and calculation (server: costs.py, API.md 5.6) ----------
+
+// One tappable line "Selbstkosten ≈ … · Preisvorschlag ≈ … ›" under the print cost; it opens the way there (Material,
+// Strom, Maschine, Fehldrucke, Arbeit, Aufschlag), on a computer also as tooltip. remember (the slice view): open or
+// closed is kept for the session, so the re-rendered page (morph) keeps it. Dialogs pass false and always start closed –
+// a table opened once after slicing must not push the spool choice of every later dialog off a phone screen. null
+// without a calculation.
+let calcOpen = false;
+export function priceDetails(c, cls = 't-caption secondary', remember = true) {
+  const line = priceLine(c);
+  if (!line) return null;
+  const rows = priceSteps(c);
+  const title = rows.map(([label, value]) => `${label}: ${value}`).join('\n');
+  // the click comes before the browser opens or closes it: remember the state it is about to get
+  const keep = (e) => { calcOpen = !e.currentTarget.parentElement.open; };
+  return h('details', { class: ['calc', cls], open: remember && calcOpen },
+    h('summary', { title, onclick: remember ? keep : null }, h('span', null, line), icon('chev-r', 'calc-chev')),
+    h('div', { class: 'calc-grid' }, rows.map(([label, value, sum]) => [
+      h('span', { class: sum ? 'w600' : null }, label), h('span', { class: ['num', sum && 'w600'] }, value)])),
+    h('p', { class: 'calc-note' }, 'Werte ändern: Drucker → Filament & Kalibrierung → Druckkosten & Kalkulation'));
+}
+
+// "Druckkosten ≈ … (Material … + Strom …)" (or, without printCost, "Material ≈ …") and below it priceDetails – after
+// slicing, when sending and before a start (dialogs: remember false). null without any cost.
+export function printCostInfo(c, { material = null, cls = 't-caption secondary', suffix = '', remember = true } = {}) {
+  const first = printCostText(c) ?? (material != null ? `Material ≈ ${euro(material)}` : null);
+  if (!first) return null;
+  return h('div', { class: 'cost-info' }, h('p', { class: cls }, first + suffix), priceDetails(c, cls, remember));
 }
 
 // Sheet (page sheet from below) – returns {el, body, nav, close, setNav}. The caller fills body.

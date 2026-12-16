@@ -420,12 +420,15 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
       if (canPrint) buttons.push({ label: 'Hochladen und drucken', value: 'print', primary: true });
       if (caps.uploadOnly !== false) buttons.push({ label: 'Nur hochladen', value: 'upload', primary: !canPrint });
       buttons.push({ label: 'Abbrechen', value: null, cancel: true });
+      // "Druckkosten ≈ …" and below it "Selbstkosten ≈ … · Preisvorschlag ≈ …" (tap: the way there), API.md 5.6
+      const cost = canPrint ? ui.printCostInfo(check?.printCost, { material: check?.cost, cls: 't-footnote secondary', remember: false }) : null;
       mode = await ui.alertDialog({
         title: `„${item.name}“ senden?`,
         message: canPrint
-          ? `${fmt.size(item.size ?? 0)} an ${printer.name}.${check?.printCost ? ` ${fmt.printCost(check.printCost)}.` : check?.cost != null ? ` Material ≈ ${fmt.euro(check.cost)}.` : ''} Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
+          ? `${fmt.size(item.size ?? 0)} an ${printer.name}. Beim Drucken heizt der Drucker auf und beginnt sofort – ist die Druckplatte leer?`
           : 'Der Drucker ist gerade beschäftigt oder nicht erreichbar; die Datei kann nur hochgeladen werden.',
-        build: canPrint && pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows()) : undefined,
+        build: cost || (canPrint && pickable) ? () => [cost, canPrint && pickable && h('div', { class: 'stack-s' },
+          h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken? (nur beim Drucken, nicht beim Hochladen)'), spoolRows())] : undefined,
         buttons,
       });
       if (!mode) return clearLib(item.id);

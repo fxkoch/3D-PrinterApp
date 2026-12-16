@@ -643,6 +643,21 @@ a.row { color: var(--label); }
 .spool-row .spool-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .badge-count { font-size: 12px; font-weight: 600; color: #fff; background: var(--orange); border-radius: 9999px; padding: 2px 8px; margin-right: 6px; white-space: nowrap; }
 
+/* Print cost + calculation (ui.printCostInfo: slice result, send and start dialogs) */
+.cost-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.calc > summary { display: flex; align-items: flex-start; gap: 4px; cursor: pointer; list-style: none; -webkit-user-select: none; user-select: none; }
+.calc > summary::-webkit-details-marker { display: none; }
+.calc > summary > span { min-width: 0; overflow-wrap: anywhere; }
+.calc-chev { width: 11px; height: 11px; margin-top: 2px; color: var(--label-3); transition: transform .15s; }
+.calc[open] .calc-chev { transform: rotate(90deg); }
+.calc-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 12px; margin: 4px 0 2px; }
+.calc-grid > span:nth-child(odd) { min-width: 0; overflow-wrap: anywhere; }
+.calc-grid > span:nth-child(even) { text-align: right; }
+.calc-note { font-size: 11px; line-height: 13px; color: var(--label-3); }
+/* Druckkosten & Kalkulation panel: value + „Richtwert“ under it, a short help line under each title */
+.cost-row { align-items: flex-start; }
+.cost-row .spool-actions { flex: none; text-align: right; }
+
 /* „Bereits gedruckt“ in der Bibliothek (Liste und Angaben) */
 .printed-line { display: inline-flex; align-items: center; gap: 4px; }
 .printed-line .icon { width: 13px; height: 13px; flex: none; }

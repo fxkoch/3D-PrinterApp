@@ -43,7 +43,7 @@ async def service(app: web.Application):
     slices.restore()
     from ..hub import HUB
     slices.spools = app[HUB].spools if HUB in app else None     # prices per head → cost of each result
-    slices.costs = app[HUB].costs if HUB in app else None       # watts and euro per kWh → electricity of each result
+    slices.costs = app[HUB].costs if HUB in app else None       # electricity, machine and calculation of each result
     app[CLOUD], app[SLICES] = settings, slices
     tasks = [asyncio.create_task(slices.tick()), asyncio.create_task(_warn_loop(settings))]
     yield

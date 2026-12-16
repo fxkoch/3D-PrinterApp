@@ -64,7 +64,8 @@ web/
     filecheck.py  threemf.py    Modellprüfung, 3MF-Platten, Bambu-Paket
     uploads.py  camera.py       Datei senden, Kamera
     hub.py  sse.py  eventlog.py Drucker-Verwaltung und Befehle, Live-Ereignisse, Protokoll
-    spools.py  costs.py         Rollen-Füllstand und Preise je Kopf; Druckkosten (Material + Strom, costs.json)
+    spools.py  costs.py         Rollen-Füllstand und Preise je Kopf; Druckkosten und Kalkulation (Material, Strom,
+                                Maschine, Fehldrucke, Arbeit, Aufschlag → Preisvorschlag; Abschreibung; costs.json)
     drivers/                    moonraker, anycubic (+ aes), bambu, mqtt (Ports der Android-Treiber)
   static/                       index.html, css/app.css, js/ (Module, ohne Build-Schritt), manifest, icons/
   tests/                        unittest, nur gegen die virtuellen Drucker (+ fake_moonraker.py)

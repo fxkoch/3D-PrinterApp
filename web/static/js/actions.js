@@ -4,7 +4,7 @@ import { h } from './dom.js';
 import * as ui from './ui.js';
 import { get, post } from './api.js';
 import { store, putState, changed } from './store.js';
-import { tempPair, printCost } from './format.js';
+import { tempPair } from './format.js';
 
 const pending = {};   // printerId -> verb of a command sent from this page
 
@@ -90,14 +90,16 @@ export async function confirmStartFile(printer, file) {
     });
     if (!go) return;
   }
+  // "Druckkosten ≈ …" and below it "Selbstkosten ≈ … · Preisvorschlag ≈ …" (tap: the way there), API.md 5.6
+  const cost = ui.printCostInfo(r?.printCost, { cls: 't-footnote secondary', remember: false });
   const ok = await ui.alertDialog({
     title: `„${file.name}“ drucken?`,
-    message: `${r?.printCost ? `${printCost(r.printCost)}. ` : ''}Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?`,
-    build: pickable ? () => h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
+    message: 'Der Drucker heizt auf und beginnt sofort. Ist die Druckplatte leer und sauber?',
+    build: cost || pickable ? () => [cost, pickable && h('div', { class: 'stack-s' }, h('p', { class: 't-caption secondary' }, 'Mit welcher Spule drucken?'),
       choices.map((c) => h('div', { class: 'prow tight' },
         h('span', { class: 't-footnote grow' }, `Kopf ${c.i + 1} der Datei · ${c.mat} · ${Math.round(c.g)} g`),
         h('select', { 'aria-label': `Spule für Kopf ${c.i + 1}`, onchange: (e) => { headMap[c.i] = Number(e.target.value); } },
-          c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`)))))) : undefined,
+          c.opts.map((k) => h('option', { value: String(k), selected: k === headMap[c.i] }, `Spule ${k + 1} · ${loaded[k]?.displayName || loaded[k]?.type}`))))))] : undefined,
     buttons: [{ label: 'Abbrechen', value: false, cancel: true }, { label: 'Drucken', value: true, primary: true }],
   });
   const changedMap = headMap.some((k, i) => k !== i);

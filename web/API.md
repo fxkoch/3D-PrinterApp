@@ -366,9 +366,9 @@ derselbe Druck nur einmal. Protokoll: „Filament verbraucht: Kopf 1 77 g (noch 
 `spoolWarnings` (Texte, wenn eine gezählte Rolle mit 10 % Reserve nicht reicht). `PrinterStatus.replenish` /
 `replenishIgnoresColor`: automatisches Nachladen des U1 (an / ignoriert die Farbe).
 
-### 5.6 Druckkosten (`costs.py`, seit 2026-12-16)
+### 5.6 Druckkosten und Kalkulation (`costs.py`, seit 2026-12-16)
 
-**Kosten = Material + Strom.** Material = Gramm je Kopf × Preis der Rolle dieses Kopfes (`{"command": "spool", "head",
+**Druckkosten = Material + Strom.** Material = Gramm je Kopf × Preis der Rolle dieses Kopfes (`{"command": "spool", "head",
 "price": €/kg | null}`, ohne Preis der Richtwert fürs Material: PLA/PETG 20 €, Glow 35 €, sonst `spools.PRICE_PER_KG`).
 Strom = Druckstunden × mittlere Leistung des Druckers beim Drucken (W) / 1000 × Strompreis (€/kWh). Richtwerte:
 Snapmaker U1 150 W, Kobra S1 120 W, Bambu 110 W, sonst 120 W; Strompreis 0,35 €/kWh. Geplante Kosten rechnen mit der
@@ -376,54 +376,116 @@ Druckzeit des Slicers, ein beendeter Druck mit der Zeit, in der der Drucker dami
 `print_stats.total_duration` (mit Aufheizen vor der ersten Extrusion und Pausen – die Heizungen laufen), Kobra seine
 Druckzeit, Bambu (meldet keine) die Uhr des Hubs vom gesehenen Start bis zum Ende.
 
-Objekt `PrintCost` (Euro auf 2 Stellen; `total` ist die Summe der gerundeten Teile, die Seite rechnet nichts nach):
+**Kalkulation (seit 2026-12-16, `costs.calculation`).** Darauf rechnet der Hub, was ein Druck wirklich kostet und was man
+dafür etwa verlangen müsste:
+
+- Maschine = Druckstunden × Maschinensatz; Maschinensatz = Anschaffungspreis / Lebensdauer + Verschleiß je Stunde.
+  Je Drucker, Richtwerte: Anschaffung Snapmaker U1 899 €, Kobra S1 400 €, Bambu 700 €, sonst 600 €; Lebensdauer
+  5000 Druckstunden; Verschleiß 0,10 €/h (Düsen – Glow schleift –, PEI-Platten, Riemen, Lüfter, Wartung). U1:
+  899 / 5000 + 0,10 = 0,2798 ≈ 0,28 € je Druckstunde.
+- Fehldrucke = (Material + Strom + Maschine) × Fehldruck-Zuschlag (Richtwert 10 %).
+- Arbeit = Arbeitslohn × (Rüsten je Druck + Handgriffe je Teil × Teile) / 60 (Richtwerte 20 €/h, 10 min, 0,5 min;
+  Teile wie `parts`, sonst 1).
+- **Selbstkosten** = Material + Strom + Maschine + Fehldrucke + Arbeit; **Preisvorschlag** = Selbstkosten + Aufschlag
+  (Selbstkosten × Aufschlag, Richtwert 30 %).
+- Jeder Teil wird auf 2 Stellen gerundet, jede Summe ist die Summe der gerundeten Teile (kaufmännisch, `costs.cents`:
+  ein halber Cent geht nach oben, 4,175 → 4,18 – auch Material, Strom und Maschine im Kostenbuch); je Teil = gerundete
+  Summe / Teile.
+- Nur mit Material **und** Druckzeit: fehlt eines, sind `scrap`, `labour`, `selbstkosten`, `markup` und `preis` `null`
+  (ein Preis ohne Material oder ohne Maschine wäre zu niedrig); `machine` gibt es, sobald die Druckzeit bekannt ist.
+
+Objekt `PrintCost` (Euro auf 2 Stellen; `total`/`perPart` bleiben Material + Strom wie bisher, die Seite rechnet nichts
+nach). Beispiel U1, 74,5 g PETG, 7 h, 3 Teile, alle Richtwerte:
 
 ```json
 { "total": 1.86, "material": 1.49, "electricity": 0.37, "kWh": 1.05, "watts": 150, "kwhPrice": 0.35, "hours": 7.0,
-  "parts": 23, "perPart": 0.08 }
+  "parts": 3, "perPart": 0.62,
+  "machine": 1.96, "machineRate": 0.2798, "scrap": 0.38, "scrapPercent": 10, "labour": 3.83, "labourMinutes": 11.5,
+  "labourPerHour": 20, "selbstkosten": 8.03, "markup": 2.41, "markupPercent": 30, "preis": 10.44,
+  "selbstkostenPerPart": 2.68, "preisPerPart": 3.48 }
 ```
 
-- `material` `null` = Gramm unbekannt (z. B. Bambu), `electricity`/`kWh`/`hours` `null` = Druckzeit unbekannt; beides
-  unbekannt → kein `PrintCost` (`null`). `parts`/`perPart` nur bei mehr als einem Teil auf der Platte: jedes Objekt/jede
-  Kopie aus `EXCLUDE_OBJECT_DEFINE` im G-Code, wobei ein Objekt, das zu mindestens 60 % auf einem größeren mit anderem
-  Namen liegt (Einleger/Schrift auf seinem Körper), mit diesem ein Teil ist; ohne Definitionen beim Slicen die
-  platzierten Objekte, wenn alle mit einem Kopf drucken; unbekannt → fehlt.
+- `material` `null` = Gramm unbekannt (z. B. Bambu), `electricity`/`kWh`/`hours`/`machine` `null` = Druckzeit unbekannt;
+  beides unbekannt → kein `PrintCost` (`null`). `parts`/`perPart` und `selbstkostenPerPart`/`preisPerPart` nur bei mehr
+  als einem Teil auf der Platte: jedes Objekt/jede Kopie aus `EXCLUDE_OBJECT_DEFINE` im G-Code, wobei ein Objekt, das zu
+  mindestens 60 % auf einem größeren mit anderem Namen liegt (Einleger/Schrift auf seinem Körper), mit diesem ein Teil
+  ist; ohne Definitionen beim Slicen die platzierten Objekte, wenn alle mit einem Kopf drucken; unbekannt → fehlt.
+- `machineRate` (€/h, 4 Stellen), `scrapPercent`, `labourPerHour`, `labourMinutes`, `markupPercent`: womit gerechnet
+  wurde (für die Aufschlüsselung).
 - Geliefert in `SliceJob.result.printCost` (16.5), `POST /api/library/{id}/check` → `printCost` (G-Code, Zeit aus
   `estimate.seconds`) und `GET /api/printers/{id}/files/check` → `printCost` (Zeit aus Moonraker `estimated_time`).
   `cost` (nur Material, Zahl) steht daneben (Slicen und Bibliothek: wie bisher).
-- Anzeige: „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €) · je Teil ≈ 0,08 €“.
+- Anzeige nach dem Slicen, im Senden- und im Start-Dialog: „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €) · je
+  Teil ≈ 0,62 €“ und darunter eine Zeile „Selbstkosten ≈ 8,03 € · Preisvorschlag ≈ 10,44 € · je Teil ≈ 2,68 € / 3,48 €“.
+  Antippen klappt den Weg dorthin auf (Material, Strom, Maschine mit Druckzeit in h/min × Satz auf 4 Stellen,
+  Fehldrucke, Arbeit, Selbstkosten, Aufschlag, Preisvorschlag, je Teil; am Rechner auch als Tooltip). Nach dem Slicen
+  bleibt offen/zu für die Sitzung; Senden- und Start-Dialog beginnen immer zugeklappt. Ohne Kalkulation nur die erste
+  Zeile.
 
-**Einstellungen.** `PrinterState.costs` = `{"watts": 150, "wattsDefault": true, "wattsTypical": 150, "kwhPrice": 0.35,
-"kwhPriceDefault": true, "kwhPriceTypical": 0.35}` (`…Default`: Richtwert in Gebrauch, `…Typical`: der Richtwert).
+**Einstellungen.** Je Drucker `watts` (10…2000 W), `purchasePrice` (0…20.000 €), `lifetimeHours` (100…100.000 h),
+`wearPerHour` (0…5 €/h); für alle Drucker `kwhPrice` (0,01…2 €/kWh), `scrapPercent` (0…100), `labourPerHour`
+(0…200 €/h), `setupMinutes` (0…240), `partMinutes` (0…60), `markupPercent` (0…500). Zu jedem Wert `…Default`
+(Richtwert in Gebrauch) und `…Typical` (der Richtwert). `PrinterState.costs` = alle Werte dieses Druckers und des Hubs,
+dazu `machineRate` und `amortisation`:
+
+```json
+{ "watts": 150, "wattsDefault": true, "wattsTypical": 150, "purchasePrice": 899, "purchasePriceDefault": true,
+  "purchasePriceTypical": 899, "lifetimeHours": 5000, "…": "…", "wearPerHour": 0.1, "machineRate": 0.2798,
+  "amortisation": { "hours": 125.0, "amount": 22.48, "price": 899, "percent": 2.5 },
+  "kwhPrice": 0.35, "kwhPriceDefault": true, "kwhPriceTypical": 0.35, "scrapPercent": 10, "labourPerHour": 20,
+  "setupMinutes": 10, "partMinutes": 0.5, "markupPercent": 30 }
+```
+
+`amortisation` = abgeschrieben: Druckstunden dieses Druckers / Lebensdauer × Anschaffungspreis (höchstens der ganze
+Preis, `percent` höchstens 100). Nur das Gerät – der Verschleiß geht in Düsen und Platten, nicht in die Abschreibung.
+Die Druckstunden zählt `costs.json` je Drucker mit (`busySeconds`, jeder gebuchte Druck mit seiner Gesamtdauer); anders
+als die Einträge wird diese Zahl nie gekürzt. Ältere `costs.json` ohne `busySeconds`: beim Laden die Summe der
+Einträge.
 
 | Methode und Pfad | Antwort |
 |---|---|
-| `GET /api/costs[?printerId=]` | 200 `{"kwhPrice", "kwhPriceDefault", "kwhPriceTypical", "printers": {id: {"watts", "wattsDefault", "wattsTypical"}}, "summary": Summary}` – `summary` für einen Drucker oder alle; unbekannter Drucker `404` |
-| `PUT /api/costs` (nur Besitzer) | Körper `{"kwhPrice": 0.01…2 \| null}` und/oder `{"printerId", "watts": 10…2000 \| null}` (`null` = Richtwert) → 200 wie `GET`. Falscher Wert → `400 invalid` mit `field` `kwhPrice` / `watts` („Bitte 0,01 bis 2 € pro kWh.“ / „Bitte 10 bis 2000 W.“), leerer Körper `400`, unbekannter Drucker `404`; es wird erst gespeichert, wenn alles stimmt. SSE `state` danach mit neuem `costs`. Protokoll „Strompreis: 0,32 €/kWh“, „Strom beim Drucken: 140 W“ |
+| `GET /api/costs[?printerId=]` | 200 `{"kwhPrice", "kwhPriceDefault", "kwhPriceTypical", "scrapPercent", …, "markupPercentTypical", "printers": {id: {"watts", …, "wearPerHourTypical", "machineRate", "amortisation"}}, "summary": Summary}` – oben die Werte für alle Drucker, unter `printers` die je Drucker; `summary` für einen Drucker oder alle; unbekannter Drucker `404` |
+| `PUT /api/costs` (nur Besitzer) | Körper mit beliebigen der Hub-Werte (`{"kwhPrice": 0.32, "markupPercent": 40}`) und/oder `{"printerId", …}` mit Drucker-Werten (`watts`, `purchasePrice`, `lifetimeHours`, `wearPerHour`); `null` = zurück zum Richtwert → 200 wie `GET`. Falscher Wert (außerhalb der Grenzen, Text, `true`, NaN) → `400 invalid` mit `field` = Name des Werts („Bitte 0,01 bis 2 € pro kWh.“, „Bitte 10 bis 2000 W.“, „Bitte 0 bis 20.000 €.“, „Bitte 100 bis 100.000 Druckstunden.“, „Bitte 0 bis 5 € pro Druckstunde.“, „Bitte 0 bis 100 %.“, „Bitte 0 bis 200 € pro Stunde.“, „Bitte 0 bis 240 Minuten.“, „Bitte 0 bis 60 Minuten.“, „Bitte 0 bis 500 %.“); kein bekannter Wert im Körper `400`; Drucker-Werte ohne gültigen/bekannten `printerId` `404`; es wird erst gespeichert, wenn alles stimmt (eine Schreibung). SSE `state` danach mit neuem `costs` (Hub-Werte: alle Drucker). Protokoll je Wert, z. B. „Strompreis: 0,32 €/kWh“, „Strom beim Drucken: 140 W“, „Anschaffungspreis: 899 € (Richtwert)“, „Lebensdauer: 5.000 Druckstunden“, „Verschleiß: 0,10 € je Druckstunde“, „Fehldrucke: +10 %“, „Arbeitslohn: 20 € pro Stunde“, „Rüsten: 10 min je Druck“, „Handgriffe: 0,5 min je Teil“, „Aufschlag: 30 %“ |
+
+Oberfläche: Drucker → „Filament & Kalibrierung“ → **„Druckkosten & Kalkulation“**: „Dieser Drucker“ (Strom beim
+Drucken, Anschaffungspreis, Lebensdauer, Verschleiß; darunter „Maschine ≈ 0,28 € je Druckstunde (Anschaffung ÷
+Lebensdauer + Verschleiß)“ und „Abgeschrieben: 22 € von 899 € (3 %) · 125 Druckstunden“) und „Für alle Drucker“
+(Strompreis, Fehldrucke, Arbeitslohn, Rüsten je Druck, Handgriffe je Teil, Aufschlag). Jede Zeile mit einer kurzen
+Erklärung, „Richtwert“ unter dem Wert, Ändern per Eingabedialog (nur Besitzer; „-“ = Richtwert; Strompreis auch in Cent).
 
 **Kostenbuch.** Endet ein Druck (complete / cancelled / error – dort, wo auch der Rollen-Füllstand abzieht), schreibt der
 Hub einen Eintrag nach `costs.json` im Zustandsverzeichnis (0600, atomar, höchstens 1000 Einträge, älteste fallen weg;
-dasselbe Ende nur einmal – gleicher `key` binnen 10 min, ein Nachdruck derselben Datei ist ein eigener Druck; unter
-1 Cent, z. B. beim Aufheizen abgebrochen, kein Eintrag):
+dasselbe Ende nur einmal – gleicher `key` binnen 10 min, ein Nachdruck derselben Datei ist ein eigener Druck; kosten
+Material und Strom unter 1 Cent, z. B. beim Aufheizen abgebrochen, kein Eintrag):
 
 ```json
 { "printerId": "6C1F…", "file": "plate.gcode", "start": 1765870000, "end": 1765895200, "status": "completed",
-  "seconds": 25200, "grams": [74.5, 0.0, 0.0, 0.0], "material": 1.49, "kWh": 1.05, "electricity": 0.37, "total": 1.86,
-  "key": "plate.gcode|420|complete" }
+  "seconds": 25200, "grams": [74.5, 0.0, 0.0, 0.0], "material": 1.49, "kWh": 1.05, "electricity": 0.37,
+  "machine": 1.96, "machineRate": 0.2798, "total": 3.82, "key": "plate.gcode|420|complete" }
 ```
 
 `grams` = tatsächlich verbraucht je Kopf (mitgezählt bzw. Datei × Fortschritt wie beim Füllstand), `status` wie im
 Moonraker-Verlauf (`completed | cancelled | error`), `end` = als der Hub das Ende sah (war der Drucker da nicht
 erreichbar: der letzte Abruf, der ihn drucken sah, bei Klipper plus die `total_duration` bis zum Ende), `start` =
-`end` − `seconds`. Protokoll: „Druckkosten ≈ 1,86 € (Material 1,49 € + Strom 0,37 €)“.
+`end` − `seconds`. `machine` = `seconds` × `machineRate` (der Satz beim Druckende, danach fest). **`total` = Material +
+Strom + Maschine** – die Selbstkosten ohne Fehldruck-Zuschlag, Arbeit und Aufschlag (die hängen nicht am einzelnen
+Druck). Protokoll: „Kosten des Drucks ≈ 3,82 € (Material 1,49 € + Strom 0,37 € + Maschine 1,96 €)“ – bewusst nicht
+„Druckkosten“, das vor dem Druck nur Material + Strom ist.
 
-- `GET /api/printers/{id}/history` (8) gibt jedem Auftrag `cost` = `{"total", "material", "electricity", "kWh", "grams",
-  "seconds", "status"}` oder `null` (gleiche Datei, Ende des Druckers höchstens 15 min neben dem Ende im Kostenbuch,
-  nächstes Paar zuerst; laufende Aufträge ohne Ende haben keine Kosten) und zusätzlich `"summary"`.
+Einträge von vor der Kalkulation (ohne `machine`, `costs.json` Version 1) bekommen beim ersten Start des Hubs einmalig
+ihren Maschinenanteil: `seconds` × Maschinensatz des Druckers zu diesem Zeitpunkt (Richtwert, solange nichts
+eingetragen ist), `total` wird um ihn erhöht; danach gespeichert (Version 2) und fest. Gibt es den Drucker nicht mehr,
+bleibt `machine` `null` (zählt 0). In die Abschreibung zählen sie über ihre `seconds` ohnehin.
+
+- `GET /api/printers/{id}/history` (8) gibt jedem Auftrag `cost` = `{"total", "material", "electricity", "machine",
+  "kWh", "grams", "seconds", "status"}` oder `null` (gleiche Datei, Ende des Druckers höchstens 15 min neben dem Ende im
+  Kostenbuch, nächstes Paar zuerst; laufende Aufträge ohne Ende haben keine Kosten) und zusätzlich `"summary"`.
 - `Summary` = `{"month": Monat, "previous": Vormonat}`, je `{"label": "Dezember", "year": 2026, "month": 12, "count": 18,
-  "total": 12.34, "material": 9.80, "electricity": 2.54, "kWh": 7.26}` (Ortszeit des Hubs, nach Druckende).
-- Verlauf in der Oberfläche: je Zeile „≈ 1,23 €“, oben „Dezember: 12,34 € für 18 Drucke (Material 9,80 € + Strom
-  2,54 €)“, darunter grau der Vormonat.
+  "total": 20.44, "material": 9.80, "electricity": 2.54, "machine": 8.10, "kWh": 7.26}` (Ortszeit des Hubs, nach
+  Druckende; `total` = Material + Strom + Maschine).
+- Verlauf in der Oberfläche: je Zeile „≈ 3,82 €“ (Tooltip: Material + Strom + Maschine), oben „Dezember: 20,44 € für 18
+  Drucke (Material 9,80 € + Strom 2,54 € + Maschine 8,10 €)“, darunter grau der Vormonat und klein „Material + Strom +
+  Maschine, ohne Fehldrucke, Arbeit und Aufschlag“; ohne Eintrag im Monat „Dezember: noch keine Kosten erfasst“.
 
 ## 6. Dateien auf dem Drucker
 
@@ -1251,7 +1313,7 @@ Fehler: 401/403 → `502 cloud_denied`; 404 Repository → `502 cloud_failed` �
   `done` „Fertig geslict.“ | `failed` (Meldung) | `cancelled` „Slicen abgebrochen.“
 - `progress` = `min(0.95, 0.05 + elapsed/300)` bis `done` (1.0), wie die App (GitHub meldet keinen Prozentwert).
 - `result`: `{"itemId": "l…", "fileName": "KLAMMA_0.20mm.gcode", "seconds": 3712, "grams": 12.4, "layers": 120, "bytes": 1234567, "warnings": [], "cost": 0.25, "printCost": PrintCost}`
-  (`cost` = nur Material, `printCost` mit Strom und je Teil, 5.6; ohne Hub `null`).
+  (`cost` = nur Material, `printCost` mit Strom, je Teil und Kalkulation, 5.6; ohne Hub `null`).
 - Protokoll: „In der Cloud geslict: ‹Name› (‹1 h 5 min›, ‹12 g›)“ (info, Quelle „Cloud“) bzw. „Cloud-Slicen fehlgeschlagen:
   ‹Meldung›“ (warning). Nach einem Neustart des Dienstes wird ein laufender Auftrag nicht fortgesetzt (`failed` „Der Dienst
   wurde neu gestartet. Bitte erneut slicen.“).

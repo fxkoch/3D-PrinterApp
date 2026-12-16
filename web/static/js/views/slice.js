@@ -695,7 +695,7 @@ export function openSlice(itemId, { onClose }) {
           ui.metric('clock', 'Druckzeit', res.seconds != null ? fmt.duration(res.seconds) : null),
           ui.metric('scale', 'Filament', fmt.grams(res.grams)),
           ui.metric('layers', 'Schichten', res.layers != null ? String(res.layers) : null)),
-        (res.printCost || res.cost != null) && h('p', { class: 't-caption secondary' }, `${fmt.printCost(res.printCost) ?? `Material ≈ ${fmt.euro(res.cost)}`}${['snapmakerU1', 'kobraS1'].includes(F.printerModel) ? ' · Preise unter „Filament & Kalibrierung“' : ''}`),
+        ui.printCostInfo(res.printCost, { material: res.cost, suffix: ['snapmakerU1', 'kobraS1'].includes(F.printerModel) ? ' · Preise unter „Filament & Kalibrierung“' : '' }),
         h('p', { class: 't-caption2 secondary' }, `Gesliced mit OrcaSlicer (Cloud) · ${slicedSig ? `${matText(item)} · ` : ''}in der Bibliothek als „${res.fileName}“`),
         res.warnings?.length > 0 && h('div', null, ui.plain(`${res.warnings.length} ${res.warnings.length === 1 ? 'Hinweis' : 'Hinweise'} von OrcaSlicer`, {
           cls: 't-footnote', iconName: 'info',
