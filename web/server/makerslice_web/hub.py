@@ -413,6 +413,8 @@ class Runtime:
         speed = getattr(s, "speedPercent", None) or 100.0
         hub, conn = getattr(self, "hub", None), getattr(self, "conn", None)
         if speed >= 99.5 and hub is not None and conn is not None and (getattr(hub, "quiet", None) or {}).get(conn.id) == "full":
+            if getattr(hub, "QUIET_STRATEGY", "percent") == "limit" and getattr(s, "maxVelocity", None) is not None:
+                return hub.QUIET_LIMIT_FACTOR               # tempo limit: only infill and travel are slower
             speed = 50.0                                    # quiet mode on, applied from layer 1 on (enforce_quiet)
         return 1.0 + (100.0 / max(10.0, speed) - 1.0) * 0.78 if speed < 99.5 else 1.0   # 50 %: 1,62× / 1,77× gemessen (14./15.12.)
 
@@ -501,6 +503,15 @@ class PrinterHub:
         # quiet "full" ended during a print inside a protected section (speedlock): the section restores half speed
         # at its end, so the poll loop sets the normal tempo (and cover fan) right after it
         self._speed_back: dict[str, dict] = {}
+        # Tempo limit of the quiet mode (QUIET_STRATEGY "limit"): printer → its own max_velocity from before, so the
+        # limit is taken back when quiet ends – also after a restart of MakerSlice (quiet_limit.json).
+        self.limit_path = store.path.parent / "quiet_limit.json"
+        try:
+            raw = json.loads(self.limit_path.read_text())
+            self._limited: dict[str, float] = {k: float(v) for k, v in raw.items() if isinstance(v, (int, float)) and v > 0}
+        except (OSError, ValueError, AttributeError):
+            self._limited = {}
+        self._started = time.monotonic()
         self.now = datetime.now                     # local time of netzpi (tests set their own)
         self.mono = time.monotonic                  # debounce of new spools: immune to clock steps (tests set it)
         self._replenish_set: dict[str, float] = {}
@@ -865,7 +876,7 @@ class PrinterHub:
         pid = rt.conn.id
         end = entry["end"] if entry is not None else end
         secs = max(0.0, float(seconds or 0.0))
-        if self.energy.was_reported(pid, file_name, end):
+        if self.energy.was_reported(pid, file_name, end, state):
             if rec_key is not None:
                 self.energy.forget(rec_key)
             return None
@@ -883,7 +894,7 @@ class PrinterHub:
                 printer=rt.conn.name, printer_id=pid, file=file_name, state=state, start=start, end=end, seconds=secs,
                 slicer=slicer, split=split, cost=entry, parts=(rec or {}).get("parts") or self._status_parts(rt),
                 material_g=printreport.material_co2(used, materials), hints=hints)
-            if self.energy.was_reported(pid, file_name, end):
+            if self.energy.was_reported(pid, file_name, end, state):
                 if rec_key is not None:             # reported meanwhile (while the hints were looked up)
                     self.energy.forget(rec_key)
                 return None
@@ -972,8 +983,22 @@ class PrinterHub:
 
     # --- Leise-Modus ------------------------------------------------------------------------------------------------
     QUIET_PERCENT = 50
+    # How "Leise" slows a Klipper printer (user 16.12.2026: „Tempolimit finde ich gut“):
+    #   "limit"   SET_VELOCITY_LIMIT VELOCITY=120 – first layer, outer walls, top surfaces and ironing are slower than
+    #             that anyway and stay exactly as sliced; only infill and travel (the loud part) are capped. No G-code
+    #             is changed, a U1 owner measured about +12 % time instead of +60–75 %.
+    #   "percent" M220 50 % with the wrapped sections of speedlock.py (until 16.12.2026) – still used for printers
+    #             without a readable max_velocity (Bambu: speed mode "Leise").
+    QUIET_STRATEGY = "limit"
+    QUIET_LIMIT = 120                # mm/s
+    QUIET_LIMIT_FACTOR = 1.15        # how much longer a print takes with the limit – estimate until measured
+    LEFTOVER_WINDOW = 1800           # s after a start of MakerSlice: a print still at 50 % from "percent" goes to 100 %
+    # „Haubenlüfter nur laut wenn unbedingt nötig bzw sinnvoll“ (16.12.2026): in the cooling mode (PLA/PETG) the cover
+    # fan always runs at the quiet base speed and speeds up by itself above the target temperature. The filter modes
+    # (ASA/ABS) keep the printer's own speed unless a quiet mode is on.
+    HOOD_ALWAYS_QUIET = True
 
-    QUIET_MODES = ("hood", "full")   # hood: only the top cover fan quieter; full: also half speed
+    QUIET_MODES = ("hood", "full")   # hood: only the top cover fan quieter; full: also the tempo
 
     def set_quiet(self, pid: str, mode: str | None) -> None:
         if mode in self.QUIET_MODES:
@@ -1022,7 +1047,7 @@ class PrinterHub:
             self.set_quiet(pid, "full")
             self._quiet_applied.pop(pid, None)
             self._speed_back.pop(pid, None)
-            self.eventlog.add("info", f"Nachts leise ab {cfg['from']}: Haube leise und halbes Tempo", name, pid)
+            self.eventlog.add("info", f"Nachts leise ab {cfg['from']}", name, pid)
         elif not inside and not first and cfg.get("auto"):
             before = cfg.pop("before", None)
             cfg["auto"] = False
@@ -1041,9 +1066,44 @@ class PrinterHub:
             await d.run_gcode(f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp or 45:g} "
                               f"FAN_SPEED=0.6{extra}", timeout=30)
 
+    def uses_limit(self, rt: Runtime) -> bool:
+        """Quiet by a tempo limit: Klipper printers whose max_velocity MakerSlice can read and set."""
+        return (self.QUIET_STRATEGY == "limit" and hasattr(rt.driver, "run_gcode")
+                and getattr(rt.status, "maxVelocity", None) is not None)
+
+    def _save_limited(self) -> None:
+        with contextlib.suppress(OSError):
+            tmp = self.limit_path.with_name(".quiet_limit.json.tmp")
+            tmp.write_text(json.dumps(self._limited))
+            tmp.replace(self.limit_path)
+
+    async def _limit_off(self, rt: Runtime) -> None:
+        """Quiet ended: the printer's own max_velocity from before – printing or not, but never into the blocked
+        G-code queue of a start sequence."""
+        s, pid = rt.status, rt.conn.id
+        before = self._limited.get(pid)
+        if before is None or rt.command_lock.locked() or getattr(s, "klippyState", None) not in (None, "ready"):
+            return
+        if s.state == "printing" and (s.currentLayer is None or s.currentLayer < 1):
+            return
+        if s.maxVelocity is not None and s.maxVelocity >= before - 1:
+            self._limited.pop(pid, None)             # already back (a restart of Klipper resets it)
+            self._save_limited()
+            return
+        if time.monotonic() - self._quiet_applied.get(pid, 0) < 20:
+            return
+        self._quiet_applied[pid] = time.monotonic()
+        try:
+            await rt.driver.run_gcode(f"SET_VELOCITY_LIMIT VELOCITY={before:g}", timeout=30)
+            self.eventlog.add("info", "Leise-Modus beendet: Tempolimit aufgehoben", rt.conn.name, pid)
+        except PrinterError as e:
+            self._quiet_applied[pid] = time.monotonic() + 100
+            log.warning("Tempolimit aufheben %s: %s", rt.conn.name, e)
+
     async def enforce_quiet(self, rt: Runtime) -> None:
-        """While a quiet mode is on and a print runs: "full" keeps half speed (Bambu: speed mode "Leise"), both
-        modes keep the top cover fan quiet. Also switches the night window and, after quiet ended, the tempo back."""
+        """While a quiet mode is on and a print runs: "full" keeps the tempo limit (or half speed / the speed mode
+        "Leise" where there is no limit), and the top cover fan stays quiet. Also switches the night window and takes
+        the tempo back after quiet ended."""
         s = rt.status
         if s is None:
             return
@@ -1052,7 +1112,10 @@ class PrinterHub:
         if s.state not in ("printing", "paused"):
             self._speed_back.pop(pid, None)
         mode = self.quiet.get(pid)
-        if (not mode and pid not in self._speed_back) or s.state != "printing" or rt.command_lock.locked():
+        if pid in self._limited and mode != "full":
+            await self._limit_off(rt)
+        hood_only = not mode and self.HOOD_ALWAYS_QUIET
+        if (not mode and pid not in self._speed_back and not hood_only) or s.state != "printing" or rt.command_lock.locked():
             return
         # Not during the start sequence (heating, bed mesh, flow calibration): the printer's G-code queue is blocked,
         # every try timed out and still stayed queued – eight identical commands piled up (2026-12-12 00:03).
@@ -1072,12 +1135,27 @@ class PrinterHub:
                     await rt.driver.set_speed_percent(100)
                 elif back.get("speed") and speed == "modes" and s.speedMode != 2:
                     await rt.driver.set_speed_mode(2)
-                if back.get("hood"):
+                if back.get("hood") and not self.HOOD_ALWAYS_QUIET:
                     await self._hood_normal(s, rt.driver)
                 self.eventlog.add("info", "Leise-Modus beendet: normales Tempo", rt.conn.name, pid)
                 return
             if mode != "full":
                 pass
+            elif self.uses_limit(rt):
+                if s.maxVelocity > self.QUIET_LIMIT + 1:
+                    self._quiet_applied[pid] = time.monotonic()
+                    self._limited.setdefault(pid, s.maxVelocity)
+                    self._save_limited()
+                    await rt.driver.run_gcode(f"SET_VELOCITY_LIMIT VELOCITY={self.QUIET_LIMIT}", timeout=30)
+                    self.eventlog.add("info", f"Leise-Modus: Tempolimit {self.QUIET_LIMIT} mm/s", rt.conn.name, pid)
+                    return
+                if (speed == "percent" and s.speedPercent is not None and abs(s.speedPercent - self.QUIET_PERCENT) <= 2
+                        and time.monotonic() - self._started < self.LEFTOVER_WINDOW):
+                    # a print that still runs at half speed from before the tempo limit (deploy during a night print)
+                    self._quiet_applied[pid] = time.monotonic()
+                    await rt.driver.set_speed_percent(100)
+                    self.eventlog.add("info", "Leise-Modus: Tempo wieder 100 % (Tempolimit statt halbem Tempo)", rt.conn.name, pid)
+                    return
             elif speed == "percent" and (s.speedPercent is None or abs(s.speedPercent - self.QUIET_PERCENT) > 2):
                 self._quiet_applied[rt.conn.id] = time.monotonic()
                 await rt.driver.set_speed_percent(self.QUIET_PERCENT)
@@ -1086,7 +1164,7 @@ class PrinterHub:
                 self._quiet_applied[rt.conn.id] = time.monotonic()
                 await rt.driver.set_speed_mode(1)
                 self.eventlog.add("info", "Leise-Modus: Tempo-Stufe Leise", rt.conn.name, rt.conn.id)
-            await self._quiet_hood(rt)
+            await self._quiet_hood(rt, cooling_only=not mode)
         except PrinterError as e:
             # busy printer: the command may still be queued there – wait 2 minutes instead of sending it again
             self._quiet_applied[rt.conn.id] = time.monotonic() + 100
@@ -1524,8 +1602,7 @@ class PrinterHub:
         elif reason in ("prices", "noPrices"):
             text = f"Strompreise reichen nicht bis zum Druckende – startet sofort, fertig ca. {at(end_now)}"
         elif reason == "small":
-            text = (f"Später spart weniger als {startplan.MIN_SAVING_CT:.0f} ct – startet sofort, fertig ca. "
-                    f"{at(end_now)}")
+            text = f"Später spart kaum etwas – startet sofort, fertig ca. {at(end_now)}"
         elif reason == "night":
             text = f"Kein erlaubter Start vor {at(fb)} (Nachtruhe) – startet sofort, fertig ca. {at(end_now)}"
         else:
@@ -1918,7 +1995,7 @@ class PrinterHub:
 
     QUIET_HOOD = 0.3
 
-    async def _quiet_hood(self, rt: Runtime) -> None:
+    async def _quiet_hood(self, rt: Runtime, cooling_only: bool = False) -> None:
         """Snapmaker U1 top cover: lower the base speed of its fan to 30 % – the start G-code sets 60 %. In the cooling
         mode (PLA/PETG) the cover keeps its own temperature control: it still speeds up above the target and alarms
         at the critical temperature, so the chamber cannot overheat. Only the base speed is checked, never the speed
@@ -1930,13 +2007,14 @@ class PrinterHub:
         if p.modeId == 1 and p.exhaustBase > q + 0.05:
             gcode = (f"SET_PURIFIER_MODE MODE=1 DESIRE_TEMP={p.desiredTemp or 45:g} ALARM_TEMP={p.criticalTemp or 51:g} "
                      f"FAN_SPEED={q} DYNAMIC_FAN_CONTROL=1")
-        elif p.modeId in (2, 3) and p.innerBase > q + 0.05:
+        elif p.modeId in (2, 3) and p.innerBase > q + 0.05 and not cooling_only:
             gcode = f"SET_PURIFIER_MODE MODE={p.modeId} DESIRE_TEMP={p.desiredTemp:g} FAN_SPEED={q}"
         else:
             return
         self._quiet_applied[rt.conn.id] = time.monotonic()
         await rt.driver.run_gcode(gcode, timeout=30)
-        self.eventlog.add("info", f"Leise-Modus: Haubenlüfter {int(q * 100)} %", rt.conn.name, rt.conn.id)
+        self.eventlog.add("info", f"Haubenlüfter auf leiser Grundstufe ({int(q * 100)} %) – dreht hoch, wenn die Kammer zu warm wird",
+                          rt.conn.name, rt.conn.id)
 
     # --- commands (API.md 5) ---------------------------------------------------------------------------------------
     async def command(self, pid: str, body: dict) -> Runtime:
@@ -2299,7 +2377,9 @@ class PrinterHub:
                     night["auto"] = False
                     night.pop("before", None)
                     self._save_night()
-                if s.state == "printing" or s.state == "paused":
+                if self.uses_limit(rt):
+                    pass                                 # the next poll sets or lifts the tempo limit (enforce_quiet)
+                elif s.state == "printing" or s.state == "paused":
                     if new == "full" or prev == "full":
                         if self.in_fixed(rt.status):
                             # a protected section restores its tempo from before at its end – the poll loop sets
@@ -2310,10 +2390,11 @@ class PrinterHub:
                             await d.set_speed_percent(self.QUIET_PERCENT if new == "full" else 100)
                         elif caps["speed"] == "modes":
                             await d.set_speed_mode(1 if new == "full" else 2)
-                    if new is None and prev:
+                    if new is None and prev and not self.HOOD_ALWAYS_QUIET:
                         await self._hood_normal(s, d)
             text = {"off": "Leise-Modus aus", "hood": "Leise-Modus: nur Haube leise, normales Tempo",
-                    "full": "Leise-Modus: Haube leise und halbes Tempo"}[mode]
+                    "full": (f"Leise-Modus: Tempolimit {self.QUIET_LIMIT} mm/s, Haube leise" if self.uses_limit(rt)
+                             else "Leise-Modus: Haube leise und halbes Tempo")}[mode]
             return "Leise-Modus", text, quiet
         if cmd == "quietNight":
             a, b = body.get("from"), body.get("to")
@@ -2332,8 +2413,8 @@ class PrinterHub:
 
             return "Leise-Modus", (f"Nachts automatisch leise: {cfg['from']}–{cfg['to']} Uhr" if cfg
                                    else "Nachts automatisch leise: aus"), night
-        if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id) == "full":
-            self.set_quiet(rt.conn.id, "hood")   # a speed chosen by hand keeps only the quiet cover
+        if cmd in ("speedPercent", "speedMode") and self.quiet.get(rt.conn.id) == "full" and not self.uses_limit(rt):
+            self.set_quiet(rt.conn.id, "hood")   # a speed chosen by hand keeps only the quiet cover (half speed is gone)
         if cmd in ("speedPercent", "speedMode"):
             self._speed_back.pop(rt.conn.id, None)
 

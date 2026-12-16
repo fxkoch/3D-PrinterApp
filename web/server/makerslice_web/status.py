@@ -196,6 +196,7 @@ class PrinterStatus:
     auxFanPercent: float | None = None  # noqa: N815
     speedMode: int | None = None  # noqa: N815
     speedPercent: float | None = None  # noqa: N815
+    maxVelocity: float | None = None   # noqa: N815 – toolhead.max_velocity (mm/s), the quiet tempo limit sets it
     lightOn: bool | None = None  # noqa: N815
     filamentBox: FilamentBox | None = None  # noqa: N815
     ace: MultiACE | None = None
@@ -340,6 +341,8 @@ class PrinterStatus:
                 self.klippyState = st if st in ("ready", "shutdown", "error", "startup") else None
             if (m := sval(wh, "state_message")) is not None:
                 self.klippyMessage = m.strip() or None
+        if (th := obj(status, "toolhead")) is not None and (mv := num(th.get("max_velocity"))) is not None:
+            self.maxVelocity = float(mv)
         if (th := obj(status, "toolhead")) is not None and (ext := sval(th, "extruder")) is not None:
             if ext == "extruder":
                 self.activeTool = 0

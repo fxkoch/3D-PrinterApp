@@ -368,19 +368,21 @@ function devicePanel(printer, st) {
     const q = st.quiet === true ? 'full' : (st.quiet || 'off');
     const hasHood = !!s.purifier;
     if (content.length) content.push(ui.divider());
-    content.push(h('div', { class: 'subtitle' }, icon('speedometer'), h('span', null, 'Leise-Modus (Wohnzimmer)')),
-      ui.segmented([{ value: 'off', label: 'Aus' }, ...(hasHood ? [{ value: 'hood', label: 'Haube leise' }] : []), { value: 'full', label: 'Ganz leise' }], q,
+    content.push(h('div', { class: 'subtitle' }, icon('speedometer'), h('span', null, 'Leise-Modus')),
+      ui.segmented([{ value: 'off', label: 'Aus' }, { value: 'full', label: 'Leise' }], q === 'hood' ? 'off' : q,
         (mode) => act.command(printer, { command: 'quiet', mode }, 'Leise-Modus'), { disabled: act.isBusy(printer.id), label: 'Leise-Modus' }),
       h('p', { class: 't-caption secondary' }, {
-        off: 'Normales Tempo, Haube wie vom Drucker vorgegeben.',
-        hood: 'Nur die Haubenlüfter laufen mit 30 % – leiser bei vollem Tempo. Wird es in der Kammer zu warm, dreht die Haube selbst hoch.',
-        full: 'Haube 30 % und halbes Tempo für Füllung und Innenwände – am leisesten. Erste Schicht und alles Sichtbare (Außenwände, Brücken, Ober- und Unterseiten, Bügeln) läuft wie bei normalem Tempo, damit die Teile gleich aussehen.',
+        off: hasHood ? 'Normales Tempo. Die Haube läuft immer leise und dreht nur hoch, wenn es in der Kammer zu warm wird.' : 'Normales Tempo.',
+        hood: hasHood ? 'Normales Tempo. Die Haube läuft immer leise und dreht nur hoch, wenn es in der Kammer zu warm wird.' : 'Normales Tempo.',
+        full: printer.model === 'snapmakerU1'
+          ? 'Tempolimit 120 mm/s: Füllung und Fahrwege laufen langsamer und leiser. Erste Schicht, Außenwände, Oberseiten und Bügeln sind ohnehin langsamer und bleiben genau wie bei normalem Tempo. Kostet nur wenig Zeit.'
+          : 'Leise Tempo-Stufe des Druckers – ein Druck dauert länger.',
       }[q]));
     // Nachts automatisch leise (API.md 22.2): "Ganz leise" from–to, afterwards back to the mode from before.
     const night = st.quietNight;
     const setNight = (from, to) => act.command(printer, { command: 'quietNight', from, to }, 'Leise-Modus');
-    content.push(h('label', { class: 'row-toggle' }, h('span', null, 'Nachts automatisch ganz leise'),
-      ui.toggle({ checked: !!night, disabled: act.isBusy(printer.id), label: 'Nachts automatisch ganz leise',
+    content.push(h('label', { class: 'row-toggle' }, h('span', null, 'Nachts automatisch leise'),
+      ui.toggle({ checked: !!night, disabled: act.isBusy(printer.id), label: 'Nachts automatisch leise',
         onChange: (v) => (v ? setNight('23:00', '06:30') : setNight(null, null)) })));
     if (night) {
       const time = (value, other, first) => h('input', { type: 'time', value, class: 'pm-time', disabled: act.isBusy(printer.id),

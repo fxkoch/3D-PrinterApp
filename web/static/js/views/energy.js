@@ -85,7 +85,8 @@ async function editTariff(c, f) {
     value: c[`${f}Default`] ? '' : num(c[f]), placeholder: F.show(c[f]), maxLength: 12, okLabel: 'Übernehmen' });
   if (v == null) return;
   const t = String(v).trim();
-  const value = t === '-' ? null : Number(t.replace(/[^\d.,-]+$/, '').replace(',', '.'));
+  const raw = t.replace(/[^\d.,-]+$/, '').replace(',', '.');
+  const value = t === '-' ? null : (raw === '' ? NaN : Number(raw));   // empty or text: an error, never 0
   if (value != null && !(value >= F.min && value <= F.max)) { ui.showError(`${F.title}: ungültiger Wert`, F.bad); return; }
   saveTariff({ [f]: value }, F.title);
 }

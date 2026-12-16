@@ -47,6 +47,7 @@ DUPLICATE_SECONDS = 600.0       # the same end noticed twice (state flapping, a 
 SAVE_PRINTING = 60.0            # print_energy.json at most every minute while a print runs …
 SAVE_IDLE = 900.0               # … and every 15 min for the battery mix alone
 MAX_REPORTS = 200
+SAME_END_SECONDS = 120.0        # … with the same state: the same print end
 EPS = 1e-9
 
 # Material CO₂ (cradle to gate, kg CO₂e per kg filament) – rough estimates from published LCA data of the polymers,
@@ -306,9 +307,17 @@ class EnergyBook:
         self.reports: list[dict] = []
         self._dirty = False
         self._saved_at = 0.0
-        raw = None
+        # the reports live in their own file, written only when one is added – not every minute of a print (SD card)
+        self.reports_path = path.with_name("print_reports.json")
+        raw, rep = None, None
         with contextlib.suppress(OSError, ValueError):
             raw = json.loads(path.read_text(encoding="utf-8"))
+        with contextlib.suppress(OSError, ValueError):
+            rep = json.loads(self.reports_path.read_text(encoding="utf-8"))
+        old = raw.get("reports") if isinstance(raw, dict) else None       # until 16.12.2026 inside print_energy.json
+        rows = rep.get("reports") if isinstance(rep, dict) else old
+        self.reports = [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("file"), str)
+                        and _num(r.get("end")) is not None and isinstance(r.get("lines"), list)][-MAX_REPORTS:]
         if not isinstance(raw, dict):
             return
         b = raw.get("battery")
@@ -321,18 +330,22 @@ class EnergyBook:
                     and _num(r.get("last")) is not None and isinstance(r.get("slots"), dict)):
                 r["slots"] = {s: c for s, c in r["slots"].items() if str(s).isdigit() and _cell_ok(c)}
                 self.prints[k] = r
-        self.reports = [r for r in raw.get("reports") or [] if isinstance(r, dict) and isinstance(r.get("file"), str)
-                        and _num(r.get("end")) is not None and isinstance(r.get("lines"), list)][-MAX_REPORTS:]
 
     # --- persistence ---------------------------------------------------------------------------------------------
     def save(self) -> None:
         self._dirty = False
         self._saved_at = self.clock()
         try:
-            write_atomic(self.path, json.dumps({"v": 1, "battery": self.battery, "prints": self.prints,
-                                                "reports": self.reports}, ensure_ascii=False).encode())
+            write_atomic(self.path, json.dumps({"v": 1, "battery": self.battery, "prints": self.prints},
+                                               ensure_ascii=False).encode())
         except OSError as e:
             log.warning("print_energy.json nicht gespeichert: %s", e)
+
+    def save_reports(self) -> None:
+        try:
+            write_atomic(self.reports_path, json.dumps({"v": 1, "reports": self.reports}, ensure_ascii=False).encode())
+        except OSError as e:
+            log.warning("print_reports.json nicht gespeichert: %s", e)
 
     def _touch(self, now: float) -> None:
         self._dirty = True
@@ -453,9 +466,14 @@ class EnergyBook:
         return next(((k, r) for k, r in self.prints.items() if r["printerId"] == pid and r["file"] == file
                      and "ended" in r and abs(r["ended"]["end"] - end) < 2), None)
 
-    def was_reported(self, pid: str, file: str, end: float) -> bool:
-        return any(r.get("printerId") == pid and r["file"] == file and abs(r["end"] - end) < DUPLICATE_SECONDS
-                   for r in self.reports[-50:])
+    def was_reported(self, pid: str, file: str, end: float, state: str | None = None) -> bool:
+        """The same end again (a restart, state flapping) – not another short print of the same file right after it:
+        with the state given, only the same state within SAME_END_SECONDS counts."""
+        if state is None:
+            return any(r.get("printerId") == pid and r["file"] == file and abs(r["end"] - end) < DUPLICATE_SECONDS
+                       for r in self.reports[-50:])
+        return any(r.get("printerId") == pid and r["file"] == file and r.get("state") == state
+                   and abs(r["end"] - end) < SAME_END_SECONDS for r in self.reports[-50:])
 
     def add_report(self, report: dict, record_key: str | None = None) -> None:
         """Keeps the report (history), forgets the print's record and writes at once – before anything is sent."""
@@ -464,6 +482,7 @@ class EnergyBook:
         del self.reports[:-MAX_REPORTS]
         if record_key is not None:
             self.prints.pop(record_key, None)
+        self.save_reports()
         self.save()
 
     def forget(self, record_key: str) -> None:

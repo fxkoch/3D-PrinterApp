@@ -27,6 +27,10 @@ from pathlib import Path
 
 MARK = "; MakerSlice speedlock 3"                  # in the file once: already wrapped (any version)
 PERCENT = 101
+# Off since 16.12.2026: "Leise" is a tempo limit now (hub.QUIET_STRATEGY "limit"), which leaves every visible feature
+# as sliced without touching the G-code – no SAVE/RESTORE that a power-loss resume or the fans could trip over.
+# Files wrapped before keep working. Set to True together with QUIET_STRATEGY "percent".
+ENABLED = False
 # OrcaSlicer feature types that end up visible, plus the whole first layer
 PROTECTED = frozenset({"Outer wall", "Overhang wall", "Bridge", "Bottom surface", "Top surface", "Ironing", "Gap infill"})
 OPEN = f"SAVE_GCODE_STATE NAME=MS_FIX\nM220 S{PERCENT}\n"

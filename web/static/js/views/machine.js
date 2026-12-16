@@ -232,7 +232,7 @@ const COST_FIELDS = {
   wearPerHour: { printer: true, title: 'Verschleiß', help: 'Düsen, Druckplatten, Riemen, Wartung', min: 0, max: 5, unit: '€ pro Stunde',
     show: (v) => `${Number(v).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 3 })} €/h`, bad: 'Bitte 0 bis 5 € pro Stunde.',
     ask: 'Was kosten Ersatzteile und Wartung je Druckstunde? Düsen (Glow schleift sie aus), PEI-Platten, Riemen, Lüfter. 0,10 € je Stunde sind 100 € auf 1000 Stunden.' },
-  kwhPrice: { title: 'Strompreis', help: 'fest, wenn kein Börsenpreis da ist (sonst Einstellungen → Energie)', min: 0.01, max: 2, unit: '€ pro kWh', cent: true,
+  kwhPrice: { title: 'Strompreis', help: 'für Schätzungen vor dem Druck und wenn kein Börsenpreis da ist', min: 0.01, max: 2, unit: '€ pro kWh', cent: true,
     show: (v) => `${kwh(v)} €/kWh`, bad: 'Bitte in Euro (z. B. 0,35) oder in Cent (z. B. 35).',
     ask: 'Was kostet eine Kilowattstunde? Steht auf der Stromrechnung als „Arbeitspreis“, meist in Cent: 32 ct = 0,32 €.' },
   scrapPercent: { title: 'Fehldrucke', help: 'Zuschlag für misslungene Drucke', min: 0, max: 100, unit: '%',

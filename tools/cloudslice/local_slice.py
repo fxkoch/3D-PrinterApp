@@ -125,7 +125,7 @@ def main() -> int:
     print(f"Gesliced in {time.monotonic() - t0:.0f} s: {file_name} · {round((info.get('seconds') or 0) / 60)} min · "
           f"{info.get('filament_g')} g")
     from makerslice_web import gcodecheck, preflight, speedlock
-    if s["printerModel"] == "snapmakerU1":            # first layer, tops, ironing: same speed in every tempo (API.md 22)
+    if speedlock.ENABLED and s["printerModel"] == "snapmakerU1":   # only with quiet = half speed (API.md 22)
         print(f"{speedlock.TIP} ({speedlock.apply(gcode)} Abschnitte)")
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)

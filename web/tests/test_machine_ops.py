@@ -230,8 +230,7 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             rt.status.speedPercent = 50.0
             await hub.enforce_quiet(rt)
             self.assertEqual(sent, [50, 100])
-            self.assertEqual(len(hood), 1, "cover fan back to 60 %")
-            self.assertIn("FAN_SPEED=0.6", hood[0])
+            self.assertEqual(hood, [], "the cover fan stays at its quiet base speed (16.12.2026: only loud when needed)")
             # quiet chosen by hand at night stays in the morning
             clock[0] = datetime(2026, 12, 17, 23, 5)
             hub.night_tick("p1", "U1")
@@ -239,6 +238,69 @@ class QuietModeTests(unittest.IsolatedAsyncioTestCase):
             clock[0] = datetime(2026, 12, 18, 7, 0)
             hub.night_tick("p1", "U1")
             self.assertEqual(hub.quiet.get("p1"), "full")
+
+    async def test_quiet_is_a_tempo_limit_on_klipper_printers(self):
+        # user 16.12.2026: „Tempolimit finde ich gut. Haubenlüfter nur laut wenn unbedingt nötig bzw sinnvoll“
+        import tempfile
+        from pathlib import Path
+        from makerslice_web.hub import PrinterHub
+        with tempfile.TemporaryDirectory() as d:
+            mk = lambda: PrinterHub(NS(path=Path(d) / "printers.json", printers=[]), NS(add=lambda *a, **k: None),  # noqa: E731
+                                    allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
+            hub = mk()
+            sent, percent = [], []
+
+            async def gcode(script, timeout=10):
+                sent.append(script)
+
+            async def setp(p):
+                percent.append(p)
+            rt = NS(conn=NS(id="p1", name="U1"), command_lock=asyncio.Lock(),
+                    driver=NS(capabilities=lambda s: {"speed": "percent"}, set_speed_percent=setp, run_gcode=gcode),
+                    status=NS(state="printing", speedPercent=100.0, speedMode=None, currentLayer=5, maxVelocity=500.0,
+                              klippyState="ready",
+                              purifier=NS(modeId=1, exhaustBase=0.6, innerBase=0.0, desiredTemp=42.0, criticalTemp=48.0)))
+            # no quiet mode: only the cover fan goes to its quiet base speed (cooling mode keeps its own control)
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent, ["SET_PURIFIER_MODE MODE=1 DESIRE_TEMP=42 ALARM_TEMP=48 FAN_SPEED=0.3 DYNAMIC_FAN_CONTROL=1"])
+            rt.status.purifier.exhaustBase = 0.3
+            # filter modes (ASA/ABS) keep the printer's speed unless a quiet mode is on
+            rt.status.purifier = NS(modeId=2, exhaustBase=0.0, innerBase=0.6, desiredTemp=50.0, criticalTemp=None)
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(len(sent), 1)
+            rt.status.purifier = NS(modeId=1, exhaustBase=0.3, innerBase=0.0, desiredTemp=42.0, criticalTemp=48.0)
+            # "Leise": the tempo limit, the speed factor is not touched
+            hub.set_quiet("p1", "full")
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent[-1], "SET_VELOCITY_LIMIT VELOCITY=120")
+            self.assertEqual(percent, [])
+            self.assertEqual(mk()._limited, {"p1": 500.0}, "what to go back to survives a restart")
+            rt.status.maxVelocity = 120.0
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(len(sent), 2, "limit is set: nothing again")
+            # a print still at half speed from before (deploy during a night print) goes back to 100 %
+            rt.status.speedPercent = 50.0
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(percent, [100])
+            rt.status.speedPercent = 101.0           # inside a section of an older wrapped file: hands off
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(percent, [100])
+            rt.status.speedPercent = 100.0
+            # quiet off: the limit is lifted – also when the print is over by then
+            hub.set_quiet("p1", None)
+            rt.status.state = "complete"
+            hub._quiet_applied.clear()
+            await hub.enforce_quiet(rt)
+            self.assertEqual(sent[-1], "SET_VELOCITY_LIMIT VELOCITY=500")
+            rt.status.maxVelocity = 500.0
+            await hub.enforce_quiet(rt)
+            self.assertEqual(hub._limited, {})
+            self.assertEqual(len(sent), 3)
 
 
 class ReplenishTests(unittest.IsolatedAsyncioTestCase):

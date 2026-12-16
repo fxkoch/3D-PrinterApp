@@ -1777,6 +1777,26 @@ Wünsche vom 16.12.2026:
 - **Bekannte Grenze:** Setzt ein Druck nach Stromausfall mitten in einem Abschnitt fort, fehlt der gespeicherte Zustand.
   `RESTORE_GCODE_STATE` meldet dann einen Fehler.
 
+### 22.0 Stand 16.12.2026 abends: Leise = Tempolimit
+
+Freigabe: „Tempolimit finde ich gut. Haubenlüfter nur laut wenn unbedingt nötig bzw sinnvoll“.
+
+- **Leise („full“) auf Klipper-Druckern mit lesbarem `toolhead.max_velocity` (U1):** `SET_VELOCITY_LIMIT VELOCITY=120`
+  (`hub.QUIET_LIMIT`) statt `M220 S50`. Erste Schicht, Außenwände, Oberseiten und Bügeln liegen darunter und bleiben
+  wie gesliced. Gedeckelt werden nur Füllung und Fahrwege. Der Tempo-Faktor bleibt 100 %.
+- **Ende des Leise-Modus:** Der Hub setzt den Wert von vorher zurück (`quiet_limit.json`, übersteht einen Neustart),
+  auch wenn der Druck dann schon vorbei ist. Ein Neustart von Klipper setzt das Limit selbst zurück.
+- **Drucker ohne lesbares Limit (Bambu):** weiter die Tempo-Stufe „Leise“ bzw. `M220 S50`.
+- **22.1 ist damit abgeschaltet** (`speedlock.ENABLED = False`): Neue Dateien werden nicht mehr umschlossen. Früher
+  umschlossene Dateien laufen weiter; der Hub fasst das Tempo nicht an, solange 101 % anliegt.
+- **Übergang:** Läuft beim Einspielen ein Druck noch mit 50 %, stellt der Hub ihn in den ersten 30 min einmal auf 100 %.
+- **Haube:** Im Kühlmodus (PLA/PETG, Modus 1) läuft der Haubenlüfter bei jedem Druck auf der leisen Grundstufe von 30 %
+  und dreht über der Zieltemperatur selbst hoch (`HOOD_ALWAYS_QUIET`). Die Filtermodi (ASA/ABS) behalten den Wert des
+  Druckers, außer ein Leise-Modus ist an. Die Stufe „Haube leise“ gibt es auf der Seite nicht mehr.
+- **Zeit:** Die Restzeit rechnet im Leise-Modus mit ×1,15 (`QUIET_LIMIT_FACTOR`, Schätzwert bis zur ersten Messung).
+  Der Startplaner (24.1) rechnet vorerst weiter mit ×1,35 und plant damit eher zu früh als zu spät.
+- **Noch nicht geprüft:** Werkzeugwechsel unter dem Limit (die Wechselbewegungen laufen dann höchstens 120 mm/s).
+
 ### 22.2 Nachts automatisch leise
 
 - **Befehl** `quietNight` (`POST /api/printers/{id}/command`): `{"from": "23:00", "to": "06:30"}`, mit `from: null` aus.
