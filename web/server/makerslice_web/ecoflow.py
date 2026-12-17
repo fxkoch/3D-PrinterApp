@@ -36,7 +36,7 @@ import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -175,6 +175,22 @@ def parse_quota(data) -> dict:
             "keys": sorted(flat)}
 
 
+SUN_LAT, SUN_LON = 51.0, 10.0   # the middle of Germany – only to tell day from night, sent nowhere
+
+
+def sun_up(ts: float) -> bool:
+    """Is the sun above the horizon (with 2° margin) in the middle of Germany? On the real STREAM system (17.12.2026,
+    06:18, dark) the main unit reported powGetPvSum = 1590 W while the other units' batteries fed the house: the live
+    „PV“ value also contains their discharge. At night it therefore counts as battery, never as sun."""
+    d = datetime.fromtimestamp(ts, tz=timezone.utc)
+    n = d.timetuple().tm_yday
+    decl = math.radians(-23.44) * math.cos(2 * math.pi * (n + 10) / 365)
+    hour = d.hour + d.minute / 60 + SUN_LON / 15            # local solar time (the equation of time is within the margin)
+    lat = math.radians(SUN_LAT)
+    elev = math.asin(math.sin(lat) * math.sin(decl) + math.cos(lat) * math.cos(decl) * math.cos(math.radians(15 * (hour - 12))))
+    return math.degrees(elev) > -2.0
+
+
 def combine(parts: list[dict]) -> dict:
     """The values of all devices of a STREAM system: only one device (the system's main unit, 16.12.2026 the STREAM AC
     „Bad links“, not the STREAM Ultra) reports the system's battery level, grid and load – the others report 0. So the
@@ -285,6 +301,8 @@ class SolarProfile:
     def expected(self, ts: float) -> float | None:
         """Learned watts for the slot of day of `ts`: the mean of each day's slot average, None without data."""
         _, slot = self.slot_of(ts)
+        if not sun_up(ts):
+            return 0.0                      # also for slots learned before the night guard (battery counted as sun)
         means = [s[slot][0] / s[slot][1] for s in self._recent() if slot in s and s[slot][1] > 0]
         return sum(means) / len(means) if means else None
 
@@ -454,6 +472,8 @@ class EcoFlow:
             if not parts:
                 raise ValueError(first_error or "EcoFlow meldet keine Werte")
             values = combine(parts)
+            if values["solarW"] and not sun_up(self.clock()):
+                values["solarW"] = 0.0      # night: what the main unit calls PV is the other units' battery (sun_up)
             names = key_names(values["keys"], cred["serial"])
             if not self._keys_logged:
                 # once (per set of credentials), before anything is decided about the values: which names came –

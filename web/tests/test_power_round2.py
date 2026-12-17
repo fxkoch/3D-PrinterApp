@@ -749,7 +749,7 @@ class EcoFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(prof.day_count(), 14, "only the last 14 days")
             self.assertAlmostEqual(prof.expected(at(17, 12, 7)), sum(10 * d + 5 for d in range(3, 17)) / 14)
             self.assertEqual(prof.expected(at(17, 12, 20)), 0.0)
-            self.assertIsNone(prof.expected(at(17, 3)), "no data for the night")
+            self.assertEqual(prof.expected(at(17, 3)), 0.0, "night: never sun (ecoflow.sun_up)")
             again = SolarProfile(path, lambda: now[0])
             self.assertAlmostEqual(again.expected(at(17, 12, 7)), prof.expected(at(17, 12, 7)), "kept on disk")
             path.write_text("{kaputt")
@@ -868,9 +868,9 @@ class EffectivePriceTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(r.hub.effective_price(slot, 150), 12.5, msg="25 × (1 − 75/150)")
             self.assertEqual(r.hub.effective_price(slot, 50), 0.0, "the sun covers it all: free")
             self.assertEqual(r.hub.effective_price(slot + 900, 150), 25.0, "next slot: no learned profile yet")
-            # learned: yesterday 23:00 brought 30 W (moonlight in a test)
+            # „learned“ at night (the STREAM calls its batteries' discharge PV, 17.12.2026): never counts as sun
             r.hub.solar.profile.add(at(15, 23, 5), 30)
-            self.assertAlmostEqual(r.hub.effective_price(int(at(16, 23)), 150), 11.5 * 0.8)
+            self.assertAlmostEqual(r.hub.effective_price(int(at(16, 23)), 150), 11.5)
             self.assertIsNone(r.hub.effective_price(int(at(19, 0)), 150), "no spot price: none")
             # a 4 h print at 150 W planned on effective prices: the sunny slot counts less
             self.assertEqual(r.rt.state_json()["power"]["solar"], {"watts": 75, "soc": 40})
@@ -1080,3 +1080,14 @@ class StreamSystemTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NightGuardTests(unittest.TestCase):
+    def test_what_the_stream_calls_pv_at_night_is_not_sun(self):
+        from datetime import datetime
+        winter_dark = datetime(2026, 12, 17, 6, 18).timestamp()       # the real case: 1590 W „PV“ before sunrise
+        winter_noon = datetime(2026, 12, 17, 12, 30).timestamp()
+        summer_evening = datetime(2026, 6, 21, 20, 30).timestamp()
+        summer_night = datetime(2026, 6, 21, 23, 30).timestamp()
+        self.assertEqual([ecoflow.sun_up(x) for x in (winter_dark, winter_noon, summer_evening, summer_night)],
+                         [False, True, True, False])
