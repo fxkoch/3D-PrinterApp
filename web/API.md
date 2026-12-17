@@ -2368,9 +2368,17 @@ Wunsch vom 17.12.2026: „Wo kann ich Tibber jetzt hinterlegen?“ → Einstellu
   - Bei mehreren Zuhause zählt das erste, dessen Vertrag Preise hat.
   - Anmeldefehler kommen als HTTP 200 mit `errors[].extensions.code` `UNAUTHENTICATED`: Geprüft wird `errors`, nicht
     der Status („Tibber lehnt den Schlüssel ab – bitte den Access Token prüfen“).
-- **Abruf:** alle 30 min; zwischen 13:00 und 15:00 Ortszeit alle 10 min, bis die Preise für morgen da sind (vor 13:00
-  spätestens um 13:00). Dazu jedes Mal bis zu 30 s Zufall, damit nie zur vollen Minute gefragt wird. Nur mit
-  hinterlegtem Schlüssel, sofort nach dem Sichern. Schalter wie 23.1 (`MAKERSLICE_POWER_PRICES`): mit `--dev-user`,
+- **Abruf – sparsam** (seit 17.12.2026; an dem Morgen, als der Schlüssel kam, verlor EcoFlow den Tibber Pulse): Die
+  Preise ändern sich einmal am Tag. Sind die Preise für morgen da, fragt der Hub erst wieder um 13:00 des Folgetags.
+  Mit den Preisen von heute: nichts vor 13:00, dann alle 30 min, bis die Preise für morgen da sind. Fehlt der Preis der
+  laufenden Viertelstunde: alle 30 min. Üblich sind so ein bis drei Anfragen am Tag (vorher rund 50). Ein Neustart
+  fragt nur, wenn ein Preis fällig ist (`Tibber.due`). Dazu jedes Mal bis zu 30 s Zufall, damit nie zur vollen Minute
+  gefragt wird. Nur mit hinterlegtem Schlüssel und ohne Pause; nach dem Sichern eines Schlüssels sofort.
+- **Pause:** `PUT /api/energy/tibber/pause` `{"paused": true | false}` (nur Besitzer) → wie `GET /api/energy`, dort
+  `tibber.paused`. Pausiert geht keine einzige Anfrage an Tibber (`tibber_pause.json` im Zustandsordner, übersteht
+  Neustarts). Die schon geholten Preise gelten weiter, danach schätzt der Hub aus dem Börsenpreis (5.6). Ein neuer oder
+  entfernter Schlüssel beendet die Pause. Protokoll: „Tibber: Abfrage pausiert“ / „Tibber: Abfrage läuft wieder“. Auf
+  der Seite: Schalter „Abfrage pausieren“ im Block „Tibber“. Schalter wie 23.1 (`MAKERSLICE_POWER_PRICES`): mit `--dev-user`,
   Test-Endpunkten und in `Config` ohne `load()` aus.
 - **Fehler:** Die Pause verdoppelt sich: 1, 2, 4, 8, höchstens 15 min. Ein Ausfall steht als eine Zeile im Journal
   („Tibber nicht abrufbar: …“, nach dem nächsten Erfolg „Tibber wieder abrufbar“); `outbound.py` schreibt die Aufrufe

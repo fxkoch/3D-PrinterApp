@@ -46,7 +46,7 @@ OWNER_ONLY = [
     ("*", re.compile(r"/api/slice/worker(/.*)?")),        # the owner's Mac as local slicer (API.md 16.7)
     ("PUT", re.compile(r"/api/alerts")),
     ("PUT", re.compile(r"/api/costs")),                   # cost settings and calculation (API.md 5.6)
-    ("PUT", re.compile(r"/api/energy(/tibber|/pause)?")),  # EcoFlow keys and pause (API.md 24.3), Tibber token (26)
+    ("PUT", re.compile(r"/api/energy(/tibber)?(/pause)?")),  # EcoFlow keys, Tibber token (API.md 24.3, 26), their pauses
     ("DELETE", re.compile(r"/api/energy(/tibber)?")),
     ("POST", re.compile(r"/api/alerts/test")),
     ("*", re.compile(r"/api/guests(/.*)?")),

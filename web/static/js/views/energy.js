@@ -14,7 +14,7 @@ import { store, changed, resource, setResource, resourceError } from '../store.j
 const E = { accessKey: '', secretKey: '', serial: '', token: '', busy: null, last: null, error: null, saved: false, gen: 0 };
 const energyDoc = () => resource('energy', '/api/energy', { maxAge: 30000 });
 const energy = () => energyDoc()?.ecoflow ?? null;
-const NO_TIBBER = { configured: false, token: null, now: null, until: null, fetchedAt: null, error: null };
+const NO_TIBBER = { configured: false, token: null, now: null, until: null, fetchedAt: null, error: null, paused: false };
 const tibber = () => energyDoc()?.tibber ?? NO_TIBBER;      // an older server: no Tibber yet
 
 export function settingsRows() {
@@ -62,6 +62,10 @@ const saveTibber = () => run('tibber-save', async () => {
   Object.assign(E, { token: '', saved: true, gen: E.gen + 1 });   // a new, empty input
 });
 
+const setTibberPaused = (paused) => run('tibber-pause', async () => {
+  setResource('energy', await put('/api/energy/tibber/pause', { paused }));
+});
+
 async function removeTibber() {
   const ok = await ui.actionSheet({ title: 'Tibber-Schlüssel entfernen?', message: 'netzpi löscht den Schlüssel und die Tibber-Preise. Dein Strompreis wird dann wieder aus dem Börsenpreis geschätzt.',
     actions: [{ label: 'Entfernen', value: true, destructive: true }] });
@@ -86,7 +90,12 @@ const notes = (mine, savedText) => [
   mine && E.error && h('p', { class: 'callout-line c-red form-error' }, icon('xmark-octagon'), h('span', null, E.error))];
 
 function tibberGroup(t, busy) {
-  return ui.group({ header: 'Tibber', footer: 'Den Schlüssel („Access Token“) legst du unter developer.tibber.com an und trägst ihn hier selbst ein.' },
+  const owner = store.session?.user?.role !== 'member';
+  const footer = 'Den Schlüssel („Access Token“) legst du unter developer.tibber.com an und trägst ihn hier selbst ein.'
+    + (!t.configured ? '' : t.paused
+      ? ' Pausiert: MakerSlice schickt Tibber gerade keine einzige Anfrage. Die schon geholten Preise gelten weiter, danach wird aus dem Börsenpreis geschätzt.'
+      : ' MakerSlice fragt sparsam nach: einmal am Tag ab 13 Uhr, bis die Preise für morgen da sind.');
+  return ui.group({ header: 'Tibber', footer },
     h('div', { class: 'row' }, field('tibber-token', { type: 'password', placeholder: t.token ? `Access Token: ${t.token}` : 'Access Token', 'aria-label': 'Tibber Access Token',
       value: E.token, disabled: busy,
       oninput: (ev) => { const had = !!E.token.trim(); E.token = ev.target.value; if (had !== !!E.token.trim()) changed(); } })),
@@ -95,6 +104,8 @@ function tibberGroup(t, busy) {
     t.configured && t.error && h('div', { class: 'row multiline' }, h('div', { class: 'result-line' }, icon('warn-fill', 'c-orange'), h('span', null, t.error))),
     t.configured && h('div', { class: 'row' }, h('span', null, 'Preis jetzt'), h('span', { class: 'value num' }, t.now != null ? `${fmt.decimal(t.now, 1)} ct/kWh` : '–')),
     t.configured && h('div', { class: 'row' }, h('span', null, 'Stand'), h('span', { class: 'value' }, t.until != null ? `Preise bis ${untilText(t.until)} vorhanden` : 'noch keine Preise')),
+    t.configured && owner && h('label', { class: 'row' }, h('span', { class: 'grow' }, 'Abfrage pausieren'),
+      ui.toggle({ checked: !!t.paused, disabled: busy, label: 'Tibber-Abfrage pausieren', onChange: setTibberPaused })),
     t.configured && h('button', { type: 'button', class: 'row destructive', disabled: busy, onclick: removeTibber },
       h('span', { class: 'grow' }, 'Entfernen'), E.busy === 'tibber-delete' && ui.spinnerIcon()));
 }

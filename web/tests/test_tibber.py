@@ -145,7 +145,7 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
                           body["query"])
             self.assertEqual(list(body), ["query"])
             self.assertEqual(t.public(), {"configured": True, "token": "hinterlegt", "now": 30.2,
-                                          "until": int(at(17, 23, 45)), "fetchedAt": T0, "error": None})
+                                          "until": int(at(17, 23, 45)), "fetchedAt": T0, "error": None, "paused": False})
             self.assertEqual((t.price_now(), t.has_tomorrow(T0)), (30.2, True))
             self.assertAlmostEqual(t.average(at(16, 22), 2 * 3600), 29.3)
             self.assertIsNone(t.average(at(17, 23), 2 * 3600), "a slot without a price: no average")
@@ -209,22 +209,61 @@ class RefreshTests(unittest.IsolatedAsyncioTestCase):
 # --- when it asks ------------------------------------------------------------------------------------------------------
 
 class ScheduleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_every_30_min_and_every_10_min_after_13_until_tomorrow_is_there(self):
+    async def test_once_a_day_from_13_until_tomorrow_is_there(self):
+        """17.12.2026: sparing – EcoFlow lost the Tibber Pulse the morning MakerSlice got its token („Anscheinend mag
+        er es nicht wenn … mehrere Programme gleichzeitig auf den api zugreifen“)."""
         with tempfile.TemporaryDirectory() as d:
             t, clock = client(d, at(16, 10))
+            self.assertTrue(t.due(), "no price yet")
+            self.assertEqual(t.poll_delay(), 1800, "without a price for now: every 30 min")
             today = answer(rows(at(16, 0), at(17, 0), day_night))
             await t.refresh(fetch_of(today))
             self.assertFalse(t.has_tomorrow(clock[0]))
-            for hour, minute, second, want in ((10, 0, 0, 1800), (12, 29, 0, 1800), (12, 50, 0, 600), (12, 59, 30, 30),
-                                               (13, 0, 0, 600), (14, 59, 0, 600), (15, 0, 0, 1800), (23, 50, 0, 1800)):
+            for hour, minute, second, want, due in ((10, 0, 0, 10800, False), (12, 29, 0, 1860, False),
+                                                    (12, 50, 0, 600, False), (12, 59, 30, 30, False),
+                                                    (13, 0, 0, 1800, True), (14, 59, 0, 1800, True),
+                                                    (15, 0, 0, 1800, True), (23, 50, 0, 1800, True)):
                 clock[0] = at(16, hour, minute) + second
-                self.assertEqual(t.poll_delay(), want, f"{hour}:{minute:02d}:{second:02d}")
+                self.assertEqual((t.poll_delay(), t.due()), (want, due), f"{hour}:{minute:02d}:{second:02d}")
             clock[0] = at(16, 13, 10)
             await t.refresh(fetch_of(two_days()))
             self.assertTrue(t.has_tomorrow(clock[0]))
-            self.assertEqual(t.poll_delay(), 1800, "tomorrow is there: every 30 min again")
+            self.assertEqual((t.poll_delay(), t.due()), (at(17, 13) - at(16, 13, 10), False),
+                             "tomorrow is there: nothing until 13:00 of the next day")
             clock[0] = at(17, 13, 5)
-            self.assertEqual(t.poll_delay(), 600, "the next day: its tomorrow is missing")
+            self.assertEqual((t.poll_delay(), t.due()), (1800, True), "the next day: its tomorrow is missing")
+
+    async def test_a_restart_with_all_prices_and_a_pause_ask_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            t, clock = client(d, at(16, 13, 10))
+            await t.refresh(fetch_of(two_days()))
+            calls: list = []
+            again, _ = client(d, at(16, 18), token=None)             # MakerSlice restarts (a deploy)
+            again.start(fetch_of(two_days(), calls=calls))
+            await asyncio.sleep(0.05)
+            self.assertEqual(calls, [], "tomorrow's prices are there: a restart asks nothing")
+            self.assertEqual(again.price_now(), t.prices[int(at(16, 18))])
+            await again.stop()
+            # paused: not even a missing price is asked for; the pause survives a restart and the prices stay
+            late, late_clock = client(d, at(17, 13, 5), token=None)
+            self.assertTrue(late.due())
+            late.set_paused(True)
+            self.assertTrue(late.public()["paused"])
+            late.start(fetch_of(two_days(), calls=calls))
+            await asyncio.sleep(0.05)
+            self.assertEqual(calls, [], "paused: not a single call")
+            self.assertIsNotNone(late.price_now(), "the prices already there stay in use")
+            self.assertTrue(client(d, at(17, 13, 5), token=None)[0].paused)
+            late.set_paused(False)
+            for _ in range(100):
+                if calls:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(len(calls), 1, "resumed: the due call right away")
+            await late.stop()
+            late.set_paused(True)
+            late.store(FAKE_TOKEN + "-2")
+            self.assertFalse(late.paused, "a new token ends the pause")
 
     async def test_an_outage_backs_off_to_15_min_with_one_journal_line_and_keeps_the_prices(self):
         with tempfile.TemporaryDirectory() as d:
@@ -241,13 +280,14 @@ class ScheduleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("makerslice.tibber", "INFO") as cm:
                 self.assertTrue(await t.refresh(fetch_of(two_days())))
             self.assertEqual(cm.output, ["INFO:makerslice.tibber:Tibber wieder abrufbar"])
-            self.assertEqual((t.poll_delay(), t.error), (1800, None))
+            self.assertEqual((t.poll_delay(), t.error), (tibber.day_start(t.clock(), 1) + 13 * 3600 - t.clock(), None))
             with self.assertLogs("makerslice.tibber", "WARNING"):
                 await t.refresh(fetch_of(OSError("x")))
                 await t.refresh(fetch_of(OSError("x")))
             self.assertEqual(t.poll_delay(), 120)
             t.store(FAKE_TOKEN + "-2")
-            self.assertEqual((t.poll_delay(), t.error, len(t.prices)), (1800, None, 192), "a new token: from the start")
+            self.assertEqual((t.failing, t.error, len(t.prices), t._force), (False, None, 192, True),
+                             "a new token: from the start, asked right away")
 
     async def test_the_loop_asks_only_with_a_token_and_right_after_a_new_one(self):
         with tempfile.TemporaryDirectory() as d:
@@ -466,7 +506,8 @@ class TokenRouteTests(unittest.IsolatedAsyncioTestCase):
         from makerslice_web.hub import HUB
         hub = self.app[HUB]
         self.assertIsNone(hub.tibber._task, "the power_prices switch is off in tests: Tibber is never asked")
-        nothing = {"configured": False, "token": None, "now": None, "until": None, "fetchedAt": None, "error": None}
+        nothing = {"configured": False, "token": None, "now": None, "until": None, "fetchedAt": None, "error": None,
+                   "paused": False}
         status, data, _ = await self.call(OWNER, "GET", "/api/energy")
         self.assertEqual((status, data["tibber"], data["ecoflow"]["configured"]), (200, nothing, False))
         for method in ("PUT", "DELETE"):
@@ -501,6 +542,20 @@ class TokenRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Tibber: Schlüssel hinterlegt", [e["message"] for e in journal["entries"]])
         for text in (*texts, *cm.output, *(str(r.args) for r in cm.records)):
             self.assertNotIn(FAKE_TOKEN, text)
+        # the pause switch (17.12.2026): owner only, kept in the state dir, in the event log
+        status, _, _ = await self.call(MEMBER, "PUT", "/api/energy/tibber/pause", {"paused": True})
+        self.assertEqual(status, 403, "owner only")
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/tibber/pause", {"paused": 1})
+        self.assertEqual((status, data["error"]["field"]), (400, "paused"))
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/tibber/pause", {"paused": True})
+        self.assertEqual((status, data["tibber"]["paused"], data["tibber"]["token"]), (200, True, "hinterlegt"))
+        self.assertTrue((self.cfg.state_dir / "tibber_pause.json").exists())
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/tibber/pause", {"paused": False})
+        self.assertEqual((status, data["tibber"]["paused"]), (200, False))
+        _, journal, _ = await self.call(OWNER, "GET", "/api/log?limit=50")
+        messages = [e["message"] for e in journal["entries"]]
+        self.assertIn("Tibber: Abfrage pausiert", messages)
+        self.assertIn("Tibber: Abfrage läuft wieder", messages)
         status, _, _ = await self.call(OWNER, "DELETE", "/api/energy/tibber")
         self.assertEqual(status, 204)
         self.assertFalse(f.exists())

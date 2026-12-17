@@ -40,12 +40,16 @@ log = logging.getLogger("makerslice.tibber")
 API = "https://api.tibber.com/v1-beta/gql"
 SECRET_FILE = "tibber.json"                   # vault: {"token"}
 PRICE_FILE = "tibber_prices.json"             # state dir: {"fetchedAt", "prices": [[slot, ct], …]}
+PAUSE_FILE = "tibber_pause.json"              # state dir: there = the owner paused the calls to Tibber
 QUERY = ("{ viewer { homes { currentSubscription { priceInfo%s { today { total energy tax startsAt } "
          "tomorrow { total energy tax startsAt } } } } } }")
 QUARTERS = "(resolution: QUARTER_HOURLY)"
 SLOT = 900                                    # 15 min, the price grid
-POLL = 1800.0                                 # every 30 min while a token is stored …
-NEXT_DAY_POLL = 600.0                         # … every 10 min …
+# Sparing (17.12.2026, the user's EcoFlow lost the Tibber Pulse the morning the token came: „Anscheinend mag er es
+# nicht wenn beim Ecoflow mehrere Programme gleichzeitig auf den [Tibber-]api zugreifen“): the prices change once a
+# day, so with tomorrow's prices nothing is asked until 13:00 of the next day, and with today's nothing before 13:00.
+POLL = 1800.0                                 # every 30 min while a price is missing …
+NEXT_DAY_POLL = 1800.0                        # … and
 NEXT_DAY_WINDOW = (13 * 60, 15 * 60)          # … from 13:00 to 15:00 (minutes of the local day) until tomorrow is there
 RETRY = 60.0                                  # while failing 1, 2, 4, 8 … min,
 MAX_BACKOFF = 900.0                           # at most every 15 min
@@ -168,6 +172,9 @@ class Tibber:
         self.error: str | None = None
         self.version = 0                           # changes with the prices
         self._fails = 0                            # failed calls in a row (the poll pause doubles)
+        self._force = False                        # a new token: ask whatever is there
+        self._pause_path = state_dir / PAUSE_FILE
+        self.paused = self._pause_path.exists()    # the owner paused the calls: nothing is asked, the prices stay
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
         if self.configured():                      # prices without a token are not used (the owner removed it)
@@ -192,6 +199,7 @@ class Tibber:
     def store(self, token: str) -> None:
         """A (new) token, checked by the route. The prices stay until the next answer replaces them."""
         self.vault.write_json(SECRET_FILE, {"token": token})
+        self._force = True
         self._reset()
 
     def clear(self) -> None:
@@ -204,9 +212,28 @@ class Tibber:
 
     def _reset(self) -> None:
         self.failing, self.error, self._fails = False, None, 0
+        self._pause(False)                           # a new or removed token ends a pause
         self.version += 1
         if self._wake is not None:
             self._wake.set()                         # a new token: ask right away
+
+    # --- pause (the owner's switch) --------------------------------------------------------------------------------
+    def _pause(self, on: bool) -> None:
+        if on:
+            self._pause_path.write_text(json.dumps({"since": round(self.clock())}))
+        else:
+            with contextlib.suppress(OSError):
+                self._pause_path.unlink()
+        self.paused = on
+
+    def set_paused(self, on: bool) -> None:
+        """Paused: not a single call to Tibber; the prices already fetched stay in use until they run out (then the
+        hub estimates from the spot price). Resumed: asked when a price is due (`due`)."""
+        self._pause(on)
+        self.failing, self.error, self._fails = False, None, 0
+        self.version += 1
+        if not on and self._wake is not None:
+            self._wake.set()
 
     # --- prices ----------------------------------------------------------------------------------------------------
     def price_now(self) -> float | None:
@@ -238,7 +265,7 @@ class Tibber:
         on = self.configured()
         return {"configured": on, "token": "hinterlegt" if on else None, "now": self.price_now(),
                 "until": max(self.prices) if self.prices else None, "fetchedAt": self.fetched_at or None,
-                "error": self.error}
+                "error": self.error, "paused": self.paused}
 
     def _prune(self, now: float) -> None:
         lo, hi = now - KEEP_BEFORE - SLOT, day_start(now, 2)
@@ -253,20 +280,34 @@ class Tibber:
             log.warning("tibber_prices.json nicht gespeichert: %s", e)
 
     # --- polling ---------------------------------------------------------------------------------------------------
+    def due(self) -> bool:
+        """Is there anything to ask for? Not while tomorrow's prices are there, and not before 13:00 while the current
+        quarter hour has its price (a restart of MakerSlice then asks nothing)."""
+        if self.failing or self.price_now() is None:
+            return True
+        now = self.clock()
+        if self.has_tomorrow(now):
+            return False
+        d = datetime.fromtimestamp(now)
+        return d.hour * 60 + d.minute >= NEXT_DAY_WINDOW[0]
+
     def poll_delay(self) -> float:
-        """Pause before the next call: 30 min; 10 min between 13:00 and 15:00 until tomorrow's prices are there (before
-        13:00 at the latest at 13:00); while failing 1, 2, 4, 8 … at most 15 min."""
+        """Pause before the next call. With tomorrow's prices: until 13:00 of the next day. With today's: until 13:00,
+        then every 30 min until tomorrow's prices are there. Without a price for now: every 30 min. While failing 1,
+        2, 4, 8 … at most 15 min."""
         if self.failing:
             return min(MAX_BACKOFF, RETRY * 2 ** min(max(self._fails, 1) - 1, 10))
         now = self.clock()
+        first, last = NEXT_DAY_WINDOW
         if self.has_tomorrow(now):
-            return POLL
+            return max(POLL, day_start(now, 1) + first * 60 - now)
         d = datetime.fromtimestamp(now)
         minute = d.hour * 60 + d.minute + d.second / 60
-        first, last = NEXT_DAY_WINDOW
         if first <= minute < last:
             return NEXT_DAY_POLL
-        return min(POLL, (first - minute) * 60) if minute < first else POLL
+        if minute < first:
+            return (first - minute) * 60 if self.price_now() is not None else min(POLL, (first - minute) * 60)
+        return POLL
 
     async def refresh(self, fetch: Fetch) -> bool:
         token = self.token()
@@ -302,7 +343,8 @@ class Tibber:
         self._wake = asyncio.Event()
         while True:
             try:
-                if self.configured():
+                if self.configured() and not self.paused and (self._force or self.due()):
+                    self._force = False
                     await self.refresh(fetch)
             except asyncio.CancelledError:
                 raise
@@ -345,6 +387,23 @@ async def put_tibber(request):
     return web.json_response(energy_json(hub, owner=True))                          # PUT: owner only (users.py)
 
 
+async def put_tibber_pause(request):
+    """PUT /api/energy/tibber/pause {"paused": true | false}: the owner pauses or resumes the calls to Tibber."""
+    from aiohttp import web
+    from .ecoflow import energy_json
+    from .errors import invalid
+    from .features import json_body
+    from .hub import HUB
+    hub = request.app[HUB]
+    on = (await json_body(request)).get("paused")
+    if not isinstance(on, bool):
+        raise invalid("Bitte „paused“ mit true oder false senden.", "paused")
+    if on != hub.tibber.paused:
+        hub.tibber.set_paused(on)
+        hub.eventlog.add("info", "Tibber: Abfrage pausiert" if on else "Tibber: Abfrage läuft wieder", "MakerSlice")
+    return web.json_response(energy_json(hub, owner=True))                          # PUT: owner only (users.py)
+
+
 async def delete_tibber(request):
     from aiohttp import web
     from .hub import HUB
@@ -360,3 +419,4 @@ def setup(app) -> None:
     r = app.router
     r.add_put("/api/energy/tibber", put_tibber)
     r.add_delete("/api/energy/tibber", delete_tibber)
+    r.add_put("/api/energy/tibber/pause", put_tibber_pause)
