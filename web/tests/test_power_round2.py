@@ -725,8 +725,8 @@ class EcoFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(cm.output), 1, "logged once")
             self.assertEqual(ef.live["solarW"], 420.5, "the last values stay")
             self.assertEqual(ef.summary(), {"watts": 420, "soc": 85})
-            now[0] += 16 * 60
-            self.assertIsNone(ef.summary(), "too old for the page")
+            now[0] += ecoflow.SHOWN
+            self.assertIsNone(ef.summary(), "too old for the page (20 min)")
             # the poll loop never ends on errors
             ef2 = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: now[0])
             ef2.start(broken)
@@ -807,7 +807,7 @@ class EcoFlowTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as d:
             ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: T0)
             ef.store(dict(FAKE_CRED))
-            self.assertEqual(ef.poll_delay(), 60)
+            self.assertEqual(ef.poll_delay(), 300)
 
             async def broken(url, headers):
                 raise OSError("keine Verbindung")
@@ -816,17 +816,17 @@ class EcoFlowTests(unittest.IsolatedAsyncioTestCase):
                 for _ in range(7):
                     await ef.refresh(broken)
                     delays.append(ef.poll_delay())
-            self.assertEqual(delays, [60, 120, 240, 480, 900, 900, 900], "60 s, doubling, at most 15 min")
+            self.assertEqual(delays, [300, 600, 1200, 1800, 1800, 1800, 1800], "5 min, doubling, at most 30 min")
             self.assertEqual(len(cm.output), 1, "one line for the outage")
 
             async def good(url, headers):
                 return quota_answer({"powGetPvSum": 10})
             self.assertTrue(await ef.refresh(good))
-            self.assertEqual(ef.poll_delay(), 60, "back to every minute")
+            self.assertEqual(ef.poll_delay(), 300, "back to every 5 min")
             for _ in range(3):
                 await ef.refresh(broken)
             ef.store({"serial": "NEUESERIE42"})
-            self.assertEqual(ef.poll_delay(), 60, "new credentials: every minute again")
+            self.assertEqual(ef.poll_delay(), 300, "new credentials: every 5 min again")
         # the fetch asks outbound.py to stay quiet …
         calls = []
 
@@ -960,6 +960,23 @@ class EnergyRouteTests(unittest.IsolatedAsyncioTestCase):
         for secret in FAKE_CRED.values():
             self.assertNotIn(secret, log_text)
         self.assertIn("EcoFlow: Seriennummer hinterlegt", log_text)
+        # the pause switch (17.12.2026): owner only, kept in the state dir, in the event log
+        status, _, _ = await self.call(MEMBER, "PUT", "/api/energy/pause", {"paused": True})
+        self.assertEqual(status, 403, "owner only")
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/pause", {"paused": "ja"})
+        self.assertEqual((status, data["error"]["field"]), (400, "paused"))
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/pause", {"paused": True})
+        self.assertEqual((status, data["ecoflow"]["paused"], data["ecoflow"]["configured"]), (200, True, True))
+        self.assertTrue((self.cfg.state_dir / "ecoflow_pause.json").exists())
+        status, data, _ = await self.call(MEMBER, "GET", "/api/energy")
+        self.assertTrue(data["ecoflow"]["paused"], "everyone sees it")
+        status, data, _ = await self.call(OWNER, "PUT", "/api/energy/pause", {"paused": False})
+        self.assertEqual((status, data["ecoflow"]["paused"]), (200, False))
+        self.assertFalse((self.cfg.state_dir / "ecoflow_pause.json").exists())
+        _, log_data, _ = await self.call(OWNER, "GET", "/api/log?limit=50")
+        messages = [e["message"] for e in log_data["entries"]]
+        self.assertIn("EcoFlow: Abfrage pausiert", messages)
+        self.assertIn("EcoFlow: Abfrage läuft wieder", messages)
         status, _, _ = await self.call(MEMBER, "DELETE", "/api/energy")
         self.assertEqual(status, 403)
         status, _, _ = await self.call(OWNER, "DELETE", "/api/energy")
@@ -1076,6 +1093,100 @@ class StreamSystemTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await ef.refresh(fetch))
             self.assertEqual(ef.live["socPercent"], 31.0)
             self.assertFalse(any("OFFLINESER03" in u for u in asked))
+
+    async def test_after_the_sweep_only_the_main_unit_is_asked_once_per_poll(self):
+        """17.12.2026: EcoFlow lost its smart meter while MakerSlice asked four devices every minute – „Anscheinend
+        mag er es nicht wenn beim Ecoflow mehrere Programme gleichzeitig auf den api zugreifen.“"""
+        with tempfile.TemporaryDirectory() as d:
+            from makerslice_web.vault import Vault
+            now = [T0]
+            ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: now[0])
+            ef.store(dict(FAKE_CRED))
+            asked, main_reports = [], [True]
+
+            async def fetch(url, headers):
+                asked.append(url.rsplit("/", 1)[-1])
+                if url.endswith("/device/list"):
+                    return {"code": "0", "data": [{"sn": "TESTSERIAL0001", "online": 1}, {"sn": "OTHERSERIAL02", "online": 1},
+                                                  {"sn": "THIRDSERIAL03", "online": 1}]}
+                main = "OTHERSERIAL02" in url and main_reports[0]
+                return quota_answer({"cmsBattSoc": 31.0 if main else 0.0, "powGetPvSum": 0.0, "powGetSysLoad": 0.0})
+            self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(len(asked), 4, "the sweep: the list and three devices")
+            self.assertEqual(ef.stored().get("main"), "OTHERSERIAL02", "remembered next to the credentials")
+            self.assertNotIn("OTHERSERIAL02", json.dumps(ef.public(owner=True)), "never shown")
+            del asked[:]
+            for _ in range(5):
+                now[0] += ecoflow.POLL
+                self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(asked, ["all?sn=OTHERSERIAL02"] * 5, "one call per poll, to the main unit")
+            self.assertEqual(ef.live["socPercent"], 31.0)
+            self.assertEqual(ecoflow.POLL, 300, "every 5 min: 12 calls an hour instead of about 240")
+            self.assertGreaterEqual(ecoflow.FRESH, 2 * ecoflow.POLL, "a value stays „now“ over a missed poll")
+            # a restart keeps the main unit: no new sweep
+            again = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: now[0])
+            del asked[:]
+            self.assertTrue(await again.refresh(fetch))
+            self.assertEqual(asked, ["all?sn=OTHERSERIAL02"])
+            # the main unit stops reporting (the system chose another one): after three such answers it is forgotten,
+            # and the next sweep comes at most 30 min after the last one
+            main_reports[0] = False
+            del asked[:]
+            for _ in range(ecoflow.MAIN_MISSES):
+                now[0] += ecoflow.POLL
+                await ef.refresh(fetch)
+            self.assertEqual(asked, ["all?sn=OTHERSERIAL02"] * 3)
+            self.assertIsNone(ef.stored().get("main"))
+            self.assertEqual(ef.stored().get("accessKey"), FAKE_CRED["accessKey"], "the credentials stay")
+            main_reports[0] = True
+            del asked[:]
+            now[0] += ecoflow.POLL
+            await ef.refresh(fetch)
+            self.assertEqual(len(asked), 4, "30 min after the first sweep: all devices again")
+            self.assertEqual(ef.stored().get("main"), "OTHERSERIAL02")
+            # a sweep that finds no main unit is not repeated before 30 min: only the entered serial is asked
+            ef._set_main(None)
+            main_reports[0] = False
+            del asked[:]
+            now[0] += ecoflow.POLL
+            await ef.refresh(fetch)
+            self.assertEqual(asked, ["all?sn=TESTSERIAL0001"])
+            # new credentials: the main unit is looked for again right away
+            ef.store({"serial": "TESTSERIAL0001"})
+            del asked[:]
+            await ef.refresh(fetch)
+            self.assertEqual(len(asked), 4, "they may belong to another account: the list too")
+
+    async def test_a_paused_ecoflow_is_not_asked_at_all(self):
+        with tempfile.TemporaryDirectory() as d:
+            from makerslice_web.vault import Vault
+            ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: T0)
+            ef.store(dict(FAKE_CRED))
+            asked = []
+
+            async def fetch(url, headers):
+                asked.append(url)
+                return quota_answer({"cmsBattSoc": 50.0})
+
+            async def turns(n=5):
+                for _ in range(n):
+                    await asyncio.sleep(0)
+            self.assertFalse(ef.public()["paused"])
+            ef.set_paused(True)
+            self.assertTrue(ef.public()["paused"])
+            ef.start(fetch)
+            await turns()
+            self.assertEqual(asked, [], "paused: not a single call")
+            self.assertTrue(ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: T0).paused, "a restart keeps the pause")
+            ef.set_paused(False)
+            await turns()
+            self.assertTrue(asked, "resumed: asked right away")
+            self.assertEqual(ef.live["socPercent"], 50.0)
+            await ef.stop()
+            ef.set_paused(True)
+            ef.store({"serial": "NEUESERIE42"})
+            self.assertFalse(ef.paused, "new credentials end the pause")
+            self.assertFalse(ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: T0).paused)
 
 
 if __name__ == "__main__":

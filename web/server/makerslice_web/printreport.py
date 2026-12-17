@@ -41,6 +41,7 @@ log = logging.getLogger("makerslice.printreport")
 
 SLOT = 900                      # 15 min, the price grid
 MAX_GAP = 300.0                 # a longer gap between two samples is not filled in (the end scales to the cost book)
+BATTERY_GAP = 900.0             # the same for two EcoFlow values (asked every 5 min, ecoflow.POLL): one may be missing
 MATCH_START = 900.0             # a running print after a restart: same file, start within 15 min
 STALE = 48 * 3600.0             # a running record without a sample for 2 days: dropped
 DUPLICATE_SECONDS = 600.0       # the same end noticed twice (state flapping, a restart): one report
@@ -365,11 +366,11 @@ class EnergyBook:
 
     # --- the battery ---------------------------------------------------------------------------------------------
     def battery_sample(self, now: float, solar_w, grid_w, load_w) -> None:
-        """An EcoFlow value: the time since the last one (at most MAX_GAP) charges or discharges the counted mix."""
+        """An EcoFlow value: the time since the last one (at most BATTERY_GAP) charges or discharges the counted mix."""
         b = self.battery
         last, b["at"] = b.get("at"), now
         flows = charging(load_w, solar_w, grid_w)
-        if last is None or flows is None or not 0 < now - last <= MAX_GAP:
+        if last is None or flows is None or not 0 < now - last <= BATTERY_GAP:
             self._touch(now)
             return
         hours = (now - last) / 3600

@@ -11,10 +11,15 @@ Berechnung mit bilanzieren.“
   flattened and sorted by key ("a.b=1&c[0]=2&sn=…") followed by "accessKey=…&nonce=…&timestamp=…" (milliseconds); the
   hex digest goes into the header `sign` next to `accessKey`, `nonce` and `timestamp`. Checked against the worked example
   of the public developer documentation (test_power_round2).
-- Polled every 60 s, only while configured. While it fails, the pause doubles up to 15 min (back to 60 s after the
-  next success or new credentials). One journal line per outage: the warning here (until the next success);
-  outbound.py logs these calls only at debug level (quiet=True). The last values stay. Nothing here raises into the
-  printers' poll loops.
+- Polled sparingly: one call every 5 min, to the one device that reports the system's values (its main unit), only
+  while configured and not paused. Until 17.12.2026 every online device was asked every minute (about 240 calls an
+  hour); that day EcoFlow lost its smart meter (the Tibber Pulse) and the user found: „Anscheinend mag er es nicht wenn
+  beim Ecoflow mehrere Programme gleichzeitig auf den api zugreifen.“ All devices are asked only to find the main unit
+  (after new credentials, or when it stopped reporting), at most every 30 min; its serial is remembered in the vault.
+  The owner can pause the polling altogether (PUT /api/energy/pause; ecoflow_pause.json in the state dir).
+- While it fails, the pause doubles up to 30 min (back to 5 min after the next success or new credentials). One
+  journal line per outage: the warning here (until the next success); outbound.py logs these calls only at debug
+  level (quiet=True). The last values stay. Nothing here raises into the printers' poll loops.
 - The answer's key names differ between devices and firmware versions: several candidates per value (SOLAR_KEYS …), the
   first one present wins. The key names (never the values) are logged once at INFO level (journal), before the
   answer is checked for known values. An answer without a single known value also lists them in GET /api/energy →
@@ -45,13 +50,16 @@ log = logging.getLogger("makerslice.ecoflow")
 HOST = "https://api-e.ecoflow.com"            # EU
 QUOTA_PATH = "/iot-open/sign/device/quota/all"
 LIST_PATH = "/iot-open/sign/device/list"
-LIST_TTL = 1800.0                             # the account's device list is asked every 30 min
+LIST_TTL = 1800.0                             # the account's device list is asked at most every 30 min (with a sweep)
+SWEEP_TTL = 1800.0                            # all devices are asked at most every 30 min, only to find the main unit
+MAIN_MISSES = 3                               # answers of the main unit without a system value → look for it again
 MAX_DEVICES = 8
-SECRET_FILE = "ecoflow.json"                  # vault: {"accessKey", "secretKey", "serial"}
-POLL = 60.0                                   # every minute while configured …
-MAX_BACKOFF = 900.0                           # … while failing 2, 4, 8 … min, at most every 15 min
-FRESH = 300.0                                 # a live value counts as "now" for 5 min
-SHOWN = 900.0                                 # the printer page shows the last values for 15 min
+SECRET_FILE = "ecoflow.json"                  # vault: {"accessKey", "secretKey", "serial", "main"?}
+PAUSE_FILE = "ecoflow_pause.json"             # state dir: there = the owner paused the polling
+POLL = 300.0                                  # one call every 5 min while configured …
+MAX_BACKOFF = 1800.0                          # … while failing 10, 20 min, at most every 30 min
+FRESH = 720.0                                 # a live value counts as "now" for two polls and a margin (12 min)
+SHOWN = 1200.0                                # the printer page shows the last values for 20 min
 SLOT = 900
 SLOTS_PER_DAY = 96
 PROFILE_DAYS = 14
@@ -203,6 +211,11 @@ def combine(parts: list[dict]) -> dict:
             "loadW": top("loadW"), "keys": sorted(set().union(*[set(p["keys"]) for p in parts])) if parts else []}
 
 
+def reports_system(part: dict) -> bool:
+    """Does this device report the system's values (battery level, grid or load)? The other units report 0."""
+    return any(part.get(k) for k in ("socPercent", "gridW", "loadW"))
+
+
 def mask(serial: str) -> str:
     return f"{serial[:4]}…{serial[-2:]}" if len(serial) > 8 else "…"
 
@@ -326,8 +339,12 @@ class EcoFlow:
         self.listeners: list[Callable[[dict], None]] = []
         self._keys_logged = False
         self._fails = 0                            # failed calls in a row (the poll pause doubles)
-        self._devices: list[str] = []              # serials of the account (device list), asked every 30 min
+        self._devices: list[str] = []              # serials of the account (device list), asked with a sweep
         self._devices_at = 0.0
+        self._sweep_at: float | None = None        # when all devices were last asked (to find the main unit)
+        self._main_misses = 0                      # answers of the main unit in a row without a system value
+        self._pause_path = state_dir / PAUSE_FILE
+        self.paused = self._pause_path.exists()    # the owner paused the polling: nothing is asked
         self._task: asyncio.Task | None = None
         self._wake: asyncio.Event | None = None
 
@@ -358,9 +375,29 @@ class EcoFlow:
     def _reset(self) -> None:
         self.live, self.failing, self.error, self._keys_logged = None, False, None, False
         self.unknown_keys, self._fails = None, 0
+        self._sweep_at, self._main_misses = None, 0  # (the main unit went with the old vault file: look for it again)
+        self._devices, self._devices_at = [], 0.0    # they may belong to another account
+        self._pause(False)                           # new or deleted credentials end a pause
         self.version += 1
         if self._wake is not None:
             self._wake.set()                         # new credentials: ask right away
+
+    # --- pause (the owner's switch) --------------------------------------------------------------------------------
+    def _pause(self, on: bool) -> None:
+        if on:
+            self._pause_path.write_text(json.dumps({"since": round(self.clock())}))
+        else:
+            with contextlib.suppress(OSError):
+                self._pause_path.unlink()
+        self.paused = on
+
+    def set_paused(self, on: bool) -> None:
+        """Paused: not a single call to EcoFlow (the last values age out). Resumed: the next call right away."""
+        self._pause(on)
+        self.failing, self.error, self.unknown_keys, self._fails = False, None, None, 0
+        self.version += 1
+        if not on and self._wake is not None:
+            self._wake.set()
 
     # --- values ----------------------------------------------------------------------------------------------------
     def fresh(self, max_age: float = FRESH) -> dict | None:
@@ -401,7 +438,7 @@ class EcoFlow:
         return self.expected_fn()(slot_start)
 
     def summary(self) -> dict | None:
-        """PrinterState.power.solar: {"watts", "soc"} from a value at most 15 min old, None otherwise."""
+        """PrinterState.power.solar: {"watts", "soc"} from a value at most 20 min old (SHOWN), None otherwise."""
         live = self.fresh(SHOWN)
         if live is None or (live["solarW"] is None and live["socPercent"] is None):
             return None
@@ -422,10 +459,11 @@ class EcoFlow:
                 "secretKey": "hinterlegt" if d.get("secretKey") else None,
                 "serial": mask(serial) if serial else None,
                 "live": ({k: live[k] for k in ("solarW", "socPercent", "gridW", "loadW", "at")} if live else None),
-                "error": error, "profileDays": self.profile.day_count()}
+                "error": error, "profileDays": self.profile.day_count(), "paused": self.paused,
+                "pollSeconds": round(POLL)}
 
     def poll_delay(self) -> float:
-        """Pause before the next call: 60 s, while failing 60 s, 2, 4, 8 min … at most 15 min."""
+        """Pause before the next call: 5 min, while failing 5, 10, 20 min … at most 30 min."""
         if not self.failing or self._fails <= 1:
             return POLL
         return min(MAX_BACKOFF, POLL * 2 ** min(self._fails - 1, 10))
@@ -454,21 +492,62 @@ class EcoFlow:
         others = [sn for sn in self._devices if sn != cred["serial"]]
         return [cred["serial"], *others]
 
+    def _set_main(self, serial: str | None) -> None:
+        """Remembers (or forgets) the main unit next to the credentials – the live values stay."""
+        d = dict(self.stored())
+        if d.get("main") == serial:
+            return
+        if serial is None:
+            d.pop("main", None)
+        else:
+            d["main"] = serial
+        self.vault.write_json(SECRET_FILE, d)
+
+    async def _ask(self, fetch: Fetch, cred: dict, sn: str) -> tuple[dict | None, str | None]:
+        """One device's values → (parsed, None) or (None, EcoFlow's error text)."""
+        answer = await fetch(self.url(sn), signed_headers({"sn": sn}, cred["accessKey"], cred["secretKey"]))
+        code = answer.get("code") if isinstance(answer, dict) else None
+        if str(code) != "0":
+            msg = answer.get("message") if isinstance(answer, dict) and isinstance(answer.get("message"), str) else ""
+            return None, f"EcoFlow meldet: {msg[:120] or 'Fehler'} (Code {str(code)[:12]})"
+        return parse_quota(answer.get("data")), None
+
+    async def _collect(self, fetch: Fetch, cred: dict) -> tuple[list[dict], str | None]:
+        """The values of this poll: one call to the main unit. Without a known main unit all devices are asked (a
+        sweep, at most every SWEEP_TTL) and the one that reports the system's values is remembered; between two sweeps
+        only the entered serial is asked."""
+        now = self.clock()
+        main = cred.get("main") if isinstance(cred.get("main"), str) and SERIAL_RE.match(cred["main"]) else None
+        sweep = main is None and (self._sweep_at is None or not 0 <= now - self._sweep_at < SWEEP_TTL)
+        serials = await self._serials(fetch, cred) if sweep else [main or cred["serial"]]
+        parts: dict[str, dict] = {}
+        first_error = None
+        for sn in serials:
+            part, error = await self._ask(fetch, cred, sn)
+            if part is None:
+                first_error = first_error or error
+            else:
+                parts[sn] = part
+        if sweep and parts:
+            self._sweep_at = now
+            found = [sn for sn, p in parts.items() if reports_system(p)]
+            if found:
+                self._main_misses = 0
+                self._set_main(max(found, key=lambda sn: parts[sn].get("socPercent") or 0.0))
+        elif main is not None:
+            self._main_misses = 0 if main in parts and reports_system(parts[main]) else self._main_misses + 1
+            if self._main_misses >= MAIN_MISSES:        # it stopped reporting: the next sweep looks for it again
+                self._main_misses = 0
+                self._set_main(None)
+        return list(parts.values()), first_error
+
     async def refresh(self, fetch: Fetch) -> bool:
         cred = self.credentials()
         if cred is None:
             return False
         unknown = None
         try:
-            parts, first_error = [], None
-            for sn in await self._serials(fetch, cred):
-                answer = await fetch(self.url(sn), signed_headers({"sn": sn}, cred["accessKey"], cred["secretKey"]))
-                code = answer.get("code") if isinstance(answer, dict) else None
-                if str(code) != "0":
-                    msg = answer.get("message") if isinstance(answer, dict) and isinstance(answer.get("message"), str) else ""
-                    first_error = first_error or f"EcoFlow meldet: {msg[:120] or 'Fehler'} (Code {str(code)[:12]})"
-                    continue
-                parts.append(parse_quota(answer.get("data")))
+            parts, first_error = await self._collect(fetch, cred)
             if not parts:
                 raise ValueError(first_error or "EcoFlow meldet keine Werte")
             values = combine(parts)
@@ -511,7 +590,7 @@ class EcoFlow:
         self._wake = asyncio.Event()
         while True:
             try:
-                if self.configured():
+                if self.configured() and not self.paused:
                     await self.refresh(fetch)
             except asyncio.CancelledError:
                 raise
@@ -585,6 +664,24 @@ async def put_energy(request):
     return web.json_response(energy_json(hub, owner=True))                          # PUT: owner only (users.py)
 
 
+async def put_pause(request):
+    """PUT /api/energy/pause {"paused": true | false}: the owner pauses or resumes the calls to EcoFlow."""
+    from aiohttp import web
+    from .errors import invalid
+    from .features import json_body
+    from .hub import HUB
+    hub = request.app[HUB]
+    on = (await json_body(request)).get("paused")
+    if not isinstance(on, bool):
+        raise invalid("Bitte „paused“ mit true oder false senden.", "paused")
+    if on != hub.solar.paused:
+        hub.solar.set_paused(on)
+        hub.eventlog.add("info", "EcoFlow: Abfrage pausiert" if on else "EcoFlow: Abfrage läuft wieder", "MakerSlice")
+        for rt in hub.runtimes.values():
+            rt.emit()
+    return web.json_response(energy_json(hub, owner=True))                          # PUT: owner only (users.py)
+
+
 async def delete_energy(request):
     from aiohttp import web
     from .hub import HUB
@@ -601,3 +698,4 @@ def setup(app) -> None:
     r.add_get("/api/energy", get_energy)
     r.add_put("/api/energy", put_energy)
     r.add_delete("/api/energy", delete_energy)
+    r.add_put("/api/energy/pause", put_pause)

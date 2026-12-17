@@ -800,7 +800,7 @@ class PrinterHub:
 
     def energy_tick(self, rt: Runtime, s: PrinterStatus) -> None:
         """A poll of a running print: the energy since the last poll, split like the house load (EcoFlow, at most
-        5 min old – else grid), plus the slicer's time and the parts on the plate for the report."""
+        12 min old, ecoflow.FRESH – else grid), plus the slicer's time and the parts on the plate for the report."""
         now = self.clock()
         busy = busy_seconds(s)
         if not busy and rt.print_started_at is not None:

@@ -2102,8 +2102,23 @@ Wünsche vom 16.12.2026:
   25.2 leitet den Akku aus der Bilanz ab. Bei einer Antwort ohne
   einen bekannten Wert hängt `GET /api/energy` für den Besitzer die Namen an `error` an („keine bekannten Werte in der
   Antwort – erhaltene Schlüssel: …“); Mitglieder sehen nur den Fehler.
-- **Abruf:** alle 60 s, nur mit hinterlegten Zugangsdaten. Sofort nach dem Sichern neuer Daten. Solange er scheitert,
-  verdoppelt sich die Pause: 1, 2, 4, 8, höchstens 15 min. Nach dem nächsten Erfolg oder neuen Zugangsdaten wieder 60 s.
+- **Abruf – sparsam:** alle **5 min eine Anfrage** an **ein Gerät** (die Haupteinheit der Anlage, die Akkustand, Netz
+  und Hausverbrauch meldet), nur mit hinterlegten Zugangsdaten und ohne Pause. Sofort nach dem Sichern neuer Daten.
+  Bis 17.12.2026 fragte der Hub jede Minute alle Geräte (rund 240 Anfragen je Stunde); an dem Tag verlor EcoFlow den
+  Zugriff auf den Stromzähler (Tibber Pulse). Seitdem gilt:
+  - **Haupteinheit finden** (ein „Rundruf“): Geräteliste (`GET /iot-open/sign/device/list`) und je Online-Gerät eine
+    Anfrage – nur solange keine Haupteinheit bekannt ist (nach neuen Zugangsdaten, oder wenn sie dreimal in Folge
+    keinen Systemwert meldete), höchstens alle 30 min. Dazwischen wird nur die eingetragene Seriennummer gefragt. Die
+    Haupteinheit ist das Gerät mit Akkustand, Netz oder Hausverbrauch ≠ 0 (bei mehreren das mit dem höchsten
+    Akkustand); ihre Seriennummer steht als `main` im Tresor neben den Zugangsdaten und übersteht Neustarts.
+  - **Pause:** `PUT /api/energy/pause` `{"paused": true | false}` (nur Besitzer) → wie `GET /api/energy`. Pausiert
+    geht keine einzige Anfrage an EcoFlow (`ecoflow_pause.json` im Zustandsordner, übersteht Neustarts); die letzten
+    Werte altern aus. Fortsetzen fragt sofort. Neue oder gelöschte Zugangsdaten beenden die Pause. Protokoll:
+    „EcoFlow: Abfrage pausiert“ / „EcoFlow: Abfrage läuft wieder“. Auf der Seite: Schalter „Abfrage pausieren“.
+  - Solange der Abruf scheitert, verdoppelt sich die Pause: 5, 10, 20, höchstens 30 min. Nach dem nächsten Erfolg oder
+    neuen Zugangsdaten wieder 5 min.
+  - Ein Live-Wert gilt 12 min als „jetzt“ (Planung, Aufteilung im Bericht), die Druckerseite zeigt ihn 20 min.
+
   Ein Ausfall steht als eine Zeile im Journal (Warnung bis zum nächsten Erfolg, dann „EcoFlow wieder abrufbar“). Jeder
   neue Wert geht an `EcoFlow.listeners` (der Hub: Akku-Mischung, 25.2).
   `outbound.py` schreibt diese Aufrufe nur auf Stufe Debug (`request(…, quiet=True)`). Die letzten Werte bleiben. Nichts
@@ -2111,7 +2126,8 @@ Wünsche vom 16.12.2026:
   Test-Endpunkten und in `Config` ohne `load()` aus.
 - **Zugangsdaten:** im Tresor `secrets/ecoflow.json` (0600, 13.2), nie in einer Antwort, im Protokoll oder Journal.
   - `GET /api/energy` → `{"ecoflow": {"configured", "accessKey": "hinterlegt" | null, "secretKey": "hinterlegt" | null,
-    "serial": "BK61…21" | null, "live": {"solarW", "socPercent", "gridW", "loadW", "at"} | null, "error", "profileDays"}}`.
+    "serial": "BK61…21" | null, "live": {"solarW", "socPercent", "gridW", "loadW", "at"} | null, "error", "profileDays",
+    "paused": bool, "pollSeconds": 300}}`.
     Lesen dürfen alle; die Schlüsselnamen in `error` bekommt nur der Besitzer (siehe oben).
   - `PUT /api/energy` `{"accessKey"?, "secretKey"?, "serial"?}`: nur Besitzer. Leere oder fehlende Felder bleiben, wie
     sie sind. Keys 8–128 Zeichen `[A-Za-z0-9_-]`, Seriennummer 6–40 Buchstaben/Ziffern (groß gespeichert), sonst `400`.
@@ -2119,7 +2135,7 @@ Wünsche vom 16.12.2026:
   - Die Seite: Einstellungen → „Energie“ → „EcoFlow-Speicher“ (`#/einstellungen/energie`), nur für den Besitzer.
 - **Solarprofil:** Mittel der Watt je Viertelstunde des Tages über die letzten **14 Tage**, in `solar_profile.json` im
   Zustandsordner. Geschrieben höchstens einmal je Viertelstunde und beim Beenden. Erwartet für eine Viertelstunde: das
-  Mittel der Tagesmittel. Für die laufende Viertelstunde gilt der Live-Wert (höchstens 5 min alt). Ohne Daten gilt 0.
+  Mittel der Tagesmittel. Für die laufende Viertelstunde gilt der Live-Wert (höchstens 12 min alt). Ohne Daten gilt 0.
   Tage vor heute − 13 zählen nie, auch wenn tagelang kein Wert kam und sie deshalb noch nicht gelöscht sind
   (`expected`, `profileDays`).
 - **Wirksamer Preis** für jede Planung (Startplan 24.1, Trocknen 23.3/24.2): Börsenpreis × max(0, 1 − erwarteter
@@ -2172,7 +2188,7 @@ Wünsche vom 16.12.2026:
 **Messen, solange ein Druck läuft** (`printing` oder `paused`): bei jeder Abfrage des Druckers (2 s mit Zuschauern, sonst
 30 s). Die Energie seit der letzten Abfrage = Watt des Druckers (Kosten-Einstellung, Richtwert U1 150 W) × Zeit. Eine
 Lücke über 5 min (MakerSlice aus, Drucker nicht erreichbar) wird nicht aufgefüllt. Diese Energie wird aufgeteilt wie
-der Hausverbrauch in diesem Moment, mit den EcoFlow-Werten, wenn sie höchstens 5 min alt sind:
+der Hausverbrauch in diesem Moment, mit den EcoFlow-Werten, wenn sie höchstens 12 min alt sind:
 
 - P = Watt des Druckers, L = Hausverbrauch (`loadW`), S = Sonne (`solarW`), G = Netz (`gridW`, positiv = Bezug).
 - Akku-Abgabe B = max(0, L − G − S), aus der Bilanz. So spielt das unbekannte Vorzeichen von `powGetBpCms` keine Rolle.
@@ -2181,7 +2197,8 @@ der Hausverbrauch in diesem Moment, mit den EcoFlow-Werten, wenn sie höchstens 
   P × B/L, P × G/L. Lädt das Netz den Akku, während die Sonne das Haus deckt, bekommt der Drucker nur Sonne.
 - Ohne EcoFlow-Werte oder bei L ≤ 0: alles Netz. Ohne Netzwert: der Rest nach der Sonne ist Netz.
 
-**Herkunft des Akkustroms** (Akku-Mischung): Bei jedem EcoFlow-Wert (alle 60 s, auch ohne Druck) zählt der Hub, was in
+**Herkunft des Akkustroms** (Akku-Mischung): Bei jedem EcoFlow-Wert (alle 5 min, auch ohne Druck; zwischen zwei Werten
+dürfen höchstens 15 min liegen, sonst wird die Lücke nicht gefüllt) zählt der Hub, was in
 den Akku geht, und hält es in `print_energy.json` fest:
 
 - Ladung C = max(0, S + G − L). Davon aus der Sonne min(max(0, S − L), C), aus dem Netz der Rest. Das Netz lädt den Akku

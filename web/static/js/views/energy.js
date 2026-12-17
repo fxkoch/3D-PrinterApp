@@ -41,13 +41,18 @@ const save = () => run('save', async () => {
   Object.assign(E, { accessKey: '', secretKey: '', serial: '', saved: true, gen: E.gen + 1 });   // new, empty inputs
 });
 
+// The owner's switch: while paused netzpi sends EcoFlow not a single request (API.md 24.3)
+const setPaused = (paused) => run('pause', async () => {
+  setResource('energy', await put('/api/energy/pause', { paused }));
+});
+
 async function remove() {
   const ok = await ui.actionSheet({ title: 'EcoFlow-Zugang löschen?', message: 'netzpi löscht die Schlüssel. Geplant wird dann wieder nur mit dem Börsenpreis.',
     actions: [{ label: 'Löschen', value: true, destructive: true }] });
   if (!ok) return;
   run('delete', async () => {
     await del('/api/energy');
-    setResource('energy', { ...energyDoc(), ecoflow: { configured: false, accessKey: null, secretKey: null, serial: null, live: null, error: null, profileDays: energy()?.profileDays ?? 0 } });
+    setResource('energy', { ...energyDoc(), ecoflow: { configured: false, accessKey: null, secretKey: null, serial: null, live: null, error: null, paused: false, profileDays: energy()?.profileDays ?? 0 } });
   });
 }
 
@@ -178,6 +183,7 @@ export function energyView({ back }) {
     ...attrs,
   }));
   const live = e.live;
+  const owner = store.session?.user?.role !== 'member';
   const ofTibber = String(E.last).startsWith('tibber');
   return {
     nav,
@@ -197,7 +203,12 @@ export function energyView({ back }) {
           h('span', { class: 'grow' }, 'Sichern'), E.busy === 'save' && ui.spinnerIcon()),
         e.configured && h('button', { type: 'button', class: 'row destructive', disabled: busy, onclick: remove },
           h('span', { class: 'grow' }, 'Zugang löschen'), E.busy === 'delete' && ui.spinnerIcon())),
-      e.configured && ui.group({ header: 'Jetzt', footer: `Gelernt: Sonnenstrom je Viertelstunde aus ${e.profileDays} ${e.profileDays === 1 ? 'Tag' : 'Tagen'} (höchstens 14). MakerSlice fragt jede Minute nach.` },
+      e.configured && ui.group({ header: 'Jetzt', footer: (e.paused
+        ? 'Pausiert: MakerSlice schickt EcoFlow gerade keine einzige Anfrage. Geplant wird solange nur mit dem Strompreis, der Bericht zählt den Druckstrom als Netzstrom. '
+        : 'MakerSlice fragt sparsam nach: alle 5 Minuten eine Anfrage an ein Gerät. ')
+        + `Gelernt: Sonnenstrom je Viertelstunde aus ${e.profileDays} ${e.profileDays === 1 ? 'Tag' : 'Tagen'} (höchstens 14).` },
+        owner && h('label', { class: 'row' }, h('span', { class: 'grow' }, 'Abfrage pausieren'),
+          ui.toggle({ checked: !!e.paused, disabled: busy, label: 'EcoFlow-Abfrage pausieren', onChange: setPaused })),
         e.error && h('div', { class: 'row multiline' }, h('div', { class: 'result-line' }, icon('warn-fill', 'c-orange'), h('span', null, e.error))),
         h('div', { class: 'row' }, h('span', null, 'Solar'), h('span', { class: 'value num' }, live ? watts(live.solarW) : '–')),
         h('div', { class: 'row' }, h('span', null, 'Akku'), h('span', { class: 'value num' }, live?.socPercent != null ? `${Math.round(live.socPercent)} %` : '–')),

@@ -19,7 +19,7 @@ from makerslice_web.alerts import Alerts
 from makerslice_web.alerts.spool import Spool
 from makerslice_web.costs import CostStore, check_field, end_price
 from makerslice_web.power import CO2_FALLBACK, PowerPrices, parse_co2
-from makerslice_web.printreport import (MAX_GAP, EnergyBook, build, charging, display_name, mass, material_co2,
+from makerslice_web.printreport import (BATTERY_GAP, MAX_GAP, EnergyBook, build, charging, display_name, mass, material_co2,
                                         material_factor, pieces, settle, sources)
 from makerslice_web.status import LoadedFilament
 from test_power_plans import PID, FakeDriver, Rig, at
@@ -212,9 +212,9 @@ class BatteryMixTests(unittest.TestCase):
             self.assertAlmostEqual(book.battery_share(), 0.5)
             hour(1000, 0, 400)                                         # 0.6 kWh sun on top
             self.assertAlmostEqual(book.battery_share(), 1.35 / 2.1, places=3)
-            # a gap of over 5 min between two values changes nothing
+            # a gap of over 15 min between two values changes nothing (EcoFlow is asked every 5 min: one may be missing)
             before = dict(book.battery)
-            t += MAX_GAP + 1
+            t += BATTERY_GAP + 1
             book.battery_sample(t, 0, 0, 5000)
             self.assertEqual((book.battery["sun"], book.battery["grid"]), (before["sun"], before["grid"]))
             book.flush()
