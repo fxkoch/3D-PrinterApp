@@ -1809,6 +1809,26 @@ Freigabe: „Tempolimit finde ich gut. Haubenlüfter nur laut wenn unbedingt nö
 - Läuft beim Umschalten gerade ein fester Abschnitt (22.1), stellt der Hub das Tempo direkt nach dem Abschnitt um.
 - Die Seite zeigt beim Leise-Modus den Schalter „Nachts automatisch ganz leise“ mit „von“ und „bis“.
 
+### 22.3 Bett am Ende nur wenig absenken (`endview.py`, seit 2026-12-17)
+
+Wunsch: „dass die Platte nicht komplett runter fährt, sodass man den Druck noch sieht am Ende“.
+
+- **Ausgangslage (U1, Firmware 2.1.2, vom Drucker gelesen):** Das Makro `PRINT_END` fährt das Bett auf Z 200, wenn der
+  Druck unter Z 195 endet. Dort sieht die Kamera den Druck nicht mehr. Steht der Kopf schon bei Z 195…265, fährt es nur
+  5 mm weiter. Eine Höhe lässt sich dem Makro nicht mitgeben.
+- **Regel:** Nach dem Slicen für `snapmakerU1` schreibt MakerSlice vor die eine Zeile `PRINT_END`:
+  `G91` · `G1 Z25 F600` · `G90` · `G92 Z200`. Das Bett fährt 25 mm herunter, `G92` bewegt nichts, das Makro liest
+  Z 200 und fährt 5 mm weiter. Das Bett steht am Ende **30 mm** unter der letzten Schicht.
+- **Danach:** Das Makro schaltet die Motoren ab (`M84`). Das nächste Referenzieren von Z (bei jedem Druckstart) setzt
+  die wahre Höhe wieder.
+- **Grenzen:** nur für Drucke bis 160 mm Höhe (`MAX_Z`), nur wenn die Datei genau eine Zeile `PRINT_END` und
+  OrcaSlicers `; max_z_height:` im Kopf hat. Sonst bleibt die Datei unverändert. Ein abgebrochener Druck erreicht die
+  Stelle nicht und fährt wie bisher auf Z 200. Dateien, die fertig gesliced hochgeladen werden, bleiben unberührt.
+- **Wo:** `cloud/jobs.py` (jeder Slice-Auftrag, auch Kalibrier-Tests) und `tools/cloudslice/local_slice.py`. Hinweis im
+  Ergebnis: „Am Ende fährt das Bett nur 30 mm herunter – der fertige Druck bleibt im Kamerabild“.
+- **Tests:** `tests/test_endview.py`. Am echten Drucker noch nicht gelaufen (Stand 17.12.2026 abends); das erste
+  Druckende mit der Regel per Kamera prüfen.
+
 ## 23. Strompreis und geplante Aktionen
 
 Ziel: Heizen, das MakerSlice selbst plant, in die billigsten Stunden des dynamischen Tarifs (Tibber, folgt dem

@@ -542,6 +542,11 @@ class SliceManager:
             if (speedlock.ENABLED and s["printerModel"] == "snapmakerU1" and not calib
                     and await asyncio.to_thread(speedlock.apply, gcode)):
                 tips.append(speedlock.TIP)
+            # the finished print stays in the camera's picture: the bed goes down 30 mm instead of to Z 200
+            # (endview.py, API.md 22.3) – U1 only, its end macro is the one that was read
+            from .. import endview
+            if s["printerModel"] == "snapmakerU1" and await asyncio.to_thread(endview.apply, gcode):
+                tips.append(endview.TIP)
             # objects on top of each other (inlays arranged away from their bodies, 2026-12-12): say so loudly
             from ..library.store import run_check
             stacked, objects = await asyncio.to_thread(gcodecheck.scan_file, gcode)

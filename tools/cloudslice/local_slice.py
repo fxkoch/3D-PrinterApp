@@ -127,6 +127,9 @@ def main() -> int:
     from makerslice_web import gcodecheck, preflight, speedlock
     if speedlock.ENABLED and s["printerModel"] == "snapmakerU1":   # only with quiet = half speed (API.md 22)
         print(f"{speedlock.TIP} ({speedlock.apply(gcode)} Abschnitte)")
+    from makerslice_web import endview
+    if s["printerModel"] == "snapmakerU1" and endview.apply(gcode):   # bed 30 mm down at the end (API.md 22.3)
+        print(endview.TIP)
     for w in gcodecheck.check_file(gcode):
         print("  ⚠", w)
     check = preflight.scan(gcode)                     # Vorab-Check (API.md 21): rules from real prints

@@ -105,7 +105,7 @@ class SliceWorkerCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["where"], "mac")
         _, item = await self.call("GET", f"/api/library/{job['result']['itemId']}")
         self.assertEqual(item["item"]["source"], "cloud")
-        # the G-code arrives unchanged: quiet is a tempo limit now, nothing is wrapped (speedlock.ENABLED, API.md 22.3)
+        # the G-code arrives unchanged: quiet is a tempo limit now, nothing is wrapped (speedlock.ENABLED, API.md 22.0)
         self.assertEqual(item["item"]["size"], len(gcode))
         # the job is over: the worker's next call for it gets 404 (it stops a still running OrcaSlicer)
         self.assertEqual((await self.call("POST", f"/api/slice/worker/{jid}/beat", {}))[0], 404)
