@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -28,6 +29,9 @@ from makerslice_web.calibration.store import ORCA_KEYS  # noqa: E402
 from makerslice_web.library.store import inspect  # noqa: E402
 
 PI = "felix@192.168.68.76"
+# The profiles the Mac slice worker keeps for good. A copy under /private/tmp was emptied by macOS after three days
+# (2026-12-18: "Profil nicht gefunden: Snapmaker U1"); OrcaSlicer.app itself ships them packed, not as JSON.
+RESOURCES = Path(os.environ.get("ORCA_RESOURCES") or Path.home() / "Library/Application Support/MakerSlice/slice-worker/resources")
 ORCA = Path("/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
 OWNER = 'OWNER=$(sudo -n python3 -c "import json;print(json.load(open(\'/var/lib/private/makerslice-web/users.json\'))[\'owner\'])")'
 CURL = ('c() { curl -s -H "Tailscale-User-Login: $OWNER" -H "Host: netzpi.taild99820.ts.net" '
@@ -53,7 +57,8 @@ def main() -> int:
     ap.add_argument("model", type=Path)
     ap.add_argument("body", type=Path)
     ap.add_argument("--name")
-    ap.add_argument("--resources", type=Path, default=Path("/private/tmp/claude-501/orca-src-2.5.3/resources"))
+    ap.add_argument("--resources", type=Path, default=RESOURCES,
+                    help="Orca resources with the JSON profiles (default: $ORCA_RESOURCES, else the Mac slice worker's copy)")
     ap.add_argument("--printer-upload", action="store_true", help="also upload to the printer (never starts)")
     ap.add_argument("--out", type=Path, help="also keep a copy of the G-code here (to check it before the printer upload)")
     ap.add_argument("--no-library", action="store_true", help="only slice (with --out): nothing goes to netzpi")
