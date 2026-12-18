@@ -1,0 +1,22 @@
+#cloud-config
+# Pi 2 (Raspberry Pi 2, 32 Bit): Zähler-Brücke für EcoFlow (EcoTracker-Nachbau, Port 80) und Zählerverlauf.
+hostname: pi2
+manage_etc_hosts: true
+timezone: Europe/Berlin
+users:
+  - name: felix
+    groups: [sudo, adm]
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - SSH_PUBLIC_KEY
+ssh_pwauth: false
+enable_ssh: true
+package_update: true
+packages:
+  - python3-aiohttp
+  - avahi-utils
+  - unattended-upgrades
+runcmd:
+  - [sh, /boot/firmware/pi2/einrichten.sh]
