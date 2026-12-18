@@ -466,6 +466,20 @@ class PetgSmoothingTests(unittest.TestCase):
         self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
         self.assertEqual(per[0]["hot_plate_temp"], "75")
 
+    def test_petg_lift_and_wipe_and_sharp_letters_with_inlays(self):
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}
+        fil = [{"type": "PETG", "color": "#111111"}, {"type": "PLA", "color": "#F8F81C"}]
+        process, per, _, _ = orcajob.material_tips(s, fil, [0, 1], touching=[0, 1])
+        self.assertEqual((per[0]["filament_z_hop"], per[0]["filament_z_hop_types"]), ("0.25", "Slope Lift"))
+        self.assertEqual((per[0]["filament_retract_before_wipe"], per[0]["filament_wipe_distance"]), ("70%", "1"))
+        self.assertNotIn("filament_z_hop", per[1], "PLA keeps the printer's 0.4 mm lift")
+        self.assertEqual(process["elefant_foot_compensation"], "0.05")
+        process, _, _, _ = orcajob.material_tips(s, fil, [0, 1], touching=[0])
+        self.assertNotIn("elefant_foot_compensation", process, "one material on the bed: the profile's value")
+        _, per, _, _ = orcajob.material_tips({**s, "printerModel": "kobraS1"}, fil[:1], [0])
+        self.assertNotIn("filament_z_hop", per[0], "only on the U1")
+
     def test_ironing_direction_and_fan_only_where_a_test_showed_them(self):
         from unittest import mock
         from makerslice_web.cloud import orcajob

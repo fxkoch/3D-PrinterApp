@@ -316,6 +316,12 @@ def rules(cfg: dict, motion: dict, mats: dict[int, str]) -> list[str]:
     if flat and motion["layers"] >= 10 and cfg:
         hints.append(f"Die Düse hebt bei Fahrten nicht an ({', '.join(sorted(set(flat)))}) – dünne Wände und Schrift "
                      "können umgestoßen werden (Ausstecher 6.12.). Besser: 0,4 mm anheben.")
+    # 4. PETG lifted high: more strings above 0.3 mm (Ellis' guide, research 16.12.2026)
+    high = sorted({_de(v) for t in motion["used"] if t < st.n and family(mats.get(t, "")) == "PETG"
+                   for v in [st.effective("filament_z_hop", "z_hop", t)] if v is not None and v > 0.3})
+    if high:
+        hints.append(f"PETG hebt die Düse {' / '.join(high)} mm an – über 0,3 mm zieht PETG mehr Fäden. "
+                     "Besser: 0,25 mm, schräg anheben („Slope Lift“).")
     return hints
 
 

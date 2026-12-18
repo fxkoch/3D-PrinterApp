@@ -468,8 +468,9 @@ class SliceManager:
             extra = []
             for k, f in enumerate(s["filaments"]):
                 # U1: Snapmaker's PETG profile switches z-hop off (filament_z_hop = 0); the nozzle then knocked over the
-                # thin walls of cookie cutters (2026-12-06). Always lift 0.4 mm, plain lift – the calibration tests
-                # that need it off (retraction tower) override it below.
+                # thin walls of cookie cutters (2026-12-06). Always lift 0.4 mm, plain lift – PETG lifts 0.25 mm on a
+                # slope instead (material tip, fewer strings); the calibration tests that need it off (retraction
+                # tower) override it below.
                 base = {"filament_z_hop": "0.4", "filament_z_hop_types": "Normal Lift"} \
                     if s["printerModel"] == "snapmakerU1" else {}
                 # profile < material tips < the brand's own values < calibrated values (calibration always wins)

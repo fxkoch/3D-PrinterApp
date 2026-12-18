@@ -336,6 +336,15 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
             process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 40)
             applied.append(f"{t}: Düse 240 °C, Rückzug 0,6 mm, Lüfter 30–40 %, Wände max. 150/200 mm/s, "
                            "erste Schicht 30/40 mm/s (weniger Fäden, feste Schichten, gute Haftung)")
+            if s.get("printerModel") == "snapmakerU1":
+                # Fewer PETG strings (research 16.12.2026: Ellis' guide – a lift above 0.3 mm gives more strings;
+                # Snapmaker's own PETG HF profile uses Slope Lift). 0.25 mm still clears thin walls and lettering.
+                # Retract most of it before the wipe and wipe 1 mm: the U1 profile retracted during a 2 mm wipe over
+                # the last line, which left a burr where the seam sits. Both ran on the giveaway plates since 17.12.
+                per[i].update({"filament_z_hop": "0.25", "filament_z_hop_types": "Slope Lift",
+                               "filament_retract_before_wipe": "70%", "filament_wipe_distance": "1"})
+                applied.append(f"{t}: Düse 0,25 mm schräg anheben, 70 % Rückzug vor 1 mm Wischen (weniger Fäden und "
+                               "kein Grat an der Naht)")
         elif t.startswith("TPU"):
             per[i].update({"filament_retraction_length": "0.8", "filament_retract_length_toolchange": "3",
                            "filament_max_volumetric_speed": "3.5"})
@@ -355,6 +364,12 @@ def material_tips(s: dict, filaments: list[dict], used: list[int],
     # slicer cannot pick another one; limited by the plate.
     plate = s.get("plateType")
     on_bed = [i for i in (touching if touching else used) if i < len(filaments)]
+    if touching and len({filaments[i]["type"].upper() + filaments[i].get("color", "").upper() for i in on_bed}) >= 2:
+        # Two materials or colours in the first layer (lettering, inlays): the elephant-foot compensation moves the
+        # outlines of small letters and makes them wavy, the more the larger it is (OrcaSlicer #6712, research
+        # 16.12.2026). A little is kept for parts that have to fit or turn (puzzle tabs, print-in-place gaps).
+        process.setdefault("elefant_foot_compensation", "0.05")
+        applied.append("Einlagen in der ersten Schicht: Elefantenfuß-Ausgleich nur 0,05 mm (scharfe Buchstaben)")
     temp, bed_hint = bed_temperature([filaments[i]["type"] for i in on_bed], plate)
     for i in used:
         if i < len(filaments):

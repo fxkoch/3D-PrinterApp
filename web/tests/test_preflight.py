@@ -19,7 +19,7 @@ from makerslice_web.cloud.jobs import count_tool_changes
 from makerslice_web.library.store import Library
 
 
-def gcode(*, bed_first=80, bed_after=70, glow_retract="0.4", zhop="0.4", jumps=30, absolute=False, tops=True,
+def gcode(*, bed_first=80, bed_after=70, glow_retract="0.4", zhop="0.25", jumps=30, absolute=False, tops=True,
           glow_top=False, layers=12, slots=2, unretract=False, marker=";LAYER_CHANGE", est: str | None = None) -> str:
     """A small two-material plate like the giveaways: PETG body (T0) on the smooth PEI plate, glow PLA (T1) only in the
     first layer with `jumps` islands, PETG tops + ironing in the last layers. slots=1: PETG only, slots=4: the U1's four
@@ -114,6 +114,12 @@ class PreflightRuleTests(unittest.TestCase):
         self.assertIn("Die Düse hebt bei Fahrten nicht an (Glow-PLA, PETG)", hints[0])
         self.assertEqual(self.check(zhop="0", glow_retract="0.8", layers=5)["hints"], [], "flat plates")
 
+    def test_petg_lifted_above_0_3_mm_strings(self):
+        hints = self.check(zhop="0.4", glow_retract="0.8")["hints"]
+        self.assertEqual(hints, ["PETG hebt die Düse 0,4 mm an – über 0,3 mm zieht PETG mehr Fäden. "
+                                 "Besser: 0,25 mm, schräg anheben („Slope Lift“)."])
+        self.assertEqual(self.check(zhop="0.3", glow_retract="0.8")["hints"], [], "0.3 mm is fine")
+
     def test_absolute_extrusion_reads_the_same(self):
         rel, ab = self.check(bed_after=80), self.check(bed_after=80, absolute=True)
         self.assertEqual(rel["hints"], ab["hints"])
@@ -134,7 +140,7 @@ class PreflightRuleTests(unittest.TestCase):
         self.assertEqual((fp["bed_first"], fp["bed_after"]), ("80", "70"))
         self.assertEqual(fp["nozzle_temperature"], "PETG 240 · Glow-PLA 220")
         self.assertEqual(fp["retraction"], "PETG 0,6 · Glow-PLA 0,4")
-        self.assertEqual(fp["z_hop"], "0,4")
+        self.assertEqual(fp["z_hop"], "0,25")
         self.assertEqual(fp["sparse_infill_density"], "15%")
         self.assertEqual(fp["filament_settings_id"], "PETG Snapmaker PETG @U1 · Glow-PLA Snapmaker PLA Glow @U1 0.4 nozzle")
 
