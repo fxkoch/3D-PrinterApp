@@ -8,7 +8,7 @@ import * as ui from '../ui.js';
 
 let catalogPromise = null;
 export function loadCatalog() {
-  catalogPromise ??= fetch('/static/data/filaments.json', { credentials: 'same-origin' })
+  catalogPromise ??= fetch(new URL('../../data/filaments.json', import.meta.url), { credentials: 'same-origin' })
     .then((r) => (r.ok ? r.json() : { filaments: [] })).then((d) => d.filaments ?? []).catch(() => { catalogPromise = null; return []; });
   return catalogPromise;
 }

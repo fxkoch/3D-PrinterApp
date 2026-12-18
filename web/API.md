@@ -13,11 +13,12 @@ Dateibesitz für die parallele Umsetzung (13.2). Wo 0.2 eine Regel aus 1–12 ä
 | Punkt | Regel |
 |---|---|
 | Adresse | `https://netzpi.taild99820.ts.net/` über `tailscale serve --bg --https=443 http://127.0.0.1:8095` (nur Tailnet, **nie Funnel**). Der Dienst lauscht nur auf `127.0.0.1:8095`. Ab 0.2 zusätzlich der getrennte, nur lesende Zuschauer-Listener `127.0.0.1:8096`, öffentlich über Funnel `https://netzpi.taild99820.ts.net:8443/live/<token>/` – **nur solange eine Freigabe aktiv ist** (17). Der Hub (8095/443) bleibt immer nur im Tailnet. |
-| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. Ab 0.2 zusätzlich `/static/live/preview3d.js` und `/static/live/three.module.min.js` (feste Zuordnung auf `web/live/preview3d.js` bzw. `web/live/vendor/three.module.min.js`, 19.6). |
+| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/static/v/<Version>/…` (dieselben Dateien, siehe Caching), `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. Ab 0.2 zusätzlich `/static/live/preview3d.js` und `/static/live/three.module.min.js` (feste Zuordnung auf `web/live/preview3d.js` bzw. `web/live/vendor/three.module.min.js`, 19.6). |
 | Format | Anfragen und Antworten `application/json; charset=utf-8`, außer Upload-Körper, Kamerabild, Text-Export und SSE. |
 | Zeit | Zeitpunkte als Unix-Sekunden (`float`), Dauern in Sekunden, Temperaturen in °C, Fortschritt `0…1`, Prozentwerte `0…100`. |
 | Unbekannt | Felder sind immer vorhanden; unbekannte Werte sind `null` (nicht weggelassen). |
-| Caching | `/api/*`: `Cache-Control: no-store`. `/static/*`: `Cache-Control: no-cache` + `ETag` (kleine Dateien, keine Versionierung nötig). Ausnahmen ab 0.2: `/api/img` (`private, max-age=86400`, 14.4) und `…/preview.bin` (`private, no-cache` + `ETag`, 19.5). |
+| Caching | `/api/*`: `Cache-Control: no-store`. `/` und `/static/*`: `Cache-Control: no-cache` + `ETag` (der Browser fragt jedes Mal nach, 304 bei gleichem `If-None-Match`). `/static/v/<Version>/*` (`assets.py`): dieselben Dateien unter einer Adresse, die sich mit jeder Dateiänderung ändert; mit der aktuellen Version `Cache-Control: private, max-age=31536000, immutable` (der Browser behält sie ohne Nachfrage), mit einer alten Version `no-cache`. `<Version>` = 12 Hex-Stellen aus Pfad, Größe und Änderungszeit aller Dateien in `web/static/` und der zwei geteilten Dateien aus `web/live/` (höchstens einmal je Sekunde neu bestimmt). `index.html` wird mit den versionierten Adressen für `css/` und `js/` ausgeliefert; Module, Worker, Datendateien und der 3D-Renderer folgen, weil die Skripte sie relativ adressieren (`import.meta.url`) – **kein Skript darf eine absolute `/static/…`-Adresse enthalten** (Test). Ausnahmen ab 0.2: `/api/img` (`private, max-age=86400`, 14.4) und `…/preview.bin` (`private, no-cache` + `ETag`, 19.5). |
+| Kompression | Textdateien (`.js`, `.css`, `.html`, `.json`, `.svg`, `.webmanifest`) gehen als `Content-Encoding: gzip` raus, wenn der Browser es annimmt: je Datei einmal gepackt und im Speicher gehalten (erneuert, wenn sich Größe oder Änderungszeit ändern), eigene `ETag` (`…-gz`), `Vary: Accept-Encoding`; mit `Range` oder ohne gzip die Datei unverändert. JSON- und Textantworten der API ab 1 KB ebenso (`compress_middleware` in `app.py`); nicht: Bilder, Dateien, der Ereignisstrom (10), Antworten mit eigener `ETag` oder eigener Kompression. Gemessen 2026-12-18: erster Seitenaufruf 557 → 192 KB, jeder weitere 1 Anfrage statt 49. |
 
 ### 1.1 Zugang und Schutz
 
@@ -37,7 +38,8 @@ Dateibesitz für die parallele Umsetzung (13.2). Wo 0.2 eine Regel aus 1–12 ä
    connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`.
 5. **Pfade**: IDs sind Großbuchstaben-UUIDs (`^[0-9A-F-]{36}$`) bzw. Upload-IDs `^u[0-9a-f]{16}$`; alles andere → 404.
-   Statische Dateien nur aus `web/static/` nach Auflösen des echten Pfads (kein `..`, keine Symlinks nach draußen).
+   Statische Dateien nur aus `web/static/` nach Auflösen des echten Pfads (kein `..`, keine Symlinks nach draußen,
+   keine Datei und kein Ordner, deren Name mit einem Punkt beginnt).
    Druckerdateien (`path`) werden nur an den Drucker weitergereicht, nie auf dem Pi geöffnet.
 6. **Drucker-Adressen** (`host`): IPv4/IPv6 oder Hostname, optional `:port`, ohne Schema/Pfad. Abgelehnt werden
    Loopback, `0.0.0.0`, Link-Local (169.254/16, fe80::/10), Multicast und die eigenen Adressen des Pi – auch nach der
@@ -764,7 +766,7 @@ Gemeinsame Backend-Dateien – **nur B0** ändert sie (danach eingefroren):
 
 | Datei | Änderung in B0 |
 |---|---|
-| `app.py` | Teile aus `features.py` einhängen (Routen, `cleanup_ctx`, Session-Blöcke, `hello.features`); Ausnahmen beim Caching (`/api/img`, `preview.bin`); feste Routen `/static/live/preview3d.js` → `web/live/preview3d.js` und `/static/live/three.module.min.js` → `web/live/vendor/three.module.min.js` (vor `add_static` registrieren, sonst greift `/static`); `VERSION = "0.2.0"` in `__init__.py` |
+| `app.py` | Teile aus `features.py` einhängen (Routen, `cleanup_ctx`, Session-Blöcke, `hello.features`); Ausnahmen beim Caching (`/api/img`, `preview.bin`); feste Zuordnung `/static/live/preview3d.js` → `web/live/preview3d.js` und `/static/live/three.module.min.js` → `web/live/vendor/three.module.min.js` (seit 2026-12-18 in `assets.py`, `LIVE_FILES`; gilt auch unter `/static/v/<Version>/live/…`); `VERSION = "0.2.0"` in `__init__.py` |
 | `config.py` | neue Felder 13.6 |
 | `constants.py` | bleibt unverändert; neue Konstanten liegen in den Teilen (und kommen über `session(app)` in `features`) |
 | `hub.py` | Beobachter-Haken 13.7 (`observers`, `last_command`, `offline_since`, `capture_picture()`, `watch_camera()`) |
@@ -1692,7 +1694,7 @@ Vorschau.“ · `failed` „Vorschau fehlgeschlagen: ‹Grund›“.
 
 `web/live/preview3d.js` und `web/live/vendor/three.module.min.js` gehören zur Zuschauerseite (deren eigener Ordner). Der
 Hub liefert genau diese zwei Dateien zusätzlich unter `/static/live/preview3d.js` und
-`/static/live/three.module.min.js` (feste Zuordnung in `app.py`, kein Verzeichnis-Mapping). Umgekehrt liest der
+`/static/live/three.module.min.js` (feste Zuordnung in `assets.py`, kein Verzeichnis-Mapping). Umgekehrt liest der
 Zuschauer-Listener nichts aus `web/static/`. `preview3d.js` importiert nur `./three.module.min.js` (der Hub-Pfad und der
 Zuschauer-Pfad haben beide die Datei daneben) und enthält keine Texte oder Pfade des Hubs.
 

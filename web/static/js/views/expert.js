@@ -7,7 +7,7 @@ import * as ui from '../ui.js';
 
 let catalogPromise = null;
 export function loadCatalog() {
-  catalogPromise ??= fetch('/static/data/slicer-options.json', { credentials: 'same-origin' })
+  catalogPromise ??= fetch(new URL('../../data/slicer-options.json', import.meta.url), { credentials: 'same-origin' })
     .then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
     .catch((e) => { catalogPromise = null; throw e; });
   return catalogPromise;

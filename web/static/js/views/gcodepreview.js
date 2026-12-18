@@ -9,7 +9,7 @@ import { changed } from '../store.js';
 
 const views = new Map();   // itemId → {host, viewer, state, key, layer, total, error, polling}
 let mod = null;
-const loadModule = () => (mod ??= import('/static/live/preview3d.js'));
+const loadModule = () => (mod ??= import(new URL('../../live/preview3d.js', import.meta.url).href));
 const dark = window.matchMedia?.('(prefers-color-scheme: dark)');
 const theme = () => (dark?.matches
   ? { ghost: '#FFFFFF', ghostOpacity: 0.12, plate: '#EBEBF5', plateOpacity: 0.3, grid: '#545458', gridOpacity: 0.5 }

@@ -1,6 +1,7 @@
 """Gastzugang (guest/): link + password, owner approves each new device, rights view / control / full."""
 from __future__ import annotations
 
+import gzip
 import json
 import tempfile
 import time
@@ -21,6 +22,10 @@ HOST = "netzpi.taild99820.ts.net:10000"
 ORIGIN = "https://netzpi.taild99820.ts.net:10000"
 HUB_HOST = "netzpi.taild99820.ts.net"
 HUB_ORIGIN = "https://netzpi.taild99820.ts.net"
+
+
+SCRIPT = b"export const a = 1;\n" * 50
+PACKED = gzip.compress(SCRIPT, 6, mtime=0)
 
 
 class FakeSpool:
@@ -65,6 +70,10 @@ class GuestServerTests(unittest.IsolatedAsyncioTestCase):
         async def upstream(request: web.Request):
             body = await request.read()
             self.seen.append((request.method, request.path_qs, dict(request.headers), body))
+            if request.path.startswith("/static/v/"):      # as the hub serves a versioned file (assets.py)
+                return web.Response(body=PACKED, content_type="text/javascript", headers={
+                    "Content-Encoding": "gzip", "Cache-Control": "private, max-age=31536000, immutable",
+                    "ETag": '"1-2-gz"', "Vary": "Accept-Encoding"})
             return web.json_response({"ok": True, "path": request.path})
         up = web.Application()
         up.router.add_route("*", "/{tail:.*}", upstream)
@@ -237,6 +246,23 @@ class GuestServerTests(unittest.IsolatedAsyncioTestCase):
         self.store.update(self.g["id"], active=False)
         r, _ = await self.req("GET", "/api/library", cookies=cookies)
         self.assertEqual((r.status, len(self.seen)), (404, n), "deactivated: nothing forwarded")
+
+    async def test_full_rights_pass_packed_versioned_files_through_untouched(self):
+        """The website's files travel as gzip under an address the browser may keep (assets.py): the guest listener
+        hands on what the browser accepts and returns the hub's answer byte for byte, with the hub's caching."""
+        self.store.update(self.g["id"], rights="full")
+        cookies = await self.signed_in()
+        path = "/static/v/0123456789ab/js/views/slice.js"
+        r, body = await self.req("GET", path, cookies=cookies, extra={"Accept-Encoding": "gzip", "If-None-Match": '"old"'})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.seen[-1][1], path)
+        self.assertEqual(self.seen[-1][2]["Accept-Encoding"], "gzip")
+        self.assertEqual(self.seen[-1][2]["If-None-Match"], '"old"')
+        self.assertEqual(r.headers["Content-Encoding"], "gzip")
+        self.assertEqual(r.headers["Content-Length"], str(len(PACKED)), "not unpacked and packed again on the way")
+        self.assertEqual(r.headers["Cache-Control"], "private, max-age=31536000, immutable")
+        self.assertEqual(r.headers["ETag"], '"1-2-gz"')
+        self.assertEqual(body, SCRIPT)                # the test client unpacks what arrived
 
 
 class GuestStoreTests(unittest.TestCase):

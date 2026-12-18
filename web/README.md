@@ -58,6 +58,7 @@ web/
     __main__.py  config.py      Start, Einstellungen
     app.py                      Zugangsschutz, Fehlerformat, Sicherheitsköpfe, statische Dateien, /api/session
     constants.py  errors.py     Modelle, Grenzen, Vorgaben; Fehler mit deutschen Meldungen
+    assets.py                   statische Dateien: gzip aus dem Speicher, versionierte Adressen (/static/v/…)
     memguard.py                 eigene Speichergrenze (150 MB)
     models.py  store.py         Druckerliste (printers.json) und Sicherungen
     status.py  phase.py         Druckerstatus, Druckschritt, Ratschlag

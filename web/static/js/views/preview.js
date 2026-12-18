@@ -11,7 +11,7 @@ import { store, changed, putPreview, onChange } from '../store.js';
 
 const views = new Map();   // printerId -> entry
 let mod = null;
-const loadModule = () => (mod ??= import('/static/live/preview3d.js'));
+const loadModule = () => (mod ??= import(new URL('../../live/preview3d.js', import.meta.url).href));
 const dark = window.matchMedia?.('(prefers-color-scheme: dark)');
 
 function theme() {

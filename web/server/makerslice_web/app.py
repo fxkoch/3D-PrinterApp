@@ -15,6 +15,7 @@ import time
 from aiohttp import web
 
 from . import VERSION, constants, ecoflow, features, memguard, tibber
+from .assets import Assets, accepts_gzip
 from .config import Config
 from .drivers.base import close_http
 from .errors import FORBIDDEN_ORIGIN_TEXT, INTERNAL_TEXT, UNAUTHORIZED_TEXT, ApiError, not_found
@@ -35,9 +36,13 @@ log = logging.getLogger("makerslice.app")
 
 CONFIG = web.AppKey("config", Config)
 EVENTS = web.AppKey("events", EventHub)
+ASSETS = web.AppKey("assets", Assets)
 USER = "makerslice.user"
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Answers of this size and kind travel as gzip (API.md 1, "Caching"): /api/library 46 → 6 KB, /api/session 10 → 3 KB.
+COMPRESS_MIN = 1024
+COMPRESS_TYPES = frozenset({"application/json", "text/plain", "text/html"})
 CSP = ("default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; script-src 'self'; style-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
@@ -75,6 +80,19 @@ async def error_middleware(request: web.Request, handler):
     except Exception:
         log.exception("Fehler bei %s %s", request.method, request.path)
         return _error_response(request, ApiError(500, "internal", INTERNAL_TEXT))
+
+
+@web.middleware
+async def compress_middleware(request: web.Request, handler):
+    """gzip for larger JSON and text answers when the browser can. Not for files, images, the event stream (they are
+    no plain `web.Response`) and not for answers that already are packed or carry their own validator."""
+    resp = await handler(request)
+    if (type(resp) is web.Response and resp.status == 200 and isinstance(resp.body, bytes)
+            and len(resp.body) >= COMPRESS_MIN and resp.content_type in COMPRESS_TYPES
+            and "Content-Encoding" not in resp.headers and "ETag" not in resp.headers and accepts_gzip(request)):
+        resp.enable_compression(web.ContentCoding.gzip)
+        resp.headers["Vary"] = "Accept-Encoding"
+    return resp
 
 
 @web.middleware
@@ -129,17 +147,29 @@ async def session(request: web.Request) -> web.Response:
     })
 
 
-def _file(path: str, content_type: str | None = None, root: str = "static"):
+def _file(path: str, content_type: str | None = None):
+    """One fixed file of web/static at a fixed address (manifest, icons)."""
     async def handler(request: web.Request) -> web.StreamResponse:
-        cfg = request.app[CONFIG]
-        target = (cfg.live_dir if root == "live" else cfg.static_dir) / path
-        if not target.is_file():
+        assets = request.app[ASSETS]
+        target = assets.locate(path)
+        if target is None:
             raise not_found()
-        resp = web.FileResponse(target)
-        if content_type:
-            resp.content_type = content_type
-        return resp
+        return await assets.respond(request, target, content_type=content_type)
     return handler
+
+
+async def index_page(request: web.Request) -> web.StreamResponse:
+    return await request.app[ASSETS].index(request)
+
+
+async def static_file(request: web.Request) -> web.StreamResponse:
+    """/static/… and /static/v/<version>/… (assets.py): the same files; only the address with the current version may
+    be kept by the browser without asking again."""
+    assets = request.app[ASSETS]
+    target = assets.locate(request.match_info["path"])
+    if target is None:
+        raise not_found()
+    return await assets.respond(request, target, keep=request.match_info.get("version") == assets.version())
 
 
 # --- Lifecycle ---------------------------------------------------------------------------------------------------------
@@ -228,9 +258,10 @@ async def events_stream(request: web.Request) -> web.StreamResponse:
 
 def create_app(cfg: Config) -> web.Application:
     _prepare_dirs(cfg)
-    app = web.Application(middlewares=[error_middleware, guard_middleware],
+    app = web.Application(middlewares=[compress_middleware, error_middleware, guard_middleware],
                           client_max_size=constants.JSON_BODY_LIMIT)
     app[CONFIG] = cfg
+    app[ASSETS] = Assets(cfg.static_dir, cfg.live_dir)
     app[EVENTS] = EventHub()
     app.on_response_prepare.append(_security_headers)
     app.on_shutdown.append(_on_shutdown)
@@ -246,13 +277,12 @@ def create_app(cfg: Config) -> web.Application:
     upload_routes(app)
     log_routes(app)
     features.install(app)
-    app.router.add_get("/", _file("index.html"))
+    app.router.add_get("/", index_page)
     app.router.add_get("/manifest.webmanifest", _file("manifest.webmanifest", "application/manifest+json"))
     app.router.add_get("/apple-touch-icon.png", _file("icons/apple-touch-icon.png"))
     app.router.add_get("/favicon.ico", _file("icons/icon-192.png", "image/png"))
-    # 0.2: the 3D renderer of the viewer page, two fixed files (API.md 19.6) – registered before /static.
-    app.router.add_get("/static/live/preview3d.js", _file("preview3d.js", "text/javascript", root="live"))
-    app.router.add_get("/static/live/three.module.min.js",
-                       _file("vendor/three.module.min.js", "text/javascript", root="live"))
-    app.router.add_static("/static", cfg.static_dir, follow_symlinks=False, show_index=False)
+    # The versioned address first: "v" is no folder of web/static. The 3D renderer of the viewer page (two fixed
+    # files of web/live, API.md 19.6) is found by assets.locate under both addresses.
+    app.router.add_get("/static/v/{version:[0-9a-f]{12}}/{path:.+}", static_file)
+    app.router.add_get("/static/{path:.+}", static_file)
     return app
