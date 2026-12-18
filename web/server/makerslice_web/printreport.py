@@ -155,7 +155,8 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
     """A print's electricity: {"kWh", "sun", "battery", "batterySun", "batteryGrid", "batteryUnknown", "grid",
     "batteryShare" (sun share of the battery energy, None when unknown), "eco" (EcoFlow values were there),
     "costCt", "avgCt" (ct/kWh the bought electricity cost on average), "spot" (priced with spot prices),
-    "tibber" (most of it priced with Tibber's own prices, API.md 26),
+    "tibber" (most of it priced with Tibber's own prices, API.md 26), "sunSavedCt" (what the sun's kWh – direct and
+    through the battery – would have cost from the grid in their quarter hours),
     "co2G", "avgCo2" (g/kWh of the grid on average), "co2Measured"} – None when nothing is known.
     kwh_total: the cost book's kWh (print time × watts), the sampled slots are scaled to it. tibber_of(slot): the
     slot's price is Tibber's own, not the estimate from the spot price."""
@@ -171,7 +172,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
     grid_cost = grid_co2 = 0.0
     all_cost = all_co2 = 0.0                       # every kWh at the grid's price / CO₂: the averages without grid
     spot_kwh = measured_kwh = tibber_kwh = 0.0
-    total = 0.0
+    total = sun_saved = 0.0
     for key, cell in slots.items():
         slot = int(key)
         cell = [x * f for x in cell]
@@ -183,6 +184,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
         g, measured = co2_of(slot)
         grid_cost += cell[GRID] * price
         grid_co2 += cell[GRID] * g
+        sun_saved += (cell[SUN] + cell[BAT_SUN]) * price
         all_cost += here * price
         all_co2 += here * g
         spot_kwh += here if spot else 0.0
@@ -202,7 +204,7 @@ def settle(rec: dict | None, kwh_total: float | None, start: float, end: float, 
             "batteryShare": sums[BAT_SUN] / battery if battery > EPS and known > EPS else None,
             "eco": bool((rec or {}).get("eco")),
             "costCt": grid_cost + from_grid * avg_ct, "avgCt": avg_ct, "spot": spot_kwh >= total / 2,
-            "tibber": tibber_kwh >= total / 2,
+            "tibber": tibber_kwh >= total / 2, "sunSavedCt": sun_saved,
             "co2G": grid_co2 + from_grid * avg_co2, "avgCo2": avg_co2, "co2Measured": measured_kwh >= total / 2}
 
 
@@ -262,8 +264,9 @@ def build(*, printer: str, printer_id: str, file: str, state: str, start: float,
         if split["eco"]:
             share = split["batteryShare"]
             bat = f"Akku {k(split['battery'])}" + (f" (~{round(share * 20) * 5} % Sonne)" if share is not None else "")
+            saved = cents((split.get("sunSavedCt") or 0.0) / 100)
             lines.append(f"Strom {k(split['kWh'])} kWh: Netz {k(split['grid'])} · {bat} · "
-                         f"Sonne direkt {k(split['sun'])} kWh")
+                         f"Sonne direkt {k(split['sun'])} kWh" + (f" · durch Sonne gespart {euro(saved)}" if saved >= 0.01 else ""))
         else:
             lines.append(f"Strom {k(split['kWh'])} kWh: Netz {k(split['kWh'])} kWh (ohne EcoFlow-Werte)")
     if cost is not None and cost.get("total") is not None:

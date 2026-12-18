@@ -173,6 +173,8 @@ class SplitTests(unittest.TestCase):
             # cost and CO₂: the sun 0, the battery's sun part 0, its grid part at the print's average grid price
             self.assertAlmostEqual(s["costCt"], (s["grid"] + third * 0.2) * 30.0)
             self.assertAlmostEqual(s["co2G"], (s["grid"] + third * 0.2) * 400.0)
+            # what the sun's kWh (direct and through the battery) would have cost from the grid
+            self.assertAlmostEqual(s["sunSavedCt"], (s["sun"] + third * 0.8) * 30.0)
 
 
 # --- 25.2 the battery's sun/grid mix -------------------------------------------------------------------------------
@@ -554,7 +556,7 @@ class PrintEndTests(unittest.IsolatedAsyncioTestCase):
         await r.print_until(at(16, 23, 30))                       # 20 min from the grid
         await r.tick(at(16, 23, 30) - r.clock[0], state="complete", progress=1.0)
         self.assertEqual(len(r.reports), 1)
-        self.assertEqual(r.reports[0]["lines"][2], "Strom 0,15 kWh: Netz 0,05 · Akku 0,00 · Sonne direkt 0,10 kWh")
+        self.assertEqual(r.reports[0]["lines"][2], "Strom 0,15 kWh: Netz 0,05 · Akku 0,00 · Sonne direkt 0,10 kWh · durch Sonne gespart 0,04 €")
         # only the grid part costs: 0.05 kWh × 28.985 ct = 1.4 ct
         self.assertTrue(r.reports[0]["lines"][3].startswith("Kosten 1,29 €: Material 1,00 € · Strom 0,01 € (Ø 29,0 ct/kWh)"),
                         r.reports[0]["lines"][3])
@@ -576,7 +578,7 @@ class PrintEndTests(unittest.IsolatedAsyncioTestCase):
         await r.tick(60)
         self.assertEqual(len(r.reports), 1, "reported on the first status after the start")
         self.assertEqual(r.reports[0]["lines"][1], "22:30–23:30 · 1 h (Slicer 50 min)")
-        self.assertEqual(r.reports[0]["lines"][2], "Strom 0,15 kWh: Netz 0,00 · Akku 0,15 (~75 % Sonne) · Sonne direkt 0,00 kWh")
+        self.assertEqual(r.reports[0]["lines"][2], "Strom 0,15 kWh: Netz 0,00 · Akku 0,15 (~75 % Sonne) · Sonne direkt 0,00 kWh · durch Sonne gespart 0,04 €")
         self.assertEqual(len(r.hub.costs.entries), 1, "booked once")
         self.assertEqual(len(r.spooled()), 1)
         r.restart()

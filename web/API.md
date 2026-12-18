@@ -2329,7 +2329,7 @@ Hinweise: keine
   fehlt, wenn die Herkunft unbekannt ist. Ohne EcoFlow-Werte während des Drucks: „Strom 0,42 kWh: Netz 0,42 kWh (ohne
   EcoFlow-Werte)“.
 - **Kosten:** aus dem Kostenbuch (Material + Strom + Maschine, 5.6). Hatte mehr als die Hälfte der kWh keinen
-  Börsenpreis, steht „fester Preis“ beim Ø. „je Teil“ nur bei mehr als einem Teil; ab zwei Teilearten steht stattdessen die Zeile „Je Stück“ (25.6). Die Teile
+  Börsenpreis, steht „fester Preis“ beim Ø. „je Teil“ nur bei mehr als einem Teil; ab zwei Teilearten steht stattdessen die Zeile „Je Stück“ (25.6). „durch Sonne gespart“ am Ende der Stromzeile: was die kWh aus der Sonne (direkt und über den Akku) in ihren Viertelstunden aus dem Netz gekostet hätten (`sunSavedCt`); nur ab 1 ct. Die Teile
   kommen aus Klippers `exclude_object`-Liste des Drucks, also aus den `EXCLUDE_OBJECT_DEFINE` des G-Codes, gezählt wie
   `parts` (5.6). Nicht mitgezählt werden Prime-, Wipe- und Purge-Türme (`gcodecheck.is_helper`, gilt jetzt auch für „je
   Teil“ vor dem Druck) und während des Drucks gestoppte Objekte. Ohne Kosteneintrag (unter 1 Cent) fehlt die Zeile.
