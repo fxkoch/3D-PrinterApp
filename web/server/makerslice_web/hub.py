@@ -14,7 +14,7 @@ from collections.abc import Callable
 
 from aiohttp import web
 
-from . import constants, drivers, gcodecheck, machine_ops, printreport, startplan
+from . import constants, drivers, gcodecheck, machine_ops, partcosts, printreport, startplan
 from .camera import Feed
 from .ecoflow import EcoFlow
 from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTER_FIELDS as COST_PRINTER_FIELDS, CostStore,
@@ -879,6 +879,33 @@ class PrinterHub:
             return None
         return [str(h) for h in check["hints"]]
 
+    async def _report_kinds(self, rt: Runtime, file_name: str, slicer: float | None, start: float,
+                            entry: dict | None) -> list[dict] | None:
+        """What a piece of every kind on the plate cost (partcosts.py, API.md 25.6): from the parts the slicing machine
+        wrote to the end of the library G-code and this print's cost book entry. None when the file carries none, is
+        not in the library, or the entry has no total."""
+        if self.library is None or entry is None or entry.get("total") is None:
+            return None
+        try:
+            it = self.library.find_gcode(file_name.rsplit("/", 1)[-1],
+                                         {"estimate": slicer, "start": start} if slicer else None)
+            stats = await asyncio.to_thread(partcosts.read, self.library.path_of(it)) if it is not None else None
+            if stats is None:
+                return None
+            found, over = partcosts.kinds(stats)
+            fil = (rt.status.filaments if rt.status else None) or []
+            m = self.print_map.get(rt.conn.id) or []
+            heads = max([len(k["grams"]) for k in found] + [len(over["grams"])], default=0)
+            prices = []
+            for i in range(heads):                       # file head → the head that really printed → its price per kg
+                h = m[i] if i < len(m) else i
+                f = fil[h] if h < len(fil) else None
+                prices.append(self.spools.price(rt.conn.id, h, f.type if f is not None and f.present else None))
+            return partcosts.split(found, over, entry, prices)
+        except Exception:  # noqa: BLE001 – the report goes out with „je Teil“ as before
+            log.exception("Kosten je Teileart %s", rt.conn.name)
+            return None
+
     @staticmethod
     def _status_parts(rt: Runtime) -> int | None:
         s = rt.status
@@ -904,12 +931,13 @@ class PrinterHub:
             slicer = (rec or {}).get("slicer") or None
             start = entry["start"] if entry is not None else end - secs
             hints = await self._report_hints(file_name, slicer, start)
+            kinds = await self._report_kinds(rt, file_name, slicer, start, entry) if state == "complete" else None
             fil = (rt.status.filaments if rt.status else None) or []
             materials = [(f.type, getattr(f, "subType", None)) if f.present else None for f in fil]
             report = printreport.build(
                 printer=rt.conn.name, printer_id=pid, file=file_name, state=state, start=start, end=end, seconds=secs,
                 slicer=slicer, split=split, cost=entry, parts=(rec or {}).get("parts") or self._status_parts(rt),
-                material_g=printreport.material_co2(used, materials), hints=hints)
+                material_g=printreport.material_co2(used, materials), hints=hints, kinds=kinds)
             if self.energy.was_reported(pid, file_name, end, state):
                 if rec_key is not None:             # reported meanwhile (while the hints were looked up)
                     self.energy.forget(rec_key)

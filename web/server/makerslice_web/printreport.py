@@ -239,10 +239,13 @@ def display_name(file: str) -> str:
 
 def build(*, printer: str, printer_id: str, file: str, state: str, start: float, end: float, seconds: float | None,
           slicer: float | None = None, split: dict | None = None, cost: dict | None = None, parts: int | None = None,
-          material_g: float | None = None, hints: list[str] | None = None) -> dict:
+          material_g: float | None = None, hints: list[str] | None = None, kinds: list[dict] | None = None) -> dict:
     """The short report: {"printerId", "printer", "file", "state", "start", "end", "title", "lines", "text"} – lines
     without data are left out, never an empty line. cost: the cost book entry; hints: the Vorab-Check (None =
-    unknown, [] = none)."""
+    unknown, [] = none); kinds: what a piece of every kind cost (partcosts.split, API.md 25.6) – with two kinds or more
+    a line of its own instead of „je Teil“, and kept as "kinds" in the report."""
+    from .partcosts import line as kinds_line
+    per_kind = kinds_line(kinds) if cost is not None and cost.get("total") is not None else None
     icon, word = TITLES.get(state, ("ℹ️", "Beendet"))
     title = f"{icon} {word}: {display_name(file)}"
     lines = [title]
@@ -275,9 +278,11 @@ def build(*, printer: str, printer_id: str, file: str, state: str, start: float,
             bits.append(f"Strom {euro(cost['electricity'])}{avg}")
         if cost.get("machine") is not None:
             bits.append(f"Maschine {euro(cost['machine'])}")
-        if parts and parts > 1:
+        if parts and parts > 1 and per_kind is None:
             bits.append(f"je Teil {euro(cents(cost['total'] / parts))} ({parts} Teile)")
         lines.append(f"Kosten {euro(cost['total'])}" + (f": {' · '.join(bits)}" if bits else ""))
+        if per_kind is not None:
+            lines.append(per_kind)
     elec_g = split["co2G"] if split is not None else None
     if elec_g is not None or material_g is not None:
         bits = []
@@ -290,8 +295,12 @@ def build(*, printer: str, printer_id: str, file: str, state: str, start: float,
     if hints is not None:
         lines.append("Hinweise: " + (" · ".join(h.strip() for h in hints[:3] if h.strip()) or "keine"))
     lines = [ln.replace("\n", " ").strip() for ln in lines if ln and ln.strip()]
-    return {"printerId": printer_id, "printer": printer, "file": file, "state": state, "start": round(start),
-            "end": round(end), "title": lines[0], "lines": lines, "text": "\n".join(lines)}
+    report = {"printerId": printer_id, "printer": printer, "file": file, "state": state, "start": round(start),
+              "end": round(end), "title": lines[0], "lines": lines, "text": "\n".join(lines)}
+    if per_kind is not None:
+        report["kinds"] = [{k: r[k] for k in ("name", "count", "material", "electricity", "machine", "total", "each")}
+                           for r in kinds]
+    return report
 
 
 # --- the book ------------------------------------------------------------------------------------------------------

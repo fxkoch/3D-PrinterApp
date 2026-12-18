@@ -344,6 +344,16 @@ def main() -> int:
             print("Vorschaubild selbst gezeichnet (Orca hat keins geschrieben)")
     except Exception as e:  # noqa: BLE001 – a picture must never cost the slice
         print(f"Vorschaubild nicht möglich: {e}", file=sys.stderr)
+    # What every object takes (filament per head, share of the time) for the cost per kind of part in the print
+    # report – computed here, where a pass over the file is cheap, and read by the hub from the end of the file.
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import gcode_parts
+        n = gcode_parts.add(str(gcode))
+        if n:
+            print(f"Teile-Bilanz angehängt ({n} Objekte)")
+    except Exception as e:  # noqa: BLE001 – never costs the slice
+        print(f"Teile-Bilanz nicht möglich: {e}", file=sys.stderr)
     meta = parse_metadata(gcode)
     result.update({
         "ok": True,

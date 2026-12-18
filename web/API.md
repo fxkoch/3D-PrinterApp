@@ -2329,7 +2329,7 @@ Hinweise: keine
   fehlt, wenn die Herkunft unbekannt ist. Ohne EcoFlow-Werte während des Drucks: „Strom 0,42 kWh: Netz 0,42 kWh (ohne
   EcoFlow-Werte)“.
 - **Kosten:** aus dem Kostenbuch (Material + Strom + Maschine, 5.6). Hatte mehr als die Hälfte der kWh keinen
-  Börsenpreis, steht „fester Preis“ beim Ø. „je Teil“ nur bei mehr als einem Teil. Die Teile
+  Börsenpreis, steht „fester Preis“ beim Ø. „je Teil“ nur bei mehr als einem Teil; ab zwei Teilearten steht stattdessen die Zeile „Je Stück“ (25.6). Die Teile
   kommen aus Klippers `exclude_object`-Liste des Drucks, also aus den `EXCLUDE_OBJECT_DEFINE` des G-Codes, gezählt wie
   `parts` (5.6). Nicht mitgezählt werden Prime-, Wipe- und Purge-Türme (`gcodecheck.is_helper`, gilt jetzt auch für „je
   Teil“ vor dem Druck) und während des Drucks gestoppte Objekte. Ohne Kosteneintrag (unter 1 Cent) fehlt die Zeile.
@@ -2352,7 +2352,45 @@ Hinweise: keine
 - CO₂ des Materials sind grobe Schätzwerte. Der Richtwert 380 g/kWh gilt nur, wenn Energy-Charts keinen Wert hat.
 - Die Ersparnis im Startdialog (24.1) enthält die Abgaben auf zusätzliche kWh eines länger laufenden Nachtdrucks nicht.
 
-### 25.6 Tests
+### 25.6 Kosten je Teileart (`partcosts.py`, `tools/cloudslice/gcode_parts.py`)
+
+Wunsch: Auf einer Platte mit fünf Spinnern und sechs kleinen Anhängern sagt „je Teil = Summe / 11“ über keins von
+beiden etwas. Der Bericht nennt deshalb, was **ein Stück jeder Art** gekostet hat.
+
+- **Woher die Zahlen kommen:** Der Slice-Schritt (`orca_slice.py`, also Mac-Dienst, lokales Slicen und GitHub) geht
+  einmal durch die fertige Druckdatei und schreibt je Objekt Kommentarzeilen **vor den Einstellungsblock** des Slicers
+  (`; CONFIG_BLOCK_START`; ohne Block ans Dateiende). Schätzung und Einstellungen bleiben so ganz am Ende stehen, wo
+  Drucker und Hub sie lesen. Der Durchlauf kostet am Mac 2 s für 40 MB, auf dem Pi 72 s – deshalb nicht dort.
+
+  ```
+  ; MakerSlice parts 1: objects=12 other_s=188.1 other_g=0,0,0.57,0.33
+  ; MakerSlice part: {"n":"Kugel-Gyro_Linse_3_id_9_copy_0","s":3913.0,"g":[0.0,0.0,16.24,0.8],"b":[68.2,204.2,129.8,265.8]}
+  ```
+
+  `n` Objektname wie bei Klipper (`EXCLUDE_OBJECT_START`), `s` Sekunden Arbeit an diesem Objekt (Weg / Vorschub, ohne
+  Beschleunigung – ein Anteil, keine Uhrzeit), `g` Gramm je Kopf der Datei (Netto-Förderung: Rückzug und Rückkehr heben
+  sich auf; Dichte und Durchmesser aus den Slicer-Einstellungen der Datei), `b` Rechteck des Gedruckten. `other_*`:
+  alles außerhalb eines Objekts (Start, Ende, Spülturm, Wege). Die Summe der Gramm trifft die Angabe des Slicers
+  (geprüft: 98,37 g gegen 98,37 g, 6,73 g gegen 6,76 g).
+- **Arten** (`kinds`): Kopien und nummerierte Objekte sind eine Art („Kugel-Gyro Linse 3“ → „Kugel-Gyro Linse“, 5×).
+  Eine Einlage oder Schrift, die auf einem größeren Körper mit anderem Namen liegt, gehört zu diesem Körper (Regel wie
+  `gcodecheck.parts`, 60 % Überdeckung). Spülturm und Windschutz sind kein Stück; ihr Anteil wird verteilt.
+- **Aufteilung** (`split`) der echten Kosten aus dem Kostenbuch: Material nach den Gramm der Art je Kopf zum Preis
+  dieses Kopfes (der Abfall eines Kopfes geht mit seinem Filament; die Zuordnung Datei-Kopf → druckender Kopf wird
+  beachtet), Strom und Maschine nach dem Zeitanteil. Die Arten ergeben zusammen die Summe des Kostenbuchs.
+- **Im Bericht** (25.4): ab zwei Arten eine eigene Zeile nach der Kostenzeile statt „je Teil“, die teuersten vier Arten,
+  danach „und N weitere Arten“; dazu im Bericht `"kinds": [{"name", "count", "material", "electricity", "machine",
+  "total", "each"}]` (Euro). Eine Art: wie bisher „je Teil“.
+
+  ```
+  Kosten 3,54 €: Material 0,79 € · Strom 0,41 € (Ø 31,5 ct/kWh) · Maschine 2,34 €
+  Je Stück: Kugel-Gyro Linse 0,58 € (5×) · ITM 0,14 € (3×) · TELIX 0,09 € (3×)
+  ```
+- **Grenzen:** nur für fertig gedruckte Aufträge (ein Abbruch wird nicht aufgeteilt) und nur für Dateien, die seit
+  dieser Fassung über MakerSlice geslict wurden und in der Bibliothek liegen. Alles andere: „je Teil“ wie bisher. Der
+  Zeitanteil kennt keine Beschleunigung; Teile mit vielen kurzen Bahnen kommen dadurch etwas zu gut weg.
+
+### 25.7 Tests
 
 `web/tests/test_print_report.py`, ohne Netz, mit falscher Uhr, falschen Preisen, CO₂- und EcoFlow-Werten, einem
 falschen U1 und einem Spool-Ordner im Temp-Verzeichnis:
