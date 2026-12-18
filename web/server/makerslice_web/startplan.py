@@ -24,10 +24,12 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-# Quiet night: speedlock (22.1) keeps the first layer and every visible surface at the slicer's speed, only infill,
-# inner walls and the purge tower run at 50 % – the whole print takes about 1.35× as long (speedlock-era estimate,
-# 16.12.2026; before speedlock it was 1.62–1.77×). One constant, easy to change when real prints say otherwise.
-QUIET_FACTOR = 1.35
+# Quiet night: since 16.12.2026 quiet is a tempo limit of 120 mm/s (hub.QUIET_STRATEGY "limit", API.md 22.0). First
+# layer, outer walls, top surfaces and ironing are slower than that anyway; only infill and travel are capped.
+# Measured: the night of 16./17.12. took 8 h 21 min for a slicer estimate of 7 h 48 min including about 9 min of
+# start-up – the printing itself ran about 1.05× the estimate (by day 0.99×). Before: 1.35 with speedlock (an
+# estimate that made planned prints end hours early) and 1.62–1.77 with plain half speed.
+QUIET_FACTOR = 1.05
 BUFFER = 20 * 60                 # the finish must be this far before finishBy
 STEP = 900                       # starts in 15-min steps (the price grid)
 MIN_SAVING_CT = 5.0              # less saving than this: start now

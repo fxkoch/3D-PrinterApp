@@ -2,7 +2,8 @@
 EXCLUDE_OBJECT_DEFINE outlines). On 2026-12-12 the glow lettering of eight key rings was arranged onto one spot while
 the bodies were spread over the plate – eight times the filament piled up there and the head ground the filament.
 An inlay exactly over its own body is normal (different names); copies of the same object over each other, or three
-and more objects on one spot, are not."""
+and more objects on one spot, are not. "On one spot" means lying on each other: a large object around parts that lie
+side by side is no pile (17.12.2026: a thin wind-shield frame around two puzzle pieces raised the warning)."""
 from __future__ import annotations
 
 import re
@@ -49,7 +50,8 @@ def stacked(objs: list[dict], share: float = 0.6) -> list[str]:
     warnings, seen = [], set()
     for i in range(n):
         same = [j for j in near[i] if objs[j]["base"] == objs[i]["base"]]
-        crowd = near[i]
+        # three on one spot: neighbours of i that also lie on each other
+        crowd = [j for j in near[i] if any(k != j and k in near[j] for k in near[i])]
         if (same or len(crowd) >= 2) and i not in seen:
             group = sorted({i, *same} if same else {i, *crowd})
             seen.update(group, crowd)            # one warning per spot
@@ -62,12 +64,14 @@ def stacked(objs: list[dict], share: float = 0.6) -> list[str]:
     return warnings
 
 
-# Helper objects a slicer may define next to the parts: they never come off the plate as a piece.
-_HELPER = re.compile(r"(wipe|prime|purge)[\s_-]*(tower|block)|^(wipe|purge)([\s_-]|$)", re.IGNORECASE)
+# Helper objects a slicer may define next to the parts: they never come off the plate as a piece. A wind shield
+# (a thin wall around parts, also Orca's draft shield) is one too – and it is no body for the parts inside it.
+_HELPER = re.compile(r"(wipe|prime|purge)[\s_-]*(tower|block)|^(wipe|purge)([\s_-]|$)|wind[\s_-]*(schutz|shield)|"
+                     r"draft[\s_-]*shield", re.IGNORECASE)
 
 
 def is_helper(name: str) -> bool:
-    """A prime/wipe tower or purge object (by its name) – not a part."""
+    """A prime/wipe tower, purge object or wind shield (by its name) – not a part."""
     return bool(_HELPER.search(name or ""))
 
 

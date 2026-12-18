@@ -1793,8 +1793,10 @@ Freigabe: „Tempolimit finde ich gut. Haubenlüfter nur laut wenn unbedingt nö
 - **Haube:** Im Kühlmodus (PLA/PETG, Modus 1) läuft der Haubenlüfter bei jedem Druck auf der leisen Grundstufe von 30 %
   und dreht über der Zieltemperatur selbst hoch (`HOOD_ALWAYS_QUIET`). Die Filtermodi (ASA/ABS) behalten den Wert des
   Druckers, außer ein Leise-Modus ist an. Die Stufe „Haube leise“ gibt es auf der Seite nicht mehr.
-- **Zeit:** Die Restzeit rechnet im Leise-Modus mit ×1,15 (`QUIET_LIMIT_FACTOR`, Schätzwert bis zur ersten Messung).
-  Der Startplaner (24.1) rechnet vorerst weiter mit ×1,35 und plant damit eher zu früh als zu spät.
+- **Zeit:** Restzeit und Startplaner (24.1) rechnen im Leise-Modus mit ×1,05 (`QUIET_LIMIT_FACTOR`,
+  `startplan.QUIET_FACTOR`). Gemessen in der Nacht 16./17.12.2026: 8 h 21 min für 7 h 48 min Slicer-Schätzung
+  einschließlich etwa 9 min Anlauf. Bis 18.12.2026 standen dort die Schätzwerte 1,15 und 1,35; der Startplaner ließ
+  geplante Drucke damit Stunden zu früh enden.
 - **Noch nicht geprüft:** Werkzeugwechsel unter dem Limit (die Wechselbewegungen laufen dann höchstens 120 mm/s).
 
 ### 22.2 Nachts automatisch leise
@@ -1998,9 +2000,8 @@ Wünsche vom 16.12.2026:
 - **Vorgabe für „fertig bis“:** das nächste 7:30, wenn der Druck mit 20 min Puffer davor fertig wird, sonst
   jetzt + Druckdauer + 1 h (auf 5 min aufgerundet). Die Uhrzeit ist frei änderbar und meint ihr nächstes Vorkommen.
 - **Dauer** = Anlaufzeit (gelernt, sonst 10 min; Heizen und Bett vermessen, volles Tempo) + Slicer-Schätzung × gelerntes
-  Tempo (`pace_factor`). Zeit im Nachtfenster (22.2) läuft `QUIET_FACTOR` = **1,35** langsamer. Das ist die Schätzung
-  seit `speedlock` (22.1): Nur Füllung, Innenwände und Spülturm laufen mit 50 %, vorher waren es 1,62–1,77. Die Konstante
-  steht oben in `startplan.py`. Ist „Ganz leise“ von Hand an (nicht durch die Nacht), gilt der Faktor für den ganzen
+  Tempo (`pace_factor`). Zeit im Nachtfenster (22.2) läuft `QUIET_FACTOR` = **1,05** langsamer (gemessen, siehe 22.0;
+  mit `speedlock` waren es geschätzte 1,35, mit halbem Tempo 1,62–1,77). Die Konstante steht oben in `startplan.py`. Ist „Ganz leise“ von Hand an (nicht durch die Nacht), gilt der Faktor für den ganzen
   Druck.
 - **Startzeiten:** 15-Minuten-Raster ab jetzt, nie in der Vergangenheit und **nie mit dem Anlauf im Nachtfenster**:
   Startsequenz und Bettvermessung sind laut. Ein Start `s` ist nur erlaubt, wenn `[s, s + Anlaufzeit)` das Nachtfenster

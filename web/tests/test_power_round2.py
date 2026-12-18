@@ -157,15 +157,18 @@ class OptimiserTests(unittest.TestCase):
     def test_quiet_window_duration_factor(self):
         nights = startplan.night_intervals(self.NIGHT, at(16, 20), at(17, 12))
         self.assertIn((at(16, 22), at(17, 6, 30)), nights)
-        # 1 h before the window at full pace, the second hour of work takes 1.35 h inside it
-        self.assertAlmostEqual(startplan.finish_time(at(16, 21), 2 * HOUR, 0, nights), at(16, 22) + 1.35 * HOUR)
+        q = startplan.QUIET_FACTOR
+        # 1 h before the window at full pace, the second hour of work takes q hours inside it
+        self.assertAlmostEqual(startplan.finish_time(at(16, 21), 2 * HOUR, 0, nights), at(16, 22) + q * HOUR)
         # longer than the window: out of it at 6:30, the rest at full pace again
-        work = 1 * HOUR + 8.5 * HOUR / 1.35 + 0.5 * HOUR
+        work = 1 * HOUR + 8.5 * HOUR / q + 0.5 * HOUR
         self.assertAlmostEqual(startplan.finish_time(at(16, 21), work, 0, nights), at(17, 7))
         # quiet mode „Ganz leise“ by hand: the whole print is slower
         self.assertAlmostEqual(startplan.finish_time(at(16, 10), 2 * HOUR, 600, [], slow_all=True),
-                               at(16, 10) + 600 + 2 * HOUR * 1.35)
-        self.assertEqual(startplan.QUIET_FACTOR, 1.35)
+                               at(16, 10) + 600 + 2 * HOUR * q)
+        # the measured value of the tempo limit (night of 16./17.12.2026), the same the remaining time uses
+        from makerslice_web.hub import PrinterHub
+        self.assertEqual((q, PrinterHub.QUIET_LIMIT_FACTOR), (1.05, 1.05))
 
     def test_less_than_5_ct_or_no_prices_starts_now(self):
         now = at(16, 18)

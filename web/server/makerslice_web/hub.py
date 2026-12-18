@@ -1007,7 +1007,7 @@ class PrinterHub:
     #             without a readable max_velocity (Bambu: speed mode "Leise").
     QUIET_STRATEGY = "limit"
     QUIET_LIMIT = 120                # mm/s
-    QUIET_LIMIT_FACTOR = 1.15        # how much longer a print takes with the limit – estimate until measured
+    QUIET_LIMIT_FACTOR = 1.05        # how much longer a print takes with the limit – measured 16./17.12.2026
     LEFTOVER_WINDOW = 4 * 3600       # s after a start of MakerSlice: a print still at 50 % from "percent" goes to 100 %
     # „Haubenlüfter nur laut wenn unbedingt nötig bzw sinnvoll“ (16.12.2026): in the cooling mode (PLA/PETG) the cover
     # fan always runs at the quiet base speed and speeds up by itself above the target temperature. The filter modes
