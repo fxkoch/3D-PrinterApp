@@ -2,6 +2,8 @@
 as in ModelSearch.swift (`PrintablesClient`) and the research requests."""
 from __future__ import annotations
 
+import json
+
 from ..outbound import Outbound
 from .common import PortalFailed, call_json, d, img, l_bool, l_int, l_str, lst
 from .text import clean_line, html_to_text
@@ -120,8 +122,14 @@ async def detail(ob: Outbound, model_id: str) -> dict:
 
 async def download_link(ob: Outbound, file_id: str, model_id: str, file_type: str) -> str:
     data = await _post(ob, LINK % ("gcode" if file_type == "gcode" else "stl"), {"id": file_id, "printId": model_id})
-    out = d(d(data.get("getDownloadLink")).get("output"))
+    answer = d(data.get("getDownloadLink"))
+    out = d(answer.get("output"))
     link = l_str(out.get("link"))
     if not link:
+        # Since December 2026 Printables hands out download links only after a browser check (Cloudflare Turnstile),
+        # which MakerSlice must not and cannot answer – say what to do instead of a bare "no link".
+        if "turnstile" in json.dumps(answer.get("errors") or []).lower():
+            raise PortalFailed(f"{NAME} gibt Dateien nur noch nach einer Prüfung im Browser heraus. Bitte die Datei "
+                               f"auf printables.com selbst herunterladen und hier in der Bibliothek hochladen.")
         raise PortalFailed(f"{NAME} hat keinen Download-Link geliefert.")
     return link

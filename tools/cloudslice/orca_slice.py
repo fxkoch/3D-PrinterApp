@@ -230,6 +230,71 @@ def seconds(text: str | None) -> int | None:
     return total or None
 
 
+RANGE_ERROR = re.compile(r"^\s*([A-Za-z0-9_]+): (\S+) not in range \[([^,\]]+), ([^\]]+)\]", re.M)
+
+
+def out_of_range(log: str) -> dict[str, tuple[float, float]]:
+    """Keys Orca refused in a project's settings ("Param values in 3mf/config error: key: v not in range [a, b]")."""
+    found = {}
+    for key, _value, lo, hi in RANGE_ERROR.findall(log):
+        try:
+            found[key] = (float(lo), float(hi))
+        except ValueError:
+            continue
+    return found
+
+
+def clamp_text(text: str, lo: float, hi: float) -> str:
+    try:
+        v = float(text.rstrip("%"))
+    except ValueError:
+        return text
+    if lo <= v <= hi:
+        return text
+    c = min(max(v, lo), hi)
+    s = str(int(c)) if c == int(c) else f"{c:g}"
+    return s + ("%" if text.endswith("%") else "")
+
+
+def fix_project_ranges(model: Path, bad: dict[str, tuple[float, float]], target: Path) -> list[str]:
+    """Copy a 3MF with every refused value pulled into Orca's range (project and per-object settings).
+
+    MakerWorld projects from Bambu Studio carry values Orca rejects outright (e.g. raft_first_layer_expansion -1 =
+    "automatic" in Bambu Studio) – the CLI then slices nothing at all. Returns the keys changed."""
+    import zipfile
+    changed = []
+    with zipfile.ZipFile(model) as zin, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            name = info.filename.lower()
+            if name.endswith("project_settings.config"):
+                try:
+                    cfg = json.loads(data)
+                except ValueError:
+                    cfg = None
+                if isinstance(cfg, dict):
+                    for key, (lo, hi) in bad.items():
+                        if key not in cfg:
+                            continue
+                        old = cfg[key]
+                        new = [clamp_text(str(x), lo, hi) for x in old] if isinstance(old, list) \
+                            else clamp_text(str(old), lo, hi)
+                        if new != old:
+                            cfg[key] = new
+                            changed.append(key)
+                    data = json.dumps(cfg, indent=4).encode()
+            elif name.endswith("model_settings.config"):
+                text = data.decode("utf-8", "replace")
+                for key, (lo, hi) in bad.items():
+                    pat = re.compile(r'(key="%s" value=")([^"]*)(")' % re.escape(key))
+                    text, n = pat.subn(lambda m: m.group(1) + clamp_text(m.group(2), lo, hi) + m.group(3), text)
+                    if n and key not in changed:
+                        changed.append(key)
+                data = text.encode()
+            zout.writestr(info, data)
+    return changed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job_dir", type=Path)
@@ -307,6 +372,19 @@ def main() -> int:
     proc = run(cmd)
     log = proc.stdout
     produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)
+    # Projects from MakerWorld / Bambu Studio may carry values Orca refuses outright ("… not in range"): pull them
+    # into range in a copy of the 3MF and try once more – the model and everything else stay as they are.
+    bad = out_of_range(proc.stdout) if not produced and model.suffix.lower() == ".3mf" else {}
+    if bad:
+        fixed = model.with_name(model.stem + "_orca.3mf")
+        changed = fix_project_ranges(model, bad, fixed)
+        if changed:
+            print("Projektwerte außerhalb von Orcas Bereich angepasst:", ", ".join(changed), flush=True)
+            cmd[cmd.index(str(model))] = str(fixed)
+            model = fixed
+            proc = run(cmd)
+            log += "\n--- retry with values pulled into range ---\n" + proc.stdout
+            produced = sorted(out_dir.glob("*.gcode"), key=lambda p: p.stat().st_mtime, reverse=True)
     # Projects from MakerWorld / Bambu Studio are placed for another bed (or another plate of a multi-plate
     # project): Orca then finds nothing inside the U1's print volume. Arrange them on this bed and try once more.
     # "return -50" = no object on the plate at all (a 3MF from OpenSCAD lies around 0/0 when kept in place).
