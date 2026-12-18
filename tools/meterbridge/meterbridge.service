@@ -13,7 +13,10 @@ Environment=MB_SOURCE=tibber-live
 # the secrets, readable by root only; the service gets them as credentials and never logs them
 LoadCredential=tibber:/etc/meterbridge/tibber
 LoadCredential=bridge:/etc/meterbridge/bridge
-DynamicUser=yes
+# a fixed system user, not DynamicUser: avahi refuses D-Bus clients with a dynamic user ("unexpected D-Bus error",
+# seen on the Pi 2 on 18.12.2026), and without the announcement EcoFlow does not find the meter
+User=meterbridge
+Group=meterbridge
 StateDirectory=meterbridge
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

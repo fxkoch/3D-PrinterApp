@@ -18,6 +18,7 @@ if ss -ltn 2>/dev/null | grep -q ':80 ' && ! systemctl is-active -q meterbridge;
 fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get install -y -q python3-aiohttp avahi-daemon avahi-utils >/dev/null
+id meterbridge >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin meterbridge
 install -d -m 755 /opt/meterbridge
 install -d -m 700 /etc/meterbridge
 install -m 644 /tmp/meterbridge.py /opt/meterbridge/meterbridge.py

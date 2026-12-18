@@ -14,7 +14,7 @@ xz -dc "$OUT/download/raspios.img.xz" > "$OUT/pi2.img"
 dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$OUT/pi2.img" | awk 'NR==1{print $1}')
 mnt=$(mktemp -d); diskutil mount -mountPoint "$mnt" "${dev}s1" >/dev/null
 mkdir -p "$mnt/pi2"
-cp "$HERE/../meterbridge.py" "$HERE/einrichten.sh" "$HERE/schluessel-setzen.sh" "$mnt/pi2/"
+cp "$HERE/../meterbridge.py" "$HERE/einrichten.sh" "$HERE/schluessel-setzen.sh" "$HERE/bridgecode-setzen.sh" "$mnt/pi2/"
 sed -e 's|^Environment=MB_SOURCE=tibber-live|Environment=MB_SOURCE=tibber-live\nEnvironment=MB_MAC=BA36C4E91088\nEnvironment=MB_SERIAL=9584cc35d758|' \
     "$HERE/../meterbridge.service" > "$mnt/pi2/meterbridge.service"
 sed -e "s|SSH_PUBLIC_KEY|$(cat ~/.ssh/id_rsa.pub)|" "$HERE/user-data" > "$mnt/user-data"
