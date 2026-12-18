@@ -206,10 +206,10 @@ export function energyView({ back }) {
         'Die STREAM Ultra mit Solarmodulen meldet Sonnenstrom und Akkustand über die EcoFlow-Cloud. MakerSlice plant damit: '
         + 'Druckstarts und Trocknen kosten im Plan den Börsenpreis minus erwarteten Sonnenstrom; Strom aus dem Akku zählt dort zum Börsenpreis. '
         + 'Der Bericht nach jedem Druck zeigt, wie viel aus dem Netz, aus dem Akku und direkt von der Sonne kam – Akkustrom nach seiner Herkunft.'))),
-      ui.group({ header: 'Zugang (EcoFlow-Entwicklerkonsole)', footer: 'Access Key und Secret Key legst du in der EcoFlow-Entwicklerkonsole (Europa) an; die Seriennummer steht in der EcoFlow-App bei der STREAM Ultra. netzpi speichert alles nur für den Dienst lesbar und zeigt die Schlüssel nie wieder an – leere Felder lassen den gespeicherten Wert, wie er ist.' },
+      ui.group({ header: 'Zugang (EcoFlow-Entwicklerkonsole)', footer: 'Access Key und Secret Key legst du in der EcoFlow-Entwicklerkonsole (Europa) an. Die Seriennummer ist freiwillig: Ohne sie sucht MakerSlice die Geräte des Kontos selbst. netzpi speichert alles nur für den Dienst lesbar und zeigt die Schlüssel nie wieder an – leere Felder lassen den gespeicherten Wert, wie er ist.' },
         input('accessKey', 'Access Key', { type: 'password' }),
         input('secretKey', 'Secret Key', { type: 'password' }),
-        input('serial', 'Seriennummer', { type: 'text' }),
+        input('serial', 'Seriennummer (freiwillig)', { type: 'text' }),
         h('button', { type: 'button', class: 'row accent w600', disabled: busy || !typed, onclick: save },
           h('span', { class: 'grow' }, 'Sichern'), E.busy === 'save' && ui.spinnerIcon()),
         e.configured && h('button', { type: 'button', class: 'row destructive', disabled: busy, onclick: remove },

@@ -2128,7 +2128,8 @@ Wünsche vom 16.12.2026:
   Zugriff auf den Stromzähler (Tibber Pulse). Seitdem gilt:
   - **Haupteinheit finden** (ein „Rundruf“): Geräteliste (`GET /iot-open/sign/device/list`) und je Online-Gerät eine
     Anfrage – nur solange keine Haupteinheit bekannt ist (nach neuen Zugangsdaten, oder wenn sie dreimal in Folge
-    keinen Systemwert meldete), höchstens alle 30 min. Dazwischen wird nur die eingetragene Seriennummer gefragt. Die
+    keinen Systemwert meldete), höchstens alle 30 min. Dazwischen wird nur ein Gerät gefragt: die eingetragene
+    Seriennummer, ohne sie das erste Gerät der Liste. Die
     Haupteinheit ist das Gerät mit Akkustand, Netz oder Hausverbrauch ≠ 0 (bei mehreren das mit dem höchsten
     Akkustand); ihre Seriennummer steht als `main` im Tresor neben den Zugangsdaten und übersteht Neustarts.
   - **Pause:** `PUT /api/energy/pause` `{"paused": true | false}` (nur Besitzer) → wie `GET /api/energy`. Pausiert
@@ -2151,6 +2152,10 @@ Wünsche vom 16.12.2026:
     Lesen dürfen alle; die Schlüsselnamen in `error` bekommt nur der Besitzer (siehe oben).
   - `PUT /api/energy` `{"accessKey"?, "secretKey"?, "serial"?}`: nur Besitzer. Leere oder fehlende Felder bleiben, wie
     sie sind. Keys 8–128 Zeichen `[A-Za-z0-9_-]`, Seriennummer 6–40 Buchstaben/Ziffern (groß gespeichert), sonst `400`.
+    Seit 18.12.2026 reichen die beiden Keys (`configured: true`): Die Geräte kommen aus der Geräteliste des Kontos.
+    Die Seriennummer ist freiwillig und wird, wenn eingetragen, zuerst gefragt. Ohne Seriennummer und ohne Gerät
+    in der Liste steht in `error`: „EcoFlow nennt kein Gerät für diese Schlüssel – bitte die Seriennummer eines
+    STREAM-Geräts eintragen“.
   - `DELETE /api/energy`: nur Besitzer, löscht die Datei.
   - Die Seite: Einstellungen → „Energie“ → „EcoFlow-Speicher“ (`#/einstellungen/energie`), nur für den Besitzer.
 - **Solarprofil:** Mittel der Watt je Viertelstunde des Tages über die letzten **14 Tage**, in `solar_profile.json` im

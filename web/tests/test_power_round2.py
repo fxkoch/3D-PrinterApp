@@ -1202,3 +1202,64 @@ class NightGuardTests(unittest.TestCase):
         summer_night = datetime(2026, 6, 21, 23, 30).timestamp()
         self.assertEqual([ecoflow.sun_up(x) for x in (winter_dark, winter_noon, summer_evening, summer_night)],
                          [False, True, True, False])
+
+
+class KeysOnlyTests(unittest.IsolatedAsyncioTestCase):
+    """18.12.2026: the owner stored Access Key and Secret Key without a serial; the keys are enough."""
+
+    async def test_the_device_list_finds_the_main_unit_without_a_serial(self):
+        with tempfile.TemporaryDirectory() as d:
+            from makerslice_web.vault import Vault
+            now = [T0]
+            ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: now[0])
+            ef.store({"accessKey": FAKE_CRED["accessKey"]})
+            self.assertFalse(ef.configured(), "one key alone is not enough")
+            ef.store({"secretKey": FAKE_CRED["secretKey"]})
+            self.assertTrue(ef.configured())
+            self.assertIsNone(ef.public(owner=True)["serial"])
+            asked, main_reports = [], [True]
+
+            async def fetch(url, headers):
+                asked.append(url.rsplit("/", 1)[-1])
+                if url.endswith("/device/list"):
+                    return {"code": "0", "data": [{"sn": "FIRSTSERIAL01", "online": 1}, {"sn": "OTHERSERIAL02", "online": 1}]}
+                main = "OTHERSERIAL02" in url and main_reports[0]
+                return quota_answer({"cmsBattSoc": 64.0 if main else 0.0, "powGetPvSum": 0.0, "powGetSysLoad": 0.0})
+            self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(asked, ["list", "all?sn=FIRSTSERIAL01", "all?sn=OTHERSERIAL02"])
+            self.assertEqual((ef.live["socPercent"], ef.stored().get("main")), (64.0, "OTHERSERIAL02"))
+            del asked[:]
+            now[0] += ecoflow.POLL
+            self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(asked, ["all?sn=OTHERSERIAL02"], "afterwards one call per poll")
+            # no unit reports the system: between two sweeps the first device of the list is asked, nobody else
+            ef._set_main(None)
+            main_reports[0] = False
+            ef._sweep_at = now[0]
+            del asked[:]
+            now[0] += ecoflow.POLL
+            await ef.refresh(fetch)
+            self.assertEqual(asked, ["all?sn=FIRSTSERIAL01"])
+
+    async def test_without_a_serial_and_without_a_list_the_page_asks_for_the_serial(self):
+        with tempfile.TemporaryDirectory() as d:
+            from makerslice_web.vault import Vault
+            now = [T0]
+            ef = ecoflow.EcoFlow(Path(d), Vault(Path(d)), clock=lambda: now[0])
+            ef.store({"accessKey": FAKE_CRED["accessKey"], "secretKey": FAKE_CRED["secretKey"]})
+            asked = []
+
+            async def fetch(url, headers):
+                asked.append(url.rsplit("/", 1)[-1])
+                return {"code": "0", "data": []} if url.endswith("/device/list") else quota_answer({"cmsBattSoc": 50.0})
+            with self.assertLogs("makerslice.ecoflow", level="WARNING"):
+                self.assertFalse(await ef.refresh(fetch))
+            self.assertEqual(asked, ["list"], "nobody to ask")
+            self.assertEqual(ef.public(owner=True)["error"], ecoflow.NO_DEVICE)
+            self.assertIn("Seriennummer", ecoflow.NO_DEVICE)
+            # the serial arrives: asked right away, the keys stay
+            ef.store({"serial": "TESTSERIAL0001"})
+            del asked[:]
+            self.assertTrue(await ef.refresh(fetch))
+            self.assertEqual(asked, ["list", "all?sn=TESTSERIAL0001"])
+            self.assertEqual(ef.stored()["accessKey"], FAKE_CRED["accessKey"])

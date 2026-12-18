@@ -76,6 +76,8 @@ LOAD_KEYS = ("powGetSysLoad", "sysLoadPwr", "homeLoadPower", "loadPower", "sysLo
 
 FIELD_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 SERIAL_RE = re.compile(r"^[A-Za-z0-9]{6,40}$")
+# keys without a serial, and the account's device list came back empty or not at all
+NO_DEVICE = "EcoFlow nennt kein Gerät für diese Schlüssel – bitte die Seriennummer eines STREAM-Geräts eintragen"
 
 Fetch = Callable[[str, dict], Awaitable[dict]]
 
@@ -350,9 +352,14 @@ class EcoFlow:
 
     # --- credentials (vault) ---------------------------------------------------------------------------------------
     def credentials(self) -> dict | None:
+        """The two keys are enough: the devices come from the account's device list. A serial is optional – it is
+        asked first and still works when the list does not (18.12.2026: the owner stored the keys alone and the page
+        said nothing but „nicht eingerichtet“)."""
         d = self.vault.read_json(SECRET_FILE) if self.vault is not None else None
-        if not d or not all(isinstance(d.get(k), str) and d[k] for k in ("accessKey", "secretKey", "serial")):
+        if not d or not all(isinstance(d.get(k), str) and d[k] for k in ("accessKey", "secretKey")):
             return None
+        if not (isinstance(d.get("serial"), str) and d["serial"]):
+            d = {k: v for k, v in d.items() if k != "serial"}
         return d
 
     def configured(self) -> bool:
@@ -473,8 +480,9 @@ class EcoFlow:
         return f"{HOST}{QUOTA_PATH}?{urlencode({'sn': serial})}"
 
     async def _serials(self, fetch: Fetch, cred: dict) -> list[str]:
-        """The entered serial first, then every other online device of the account (a STREAM system has several and
-        only its main unit reports battery, grid and load). Falls back to the entered serial."""
+        """The entered serial first (if there is one), then every other online device of the account (a STREAM system
+        has several and only its main unit reports battery, grid and load). Falls back to the entered serial; without
+        one and without a list there is nobody to ask."""
         now = self.clock()
         if not self._devices or now - self._devices_at >= LIST_TTL:
             try:
@@ -489,8 +497,8 @@ class EcoFlow:
                 raise
             except Exception:  # noqa: BLE001 – the list is optional: the entered serial still works
                 self._devices_at = now
-        others = [sn for sn in self._devices if sn != cred["serial"]]
-        return [cred["serial"], *others]
+        own = cred.get("serial")
+        return [*([own] if own else []), *(sn for sn in self._devices if sn != own)]
 
     def _set_main(self, serial: str | None) -> None:
         """Remembers (or forgets) the main unit next to the credentials – the live values stay."""
@@ -515,11 +523,14 @@ class EcoFlow:
     async def _collect(self, fetch: Fetch, cred: dict) -> tuple[list[dict], str | None]:
         """The values of this poll: one call to the main unit. Without a known main unit all devices are asked (a
         sweep, at most every SWEEP_TTL) and the one that reports the system's values is remembered; between two sweeps
-        only the entered serial is asked."""
+        only one device is asked: the entered serial, or without one the first of the list."""
         now = self.clock()
         main = cred.get("main") if isinstance(cred.get("main"), str) and SERIAL_RE.match(cred["main"]) else None
-        sweep = main is None and (self._sweep_at is None or not 0 <= now - self._sweep_at < SWEEP_TTL)
-        serials = await self._serials(fetch, cred) if sweep else [main or cred["serial"]]
+        single = main or cred.get("serial") or (self._devices[0] if self._devices else None)
+        sweep = main is None and (single is None or self._sweep_at is None or not 0 <= now - self._sweep_at < SWEEP_TTL)
+        serials = await self._serials(fetch, cred) if sweep else [single]
+        if not serials:
+            return [], NO_DEVICE
         parts: dict[str, dict] = {}
         first_error = None
         for sn in serials:
@@ -553,7 +564,7 @@ class EcoFlow:
             values = combine(parts)
             if values["solarW"] and not sun_up(self.clock()):
                 values["solarW"] = 0.0      # night: what the main unit calls PV is the other units' battery (sun_up)
-            names = key_names(values["keys"], cred["serial"])
+            names = key_names(values["keys"], cred.get("serial"))
             if not self._keys_logged:
                 # once (per set of credentials), before anything is decided about the values: which names came –
                 # names only, never a value – in the journal (INFO), so the candidates can be checked on the real device
@@ -621,7 +632,7 @@ def _check(body: dict) -> dict:
     out = {}
     for key, rx, text in (("accessKey", FIELD_RE, "Bitte den Access Key aus der EcoFlow-Entwicklerkonsole eintragen."),
                           ("secretKey", FIELD_RE, "Bitte den Secret Key aus der EcoFlow-Entwicklerkonsole eintragen."),
-                          ("serial", SERIAL_RE, "Bitte die Seriennummer der STREAM Ultra eintragen (Buchstaben und Ziffern).")):
+                          ("serial", SERIAL_RE, "Die Seriennummer besteht aus 6 bis 40 Buchstaben und Ziffern.")):
         v = body.get(key)
         if v is None or (isinstance(v, str) and not v.strip()):
             continue                                  # empty: keep what is stored
