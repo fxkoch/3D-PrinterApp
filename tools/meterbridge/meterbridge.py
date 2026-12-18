@@ -45,7 +45,11 @@ log = logging.getLogger("meterbridge")
 
 TIBBER_API = "https://api.tibber.com/v1-beta/gql"
 AGENT = {"User-Agent": "MakerSlice-meterbridge/1.0"}
-QUIET = 90.0            # s without a value on an open Tibber connection: close it and connect again
+# s without a value on an open Tibber connection: close it and connect again. Tibber sends one every 10–20 s, and the
+# answer turns 503 after 60 s (MB_STALE): with 90 s here a silent connection cost EcoFlow a minute without a meter
+# (2026-12-18, 07:02). 40 s plus the first short pause brings the values back before that.
+QUIET = 40.0
+FIRST_RETRY = 5.0       # s before connecting again after a connection that had worked
 BRIDGE_POLL = 2.0       # s between two reads of the Tibber Bridge
 MAX_WATTS = 200_000.0   # a house meter never shows more: such a number is a decoding error
 RSS_LIMIT = 150         # MB – above it the service ends and systemd starts it again (netzpi's rule for services)
@@ -279,10 +283,15 @@ async def tibber_session(meter: Meter, token: str) -> None:
                     return
 
 
+def retry_wait(last: float, values: int) -> float:
+    """Pause before the next connection: short after one that delivered values, else growing from 10 s to 10 min."""
+    return FIRST_RETRY if values >= 5 else min(600.0, max(10.0, last * 2))
+
+
 async def run_tibber(meter: Meter) -> None:
-    """Keeps one subscription open. After a break: 10 s, then doubling up to 10 min (plus a random part) – Tibber
-    asks clients not to reconnect in a tight loop."""
-    wait = 10.0
+    """Keeps one subscription open. After a break of a connection that had worked: 5 s. While it keeps failing: 10 s,
+    then doubling up to 10 min. Always plus a random part – Tibber asks clients not to reconnect in a tight loop."""
+    wait = FIRST_RETRY
     while True:
         before = meter.count
         try:
@@ -293,7 +302,7 @@ async def run_tibber(meter: Meter) -> None:
             log.warning("%.0f s kein Wert von Tibber, verbinde neu", QUIET)
         except Exception as e:  # noqa: BLE001 – the bridge keeps trying
             log.warning("Tibber: %s: %s", type(e).__name__, str(e)[:140])
-        wait = 10.0 if meter.count - before >= 5 else min(600.0, wait * 2)
+        wait = retry_wait(wait, meter.count - before)
         await asyncio.sleep(wait + random.uniform(0, wait / 2))
 
 

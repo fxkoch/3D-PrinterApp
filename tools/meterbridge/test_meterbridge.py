@@ -52,13 +52,13 @@ SERVER = entry("0100600100ff", octet(bytes.fromhex("0a01454d480000aabbcc")))
 class Telegrams(unittest.TestCase):
     def test_power_and_counters_of_an_sml_telegram(self):
         buf = telegram(MAKER, SERVER,
-                       entry("0100010800ff", uint(116860123, 5), UNIT_WH, sint(-1, 1), status=uint(0x0182, 2)),
-                       entry("0100020800ff", uint(7291996, 5), UNIT_WH, sint(-1, 1)),
+                       entry("0100010800ff", uint(123456789, 5), UNIT_WH, sint(-1, 1), status=uint(0x0182, 2)),
+                       entry("0100020800ff", uint(2345678, 5), UNIT_WH, sint(-1, 1)),
                        entry("0100100700ff", sint(352, 4), UNIT_W, sint(0, 1)))
         power, wh_in, wh_out = mb.reading(buf)
         self.assertEqual(power, 352)
-        self.assertAlmostEqual(wh_in, 11686012.3)
-        self.assertAlmostEqual(wh_out, 729199.6)
+        self.assertAlmostEqual(wh_in, 12345678.9)
+        self.assertAlmostEqual(wh_out, 234567.8)
         # by hand, as the specification writes an entry: 300 W
         self.assertEqual(mb.reading(bytes.fromhex("77070100100700ff0101621b520055000001 2c01".replace(" ", "")))[0], 300)
 
@@ -89,18 +89,18 @@ class Telegrams(unittest.TestCase):
             self.assertIsNone(mb.reading(buf), buf[:24])
 
     def test_a_plain_text_telegram(self):
-        buf = b"/EMH5----eHZ-E0018E\r\n\r\n1-0:1.8.0*255(011686.0123*kWh)\r\n1-0:2.8.0*255(000729.1996*kWh)\r\n1-0:16.7.0*255(-000415*W)\r\n!\r\n"
+        buf = b"/EMH5----eHZ-E0018E\r\n\r\n1-0:1.8.0*255(012345.6789*kWh)\r\n1-0:2.8.0*255(000234.5678*kWh)\r\n1-0:16.7.0*255(-000415*W)\r\n!\r\n"
         power, wh_in, wh_out = mb.reading(buf)
         self.assertEqual(power, -415)
-        self.assertAlmostEqual(wh_in, 11686012.3)
-        self.assertAlmostEqual(wh_out, 729199.6)
+        self.assertAlmostEqual(wh_in, 12345678.9)
+        self.assertAlmostEqual(wh_out, 234567.8)
         self.assertEqual(mb.reading(b"1-0:16.7.0(1.25*kW)")[0], 1250)
 
 
 class Tibber(unittest.TestCase):
     def test_net_power_and_counters(self):
-        self.assertEqual(mb.tibber_net({"power": 352, "powerProduction": 0, "lastMeterConsumption": 11686.0, "lastMeterProduction": 729.2}),
-                         (352.0, 11686000.0, 729200.0))
+        self.assertEqual(mb.tibber_net({"power": 352, "powerProduction": 0, "lastMeterConsumption": 12345.0, "lastMeterProduction": 234.5}),
+                         (352.0, 12345000.0, 234500.0))
         self.assertEqual(mb.tibber_net({"power": 0, "powerProduction": 640.5, "lastMeterConsumption": None}), (-640.5, None, None))
         self.assertEqual(mb.tibber_net({"power": 12, "powerProduction": None}), (12.0, None, None))
         for bad in (None, {}, {"power": None}, {"power": "12"}, {"power": True}, []):
@@ -112,12 +112,12 @@ class MeterTests(unittest.TestCase):
         now = [1000.0]
         m = mb.Meter(stale=60, window=60, clock=lambda: now[0])
         self.assertIsNone(m.snapshot(), "nothing yet")
-        self.assertTrue(m.put(352, 11686012.34, 729199.6))
-        self.assertEqual(m.snapshot(), {"power": 352, "powerAvg": 352, "energyCounterIn": 11686012.3, "energyCounterOut": 729199.6})
+        self.assertTrue(m.put(352, 12345678.94, 234567.8))
+        self.assertEqual(m.snapshot(), {"power": 352, "powerAvg": 352, "energyCounterIn": 12345678.9, "energyCounterOut": 234567.8})
         now[0] += 30
         m.put(100)
         self.assertEqual(m.snapshot()["powerAvg"], 226, "mean of the last minute; the counters stay")
-        self.assertEqual(m.snapshot()["energyCounterIn"], 11686012.3)
+        self.assertEqual(m.snapshot()["energyCounterIn"], 12345678.9)
         now[0] += 45
         m.put(-50.4)
         self.assertEqual((m.snapshot()["power"], m.snapshot()["powerAvg"]), (-50, 25), "the value of 75 s ago left the mean")
@@ -181,11 +181,11 @@ class Http(unittest.IsolatedAsyncioTestCase):
         try:
             r = await client.get("/v1/json")
             self.assertEqual((r.status, await r.json()), (503, {"error": "no fresh meter value"}))
-            meter.put(352, 11686012.3, 729199.6)
+            meter.put(352, 12345678.9, 234567.8)
             r = await client.get("/v1/json", headers={"User-Agent": "ESP32 HTTP Client/1.0"})
             self.assertEqual(r.status, 200)
             self.assertEqual(r.headers["Content-Type"].split(";")[0], "application/json")
-            self.assertEqual(await r.json(), {"power": 352, "powerAvg": 352, "energyCounterIn": 11686012.3, "energyCounterOut": 729199.6})
+            self.assertEqual(await r.json(), {"power": 352, "powerAvg": 352, "energyCounterIn": 12345678.9, "energyCounterOut": 234567.8})
             for method, path in (("GET", "/"), ("GET", "/v1"), ("GET", "/favicon.ico"), ("POST", "/v1/json")):
                 r = await client.request(method, path)
                 self.assertIn(r.status, (404, 405), (method, path))
@@ -228,6 +228,18 @@ class Http(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(task, return_exceptions=True)
                 del os.environ["MB_BRIDGE_FILE"]
                 await server.close()
+
+
+class RetryTest(unittest.TestCase):
+    def test_short_after_a_working_connection_growing_while_it_fails(self):
+        self.assertEqual(mb.retry_wait(600.0, 5), mb.FIRST_RETRY)            # it had delivered values: back quickly
+        waits, wait = [], mb.FIRST_RETRY
+        for _ in range(9):
+            wait = mb.retry_wait(wait, 0)
+            waits.append(wait)
+        self.assertEqual(waits, [10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 600.0, 600.0, 600.0])
+        # a silent connection is noticed, and the values are back, before the answer turns stale (503)
+        self.assertLess(mb.QUIET + mb.FIRST_RETRY * 1.5 + 5, 60.0)
 
 
 if __name__ == "__main__":
