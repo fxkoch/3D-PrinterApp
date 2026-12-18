@@ -16,6 +16,7 @@ from aiohttp import web
 
 from . import constants, drivers, gcodecheck, machine_ops, partcosts, printreport, startplan
 from .camera import Feed
+from .akkutagebuch import Diary
 from .ecoflow import EcoFlow
 from .costs import (ERRORS as COST_ERRORS, HUB_FIELDS as COST_HUB_FIELDS, PRINTER_FIELDS as COST_PRINTER_FIELDS, CostStore,
                     check_field, describe, setting_text)
@@ -553,6 +554,8 @@ class PrinterHub:
         # `reporters` (alerts → netzpi); made while none is registered yet (right after a start) they wait in a queue.
         self.energy = EnergyBook(store.path.parent / "print_energy.json", clock=self.clock)
         self.solar.listeners.append(self.on_ecoflow)
+        # Akku-Tagebuch (akkutagebuch.py): what the STREAM's AI mode did, every EcoFlow poll, next to the price
+        self.diary = Diary(store.path.parent, clock=self.clock)
         self.reporters: list[Callable[[dict], None]] = []
         self._report_queue: list[dict] = []
         self._reporting: set[tuple] = set()
@@ -797,6 +800,7 @@ class PrinterHub:
         """Every EcoFlow value (also without a print): the battery's counted sun/grid mix."""
         self.energy.battery_sample(live.get("at") or self.clock(), live.get("solarW"), live.get("gridW"),
                                    live.get("loadW"))
+        self.diary.record(self.solar.diary, self.tibber.price_now())
 
     def energy_tick(self, rt: Runtime, s: PrinterStatus) -> None:
         """A poll of a running print: the energy since the last poll, split like the house load (EcoFlow, at most

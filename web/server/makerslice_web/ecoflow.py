@@ -182,7 +182,30 @@ def parse_quota(data) -> dict:
             "socPercent": None if soc is None or not 0 <= soc <= 100 else round(soc, 1),
             "gridW": None if grid is None else round(max(-MAX_WATTS, min(MAX_WATTS, grid)), 1),
             "loadW": None if load is None else round(max(0.0, min(MAX_WATTS, load)), 1),
+            "diary": diary_values(flat),
             "keys": sorted(flat)}
+
+
+# What the Akku-Tagebuch keeps of an answer (akkutagebuch.FROM_ECOFLOW): numbers and the AI-mode switches, by the last
+# part of the key name. Seen on the real main unit (journal, 18.12.2026).
+DIARY_KEYS = ("cmsBattSoc", "powGetBpCms", "powGetPvSum", "powGetSysGrid", "powGetSysLoad", "gridConnectionPower",
+              "backupReverseSoc", "cmsMinDsgSoc", "cmsMaxChgSoc", "operateIntelligentScheduleModeOpen",
+              "operateSelfPoweredOpen", "feedGridMode")
+
+
+def diary_values(flat: dict[str, object]) -> dict:
+    out: dict = {}
+    for key, raw in flat.items():
+        name = key.rsplit(".", 1)[-1]
+        if name not in DIARY_KEYS or name in out:
+            continue
+        if isinstance(raw, bool):
+            out[name] = raw
+        else:
+            v = _number(raw)
+            if v is not None and abs(v) <= MAX_WATTS:
+                out[name] = v
+    return out
 
 
 SUN_LAT, SUN_LON = 51.0, 10.0   # the middle of Germany – only to tell day from night, sent nowhere
@@ -209,8 +232,11 @@ def combine(parts: list[dict]) -> dict:
         vals = [p[k] for p in parts if p.get(k) is not None]
         return max(vals) if vals else None
     grids = [p["gridW"] for p in parts if p.get("gridW") is not None]
+    # the diary takes the main unit's answer (the one reporting the system's values), the others report 0
+    main = next((p for p in parts if reports_system(p)), parts[0] if parts else {})
     return {"solarW": top("solarW"), "socPercent": top("socPercent"), "gridW": max(grids, key=abs) if grids else None,
-            "loadW": top("loadW"), "keys": sorted(set().union(*[set(p["keys"]) for p in parts])) if parts else []}
+            "loadW": top("loadW"), "diary": dict(main.get("diary") or {}),
+            "keys": sorted(set().union(*[set(p["keys"]) for p in parts])) if parts else []}
 
 
 def reports_system(part: dict) -> bool:
@@ -333,6 +359,7 @@ class EcoFlow:
         self.clock = clock
         self.profile = SolarProfile(state_dir / "solar_profile.json", clock)
         self.live: dict | None = None              # {"solarW", "socPercent", "gridW", "loadW", "at"}
+        self.diary: dict = {}                      # the last answer's DIARY_KEYS (akkutagebuch.py), never public
         self.failing = False
         self.error: str | None = None
         self.unknown_keys: str | None = None       # key names of an answer without a known value (owner's page)
@@ -587,6 +614,7 @@ class EcoFlow:
         self.failing, self.error, self.unknown_keys, self._fails = False, None, None, 0
         now = self.clock()
         self.live = {**{k: values[k] for k in ("solarW", "socPercent", "gridW", "loadW")}, "at": now}
+        self.diary = values.get("diary") or {}     # raw values and AI-mode switches for the Akku-Tagebuch (hub)
         if values["solarW"] is not None:
             self.profile.add(now, values["solarW"])
         self.version += 1

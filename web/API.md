@@ -2179,6 +2179,14 @@ Wünsche vom 16.12.2026:
   `quota/all` liefert, ist ebenfalls nicht geprüft. Die Journalzeile „EcoFlow-Schlüssel in der Antwort: …“ (INFO) zeigt
   nach dem ersten Abruf, welche Kandidaten passen – bei „keine bekannten Werte“ auch die Seite „Energie“ des Besitzers.
 
+**Akku-Tagebuch** (`akkutagebuch.py`, seit 18.12.2026): nach jeder erfolgreichen EcoFlow-Abfrage (alle 5 min, kein
+zusätzlicher Aufruf) eine Zeile in `<state>/akku-tagebuch/JJJJ-MM-TT.csv` (`;`-getrennt, Kopfzeile, 120 Tage):
+`zeit;soc;akku_w;pv_w;netz_w;last_w;netzanschluss_w;reserve_soc;min_soc;max_soc;ki;eigen;einspeisung;preis_ct` –
+Werte der Haupteinheit roh (`powGetBpCms`, `powGetPvSum` ungeschönt, Schalter des KI-Modus 0/1), dazu der Tibber-Preis
+des Augenblicks. Für die spätere Auswertung zusammen mit der Minutenaufzeichnung des Zählers auf pi2
+(`tools/meterbridge`). Keine Schnittstelle; schreibt nie in den Browser oder das Journal (außer einer Zeile, wenn der
+Ordner nicht schreibbar ist).
+
 ## 25. Strompreis mit Abgaben, Herkunft des Stroms, CO₂ und Bericht nach dem Druck
 
 Ziel: nach jedem Druck in ein paar Zeilen sehen, was er gekostet hat, woher sein Strom kam (Netz, Akku, Sonne) und wie
