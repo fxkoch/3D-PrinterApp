@@ -465,6 +465,23 @@ class PetgSmoothingTests(unittest.TestCase):
         # 80 °C only for the first layer; afterwards the normal PETG bed keeps thin parts firm for ironing (16.12.)
         self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
         self.assertEqual(per[0]["hot_plate_temp"], "75")
+
+    def test_ironing_direction_and_fan_only_where_a_test_showed_them(self):
+        from unittest import mock
+        from makerslice_web.cloud import orcajob
+        s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1", "options": {"ironing_type": "top"}}
+        fil = [{"type": "PETG", "color": "#111111"}, {"type": "PLA", "color": "#ffffff"}]
+        process, per, _, _ = orcajob.material_tips(s, fil, [0, 1])
+        self.assertNotIn("ironing_angle", process)
+        self.assertNotIn("ironing_fan_speed", per[0])
+        with mock.patch.dict(orcajob.IRONING_MORE, {"PETG": {"angle": 90, "fan": 100}}):
+            process, per, _, _ = orcajob.material_tips(s, fil, [0, 1])
+            self.assertEqual((process["ironing_angle"], process["ironing_angle_fixed"]), ("90", "0"))
+            self.assertEqual(per[0]["ironing_fan_speed"], "100")
+            self.assertNotIn("ironing_fan_speed", per[1], "PLA keeps its own fan")
+            process, per, _, _ = orcajob.material_tips(s, [fil[1]], [0])
+            self.assertNotIn("ironing_angle", process, "a plate without PETG irons as before")
+
     def test_without_ironing_only_the_bed_side_package(self):
         from makerslice_web.cloud import orcajob
         s = {"plateType": "High Temp Plate", "printerModel": "snapmakerU1"}

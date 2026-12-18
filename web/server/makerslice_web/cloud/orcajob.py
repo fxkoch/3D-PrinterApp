@@ -406,6 +406,10 @@ TOP_SPEED = {"PLA": 150, "PETG": 100, "ASA": 120, "ABS": 120, "TPU": 40, "PA": 8
 # 0.4 mm nozzle – printago.io, stacksheriff.com). PETG smears and picks up residue when ironed fast: slow, topmost only.
 IRONING = {"PLA": ("10%", "30", "0.1"), "PETG": ("10%", "20", "0.1"), "ASA": ("10%", "25", "0.1"),
            "ABS": ("10%", "25", "0.1"), "PA": ("8%", "20", "0.1"), "PC": ("8%", "20", "0.1")}
+# More per material, only where a test showed it matters (calibration plate of 18.12.2026, 2^(6-2) plan on PETG):
+# "angle" – direction of the ironing lines against the top layer's lines in degrees (OrcaSlicer's own default is 0 =
+# along them), "fan" – part cooling in percent while ironing (the filament's own fan otherwise).
+IRONING_MORE: dict[str, dict] = {}
 
 
 def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process: dict, per: list[dict],
@@ -447,6 +451,15 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process.setdefault("ironing_flow", flow)
         process.setdefault("ironing_speed", speed)
         process.setdefault("ironing_spacing", spacing)
+        chosen = next(f for f in fams.values() if IRONING.get(f) == (flow, speed, spacing))
+        more = IRONING_MORE.get(chosen) or {}
+        if more.get("angle") is not None:
+            process.setdefault("ironing_angle", str(more["angle"]))
+            process.setdefault("ironing_angle_fixed", "0")
+        for i, f in fams.items():                      # the fan is a filament key: each material irons with its own
+            fan = (IRONING_MORE.get(f) or {}).get("fan")
+            if fan is not None:
+                per[i].setdefault("ironing_fan_speed", str(fan))
     # PETG mit Bügeln („Glättung“), getestet an den Giveaways 13.–15.12.: am glattesten wurde die Oberseite mit 80 mm/s
     # und Bügeln 10 % / 20 mm/s / 0,1 mm (zweimal vorn im Vergleich). Langsamer (40 mm/s) mit 15 % schob das zu viele
     # Material zu „Fingerabdruck“-Wellen. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
