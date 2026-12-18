@@ -242,5 +242,28 @@ class RetryTest(unittest.TestCase):
         self.assertLess(mb.QUIET + mb.FIRST_RETRY * 1.5 + 5, 60.0)
 
 
+class RecordTest(unittest.TestCase):
+    def test_a_line_per_minute_with_min_mean_max_and_counters(self):
+        clock = [1000.0]
+        m = mb.Meter(clock=lambda: clock[0])
+        self.assertIsNone(mb.record_line(m, 0), "no value in the minute: no line")
+        for w in (100, -300, 500):
+            m.put(w, 12345678.9, 234567.8)
+            clock[0] += 15
+        line = mb.record_line(m, 1797600000.0)
+        self.assertTrue(line.endswith(";3;-300;100;500;12345678.9;234567.8\n"), line)
+        clock[0] += 120
+        self.assertIsNone(mb.record_line(m, 0), "values older than a minute do not count again")
+
+
+class AnnounceTest(unittest.IsolatedAsyncioTestCase):
+    async def test_waits_for_a_first_value(self):
+        m = mb.Meter()
+        task = asyncio.ensure_future(mb.announce(["/nicht/da/avahi-publish-service"], m))
+        await asyncio.sleep(0.05)
+        self.assertFalse(task.done(), "no value yet: no announcement")
+        task.cancel()
+
+
 if __name__ == "__main__":
     unittest.main()

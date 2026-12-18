@@ -58,3 +58,13 @@ steht in `journalctl -u meterbridge`.
 ## Tests
 
 `python -m unittest test_meterbridge` in diesem Ordner (braucht `aiohttp`, wie die Web-Tests).
+
+## Eigener Pi (Pi 2) und Zählerverlauf
+
+- `pi2/abbild-bauen.sh` baut ein SD-Karten-Abbild für einen Raspberry Pi 2: Raspberry Pi OS Lite (32 Bit), beim
+  ersten Start richtet cloud-init den Benutzer (nur SSH-Schlüssel, kein Passwort), die Brücke und automatische
+  Sicherheitsupdates ein. Name im Netz: `pi2.local`, nur über Netzwerkkabel.
+- Ohne Tibber-Schlüssel wartet die Brücke still und kündigt sich nicht im Netz an. Den Schlüssel setzt
+  `… | sudo meterbridge-schluessel` (liest von der Standardeingabe, nie als Argument).
+- `MB_RECORD` (Standard 1): eine Zeile je Minute nach `/var/lib/meterbridge/verlauf/JJJJ-MM-TT.csv` (Anzahl Werte,
+  kleinster, mittlerer und größter Wert in Watt, Zählerstände Bezug und Einspeisung), 90 Tage lang.

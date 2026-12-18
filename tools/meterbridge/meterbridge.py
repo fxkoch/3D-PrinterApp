@@ -432,8 +432,12 @@ def announce_command(name: str, port: int, ip: str, serial: str) -> list:
     return ["avahi-publish-service", name, "_everhome._tcp", str(port), *txt]
 
 
-async def announce(cmd: list) -> None:
-    """Keeps the mDNS announcement alive as a child process; it ends with this program."""
+async def announce(cmd: list, meter: Meter | None = None) -> None:
+    """Keeps the mDNS announcement alive as a child process; it ends with this program. With a meter: only once it
+    had a first value – a bridge without its secret yet (a new Pi) stays silent, so it never competes with the one
+    EcoFlow uses now under the same name."""
+    while meter is not None and meter.count == 0:
+        await asyncio.sleep(5)
     while True:
         try:
             p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
@@ -448,6 +452,47 @@ async def announce(cmd: list) -> None:
             raise
         log.warning("Ankündigung im Netz beendet (Code %s), neuer Versuch in 15 s", code)
         await asyncio.sleep(15)
+
+
+# --- the record -------------------------------------------------------------------------------------------------------
+
+RECORD_DAYS = 90
+RECORD_HEAD = "zeit;werte;min_w;mittel_w;max_w;bezug_wh;einspeisung_wh\n"
+
+
+def record_line(meter: Meter, now_wall: float) -> str | None:
+    """One line for the minute that just ended: values received, min/mean/max watts, the meter's counters; None
+    without a value in that minute."""
+    now = meter.clock()
+    vals = [v for t, v in meter._hist if now - t <= 60.0]
+    if not vals:
+        return None
+    def wh(v):
+        return "" if v is None else f"{v:.1f}"
+    return (f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(now_wall))};{len(vals)};{min(vals):.0f};"
+            f"{sum(vals) / len(vals):.0f};{max(vals):.0f};{wh(meter.counter_in)};{wh(meter.counter_out)}\n")
+
+
+async def recorder(meter: Meter, folder: Path, days: int = RECORD_DAYS) -> None:
+    """A line per minute to <folder>/YYYY-MM-DD.csv (what the house drew and fed in – to see later whether the
+    batteries regulate well); files older than `days` go. Never stops the bridge."""
+    with contextlib.suppress(OSError):
+        folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        await asyncio.sleep(60 - time.time() % 60 + 0.5)
+        line = record_line(meter, time.time() - 1)
+        if line is None:
+            continue
+        path = folder / (line[:10] + ".csv")
+        try:
+            new = not path.exists()
+            with open(path, "a", encoding="utf-8") as f:
+                f.write((RECORD_HEAD if new else "") + line)
+            if new:
+                for old in sorted(folder.glob("*.csv"))[:-days]:
+                    old.unlink()
+        except OSError as e:
+            log.warning("Verlauf nicht geschrieben: %s", e)
 
 
 # --- running ----------------------------------------------------------------------------------------------------------
@@ -494,8 +539,10 @@ async def main() -> None:
     else:
         raise SystemExit(f"MB_SOURCE={source}: bekannt sind tibber-live und tibber-bridge")
     tasks = [asyncio.ensure_future(t) for t in (feed, housekeeping(meter, stats))]
+    if env.get("MB_RECORD", "1") != "0":            # a line per minute in <state>/verlauf/
+        tasks.append(asyncio.ensure_future(recorder(meter, state / "verlauf")))
     if env.get("MB_ANNOUNCE", "1") != "0":          # 0: serve only (tests, or the announcement is made elsewhere)
-        tasks.append(asyncio.ensure_future(announce(announce_command(name, port, ip, ident["serial"]))))
+        tasks.append(asyncio.ensure_future(announce(announce_command(name, port, ip, ident["serial"]), meter)))
     log.info("EcoTracker-Nachbau läuft: http://%s:%s/v1/json, angekündigt als %s (Seriennummer %s), Quelle %s",
              ip, port, name, ident["serial"], source)
     stop = asyncio.Event()
