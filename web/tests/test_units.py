@@ -502,7 +502,7 @@ class PetgSmoothingTests(unittest.TestCase):
         process, per, _, _ = orcajob.material_tips(s, [{"type": "PETG", "color": "#222222"}], [0])
         self.assertNotEqual(process.get("top_surface_speed"), "80")
         self.assertEqual(process["initial_layer_speed"], "25")
-        self.assertEqual(process["bottom_surface_pattern"], "concentric")
+        self.assertEqual(process["bottom_surface_pattern"], "monotonic")
         self.assertEqual(per[0]["hot_plate_temp_initial_layer"], "80")
         self.assertEqual(per[0]["hot_plate_temp"], "75")
     def test_glow_on_the_bed_drops_to_the_shared_temperature_after_layer_one(self):

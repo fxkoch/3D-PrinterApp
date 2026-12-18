@@ -478,7 +478,7 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
     # PETG mit Bügeln („Glättung“), getestet an den Giveaways 13.–15.12.: am glattesten wurde die Oberseite mit 80 mm/s
     # und Bügeln 10 % / 20 mm/s / 0,1 mm (zweimal vorn im Vergleich). Langsamer (40 mm/s) mit 15 % schob das zu viele
     # Material zu „Fingerabdruck“-Wellen. Auf der glatten PEI-Platte dazu die Sichtseite: erste Schicht 25 mm/s,
-    # 0,5 mm breite Bahnen, konzentrisch, Bett 80 °C.
+    # 0,5 mm breite Bahnen, gerade Linien (seit 18.12., vorher konzentrisch), Bett 80 °C.
     ironing_on = ((s.get("options") or {}).get("ironing_type") or process.get("ironing_type") or "no ironing") != "no ironing"
     petg = "PETG" in fams.values()
     if ironing_on and petg:
@@ -490,7 +490,9 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         process["initial_layer_speed"] = _slower(process.get("initial_layer_speed"), 25)
         process["initial_layer_infill_speed"] = _slower(process.get("initial_layer_infill_speed"), 25)
         process.setdefault("initial_layer_line_width", "0.5")
-        process.setdefault("bottom_surface_pattern", "concentric")
+        # straight, parallel lines: the most even visible side (calibration plate 18.12.2026 – rings left an „X“ on
+        # square parts and rings around details; the user: „Mir gefällt die gerade Linie auf jeden Fall besser“)
+        process.setdefault("bottom_surface_pattern", "monotonic")
         # 80 °C nur für die erste Schicht: danach die normale Betttemperatur. Lief das Bett den ganzen Druck auf 80 °C
         # (≈ Glasübergang von PETG), blieben dünne Teile weich und die gebügelte Oberseite wurde löchrig und rau
         # (Test3 15.12. und Nachtplatte 16.12.; P1/D mit 70–75 °C ab Schicht 2 waren die schönsten).
@@ -498,7 +500,7 @@ def surface_and_purpose(s: dict, filaments: list[dict], used: list[int], process
         for i in fams:
             per[i].update({k: str(bed) for k in BED_KEYS if k.endswith("_initial_layer")})
         later = next((per[i].get("hot_plate_temp") for i in fams if per[i].get("hot_plate_temp")), None)
-        applied.append(f"PETG auf glatter PEI: glänzende Unterseite – erste Schicht 25 mm/s, Bahnen 0,5 mm, konzentrisch, "
+        applied.append(f"PETG auf glatter PEI: gleichmäßige Unterseite – erste Schicht 25 mm/s, Bahnen 0,5 mm, gerade Linien, "
                        f"Bett {bed} °C" + (f", ab Schicht 2 {later} °C (feste Oberseite zum Bügeln)" if later else ""))
     if "TPU" in fams.values():
         process["ironing_type"] = "no ironing"
