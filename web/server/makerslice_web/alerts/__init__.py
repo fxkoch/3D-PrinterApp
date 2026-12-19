@@ -80,6 +80,7 @@ class Alerts:
         self.plate_candidate: dict[str, Shot] = {}  # picture of the plate check before a start
         self.plate_printing: dict[str, Shot] = {}   # … of the running print: its "empty plate" once it completes
         self.plate_locks: dict[str, asyncio.Lock] = {}
+        self.cam_lit: set[str] = set()              # printers whose light MakerSlice switched on (off again after the print)
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for k, v in (raw.get("groups") or {}).items():
@@ -209,6 +210,8 @@ class Alerts:
                 self.plate_refs.put(pid, "empty", empty)
             if last is not None and camwatch.warmed(last) and s.state in ("complete", "cancelled", "error"):
                 self.after_due[pid] = now + END_SETTLE
+            elif pid in self.cam_lit:              # no picture after this print: the light goes off now
+                self._spawn(self._light_back_off(rt))
             self.cams.pop(pid, None)
         if pid in self.cam_busy:
             return
@@ -241,6 +244,8 @@ class Alerts:
         try:
             jpeg = await self.hub.capture_picture(pid, timeout=10)
             shot = await self._analyze(jpeg)
+            if shot is not None and pid not in self.cam_lit:     # once a print: a light that does not help stays as is
+                shot, jpeg = await self._lit(rt, shot, jpeg)
             s = rt.status
             if shot is None or s is None:
                 return
@@ -271,15 +276,45 @@ class Alerts:
         self.eventlog.add("warning", AUTO_PAUSE_TEXT, rt.conn.name, rt.conn.id)
         return True
 
+    async def _lit(self, rt, shot: Shot, jpeg: bytes | None) -> tuple[Shot, bytes | None]:
+        """A dark picture from a printer whose light can be switched (Kobra S1 on Rinkhals): light on, a new picture.
+        The light stays on for the print; MakerSlice switches it off again after the picture following the print."""
+        s = rt.status
+        if shot.mean >= camwatch.DARK or s is None or not rt.driver.capabilities(s).get("light"):
+            return shot, jpeg
+        pid = rt.conn.id
+        self.cam_lit.add(pid)
+        try:
+            await self.hub.command(pid, {"command": "light", "on": True})
+        except Exception as e:  # noqa: BLE001 – then the picture stays dark
+            log.warning("%s: Licht für die Kamera nicht einschaltbar: %s", rt.conn.name, e)
+            return shot, jpeg
+        self.eventlog.add("info", "Kamerabild zu dunkel – Licht eingeschaltet", rt.conn.name, pid)
+        await asyncio.sleep(camwatch.LIGHT_SETTLE)
+        jpeg2 = await self.hub.capture_picture(pid, timeout=10)
+        lit = await self._analyze(jpeg2)
+        return (lit, jpeg2) if lit is not None else (shot, jpeg)
+
+    async def _light_back_off(self, rt) -> None:
+        self.cam_lit.discard(rt.conn.id)
+        if rt.status is not None and not rt.status.is_active:
+            with contextlib.suppress(Exception):
+                await self.hub.command(rt.conn.id, {"command": "light", "on": False})
+
     async def _cam_after(self, rt) -> None:
         pid = rt.conn.id
+        lit = pid in self.cam_lit
         try:
             shot = await self._analyze(await self.hub.capture_picture(pid, timeout=10))
+            if shot is not None and not lit:
+                shot, _ = await self._lit(rt, shot, None)
             if shot is not None and rt.status is not None and not rt.status.is_active:
                 self.plate_refs.put(pid, "after", shot)
         except Exception:  # noqa: BLE001
             log.exception("Kamera-Wächter %s", rt.conn.name)
         finally:
+            if pid in self.cam_lit:
+                await self._light_back_off(rt)
             self.cam_busy.discard(pid)
 
     async def plate_check(self, pid: str) -> dict:
@@ -296,6 +331,7 @@ class Alerts:
                 shot = None
             if shot is None:
                 return {"warnings": []}
+            shot, _ = await self._lit(rt, shot, None)     # a dark chamber: light on – it stays on for the print
             shot.at = time.time()
             self.plate_candidate[pid] = shot
             text = camwatch.plate_warning(shot, after, self.plate_refs.get(pid, "empty"))

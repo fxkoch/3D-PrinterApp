@@ -171,7 +171,7 @@ PURIFIER_MODES = {0: "Leerlauf", 1: "Abluft (kühlt die Kammer)", 2: "Vorheizen 
 # Objects requested from Klipper (PrinterStatus.swift queryObjects + the U1's cavity LED for the light switch).
 QUERY_OBJECTS = ["print_stats", "virtual_sdcard", "display_status", "heater_bed", "extruder", "extruder1", "extruder2",
                  "extruder3", "toolhead", "gcode_move", "print_task_config", "ace", "purifier", "fan", "led cavity_led",
-                 "webhooks", "exclude_object", "defect_detection", "idle_timeout"]
+                 "webhooks", "exclude_object", "defect_detection", "idle_timeout", "mcu nozzle_mcu"]
 
 
 @dataclass
@@ -229,6 +229,9 @@ class PrinterStatus:
     objects: list[dict] = field(default_factory=list)
     excludedObjects: list[str] = field(default_factory=list)  # noqa: N815
     currentObject: str | None = None  # noqa: N815
+    # Not in the JSON: corrupt bytes on the serial line to the tool head board since its last restart (Kobra S1 "mcu
+    # nozzle_mcu", 576000 baud through the tool head cable) – the hub books them per print (Kopfkabel)
+    headLinkErrors: int | None = None  # noqa: N815
 
     def clone(self) -> PrinterStatus:
         return copy.deepcopy(self)
@@ -278,6 +281,9 @@ class PrinterStatus:
         # GoKlipper (Kobra S1 with Rinkhals) answers unknown objects with {} where Klipper leaves them out: an empty
         # object counts as absent (no phantom heads, ACE, purifier or light).
         status = {k: v for k, v in status.items() if v != {}} if isinstance(status, dict) else {}
+        link = obj(obj(status, "mcu nozzle_mcu") or {}, "last_stats")
+        if link is not None and num(link.get("bytes_invalid")) is not None:
+            self.headLinkErrors = int(num(link.get("bytes_invalid")))
         ps = obj(status, "print_stats")
         if ps is not None:
             st = sval(ps, "state")

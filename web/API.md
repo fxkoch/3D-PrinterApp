@@ -1609,7 +1609,15 @@ Nur Drucker mit `camera: "snapshot"`; ohne Pillow (`importlib.util.find_spec("PI
   ihren Werten im Debug-Log (`makerslice.camwatch`) – die Schwellen sind erste Schätzungen.
 - **Anlauf**: bis Schicht 2 (ohne Schichtangabe: 10 min Druckzeit) wird nichts bewertet; `paused` ebenso nicht.
 - **Licht**: ändert sich die mittlere Helligkeit um mehr als 12 Graustufen, wird nicht verglichen; Vergleichsbild und
-  Grundwert beginnen neu (kein Alarm beim Licht ein-/ausschalten).
+  Grundwert beginnen neu (kein Alarm beim Licht ein-/ausschalten). Ist ein Bild dunkler als 20 (Kobra S1: 8 ohne,
+  57 mit Licht) und lässt sich das Licht schalten (`capabilities.light`), schaltet der Wächter es ein (`hub.command`
+  „light“, Protokoll `info` „Kamerabild zu dunkel – Licht eingeschaltet“) und nimmt 2 s später ein neues Bild – je
+  Druck höchstens einmal, ebenso für das Bild nach dem Druck und die Plattenprüfung. Nach dem Bild „nach dem Druck“
+  (bzw. am Druckende, wenn keins kommt) schaltet er das Licht, das er eingeschaltet hat, wieder aus.
+- **Kopfkabel** (Kobra S1, `hub.py`): `mcu nozzle_mcu` → `last_stats.bytes_invalid` (fehlerhafte Bytes auf der seriellen
+  Leitung zur Druckkopf-Platine, nicht im JSON) wird je Druck aufsummiert (ein Firmware-Neustart setzt den Zähler auf 0,
+  zählt weiter) und am Ende protokolliert: `info` „Kopfkabel: N fehlerhafte Bytes zum Druckkopf in diesem Druck“, ab 100
+  `warning` mit „– Kabel zum Druckkopf prüfen“.
 - `camStill`: < 0,2 % geänderte Pixel von Probe zu Probe, 10 min lang (Lücke > 5 min → neu zählen). Einmal je
   Stillstand.
 - `camFailure`: Grundwert = gleitender Mittelwert von `edgeBed` der normalen Proben (Gewicht 0,1; erst nach 3 Proben),

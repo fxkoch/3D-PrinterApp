@@ -187,10 +187,15 @@ class PausingDriver(FakeDriver):
     def __init__(self, st):
         super().__init__(st)
         self.pauses = 0
+        self.lights: list[bool] = []
 
     async def pause(self):
         self.pauses += 1
         self.st.state = "paused"
+
+    async def set_light(self, on):
+        self.lights.append(on)
+        self.st.lightOn = on
 
 
 class CamRig(Rig):
@@ -273,6 +278,26 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         await r.tick(30, state="printing", progress=0.0, currentLayer=0)
         await r.tick(30, state="complete", progress=1.0)
         self.assertIsNotNone(r.alerts.plate_refs.get(PID, "empty"))
+
+    async def test_dark_chamber_switches_the_light_on_for_the_print_and_off_after(self):
+        r = self.r
+        dark = shot([[8 + (x + y) % 3 for x in range(W)] for y in range(H)])    # mean ≈ 9 like the Kobra S1 unlit
+        r.shots = [dark, picture(head=1)] + [picture(head=i % 10) for i in range(2, 5)]
+        with mock.patch("makerslice_web.alerts.camwatch.LIGHT_SETTLE", 0):
+            await r.tick(30, state="printing", fileName="Halter.gcode", progress=0.2, currentLayer=5, totalLayers=100,
+                         printDuration=1200.0)
+            await r.tick(30)
+            self.assertEqual(r.driver.lights, [True], "dark: light on, a new picture")
+            self.assertIn("Kamerabild zu dunkel – Licht eingeschaltet", [a[1] for a in r.log if len(a) > 1])
+            r.shots = [dark, dark]
+            await r.tick(60)
+            await r.tick(60)
+            self.assertEqual(r.driver.lights, [True], "once a print: a light that does not help is left alone")
+            r.shots = [picture(head=0)]
+            await r.tick(30, state="complete", progress=1.0)
+            await r.tick(30, state="standby")
+        self.assertEqual(r.driver.lights, [True, False], "after the picture following the print: off again")
+        self.assertIsNotNone(r.alerts.plate_refs.get(PID, "after"))
 
     async def test_switched_off_auto_pause_and_settings(self):
         r = self.r

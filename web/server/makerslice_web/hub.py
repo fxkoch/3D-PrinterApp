@@ -43,6 +43,7 @@ FAST_POLL, SLOW_POLL = 2.0, 30.0
 # Kobra S1 on Rinkhals: GoKlipper's webhooks block under frequent queries and the toolhead MCU then shuts down
 # ("Missed scheduling…", Rinkhals issue #111) – never ask it more often than every 5 s.
 GOKLIPPER_POLL = 5.0
+HEAD_LINK_WARN = 100        # corrupt bytes to the tool head in one print: a warning (first guess; 1094 in 17 h on 19.12.)
 POLL_TIMEOUT = 20.0
 
 
@@ -116,6 +117,8 @@ class Runtime:
         self.offline_since: float | None = None
         self.was_active = False
         self.print_started_at: float | None = None      # when the running print started, as the hub saw it (costs)
+        self.link_last: int | None = None                # Kopfkabel: the tool head link's error counter at the last poll
+        self.link_count = 0                              # … and its errors in the running print
         # Remaining time (eta()): the slicer's estimate of the file, the print time before the first layer (bed mesh,
         # flow calibration, heating) left out, corrected by the real pace as the print goes on.
         self.est_file: str | None = None
@@ -250,6 +253,7 @@ class Runtime:
             self.hub.loaded.sync(self.conn.id, self.conn.model, new)
         self.updated_at = time.time()
         self._energy(old, new)
+        self._head_link(old, new)
         if old is not None and old.state != new.state:
             if old.is_active and not new.is_active:
                 self.hub.print_ended(self, new.state)    # a head load planned for after this print follows how it ended
@@ -286,6 +290,23 @@ class Runtime:
                 # the print's energy record waits for its report – also over a restart (API.md 25.4)
                 self._energy_call("end", self.conn.id, old.fileName, new.state, key, fraction, seconds, end)
                 self.hub.spawn(self.hub.take_spools(self, old.fileName, fraction, key, new.state, seconds, end))
+
+    def _head_link(self, old: PrinterStatus | None, new: PrinterStatus) -> None:
+        """Kopfkabel (Kobra S1): corrupt bytes on the line to the tool head board during a print, booked at its end – a
+        worn tool head cable shows here first (19.12.: 1094 in 17 h on the old cable). The counter starts at 0 again
+        after a firmware restart."""
+        n = new.headLinkErrors
+        running = new.is_active or (old is not None and old.is_active)
+        if n is not None and running:
+            if self.link_last is not None:
+                self.link_count += n - self.link_last if n >= self.link_last else n
+            self.link_last = n
+        if old is not None and old.is_active and not new.is_active:
+            if self.link_last is not None and old.fileName:
+                level = "warning" if self.link_count >= HEAD_LINK_WARN else "info"
+                self.hub.log(level, f"Kopfkabel: {self.link_count} fehlerhafte Bytes zum Druckkopf in diesem Druck"
+                             + (" – Kabel zum Druckkopf prüfen" if level == "warning" else ""), self.conn)
+            self.link_last, self.link_count = None, 0
 
     def _energy_call(self, name: str, *args) -> None:
         """hub.energy.<name>(*args) – a fault there is logged, never stops the cost book and the spools."""
