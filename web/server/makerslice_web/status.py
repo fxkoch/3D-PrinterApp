@@ -1,5 +1,5 @@
-"""PrinterStatus as a dataclass with to_json() (API.md 4.2) and the parsers: apply_moonraker (incl. multiACE `ace` and
-U1 `purifier`), apply_anycubic, apply_bambu. Port of PrinterStatus.kt / PrinterStatus.swift."""
+"""PrinterStatus as a dataclass with to_json() (API.md 4.2) and the parsers: apply_moonraker (incl. multiACE `ace`, U1
+`purifier`, GoKlipper's empty objects), apply_anycubic, apply_bambu. Port of PrinterStatus.kt / PrinterStatus.swift."""
 from __future__ import annotations
 
 import copy
@@ -275,6 +275,9 @@ class PrinterStatus:
 
     # --- Moonraker -------------------------------------------------------------------------------------------------
     def apply_moonraker(self, status: dict) -> PrinterStatus:
+        # GoKlipper (Kobra S1 with Rinkhals) answers unknown objects with {} where Klipper leaves them out: an empty
+        # object counts as absent (no phantom heads, ACE, purifier or light).
+        status = {k: v for k, v in status.items() if v != {}} if isinstance(status, dict) else {}
         ps = obj(status, "print_stats")
         if ps is not None:
             st = sval(ps, "state")

@@ -68,6 +68,22 @@ class StatusTest(unittest.TestCase):
                                       "detail": "42 %"})
         self.assertIsNone(j["recovery"])
 
+    def test_moonraker_empty_objects_are_absent(self):
+        # GoKlipper (Kobra S1 with Rinkhals) answers objects it does not have with {}
+        s = PrinterStatus().apply_moonraker({
+            "print_stats": {"state": "standby"}, "extruder": {"temperature": 26.1, "target": 0},
+            "extruder1": {}, "extruder2": {}, "extruder3": {}, "toolhead": {"extruder": "extruder"},
+            "ace": {}, "purifier": {}, "led cavity_led": {}, "print_task_config": {}, "defect_detection": {},
+            "exclude_object": {}, "webhooks": {}})
+        j = s.to_json()
+        self.assertEqual(len(j["tools"]), 1)
+        for key in ("ace", "purifier", "filamentBox", "defect", "lightOn", "replenish", "klippyState"):
+            self.assertIsNone(j[key], key)
+        self.assertEqual((j["filaments"], j["objects"]), ([], []))
+        # the U1's LED off is still a light (all channels 0), not "no light"
+        off = PrinterStatus().apply_moonraker({"led cavity_led": {"color_data": [[0, 0, 0, 0]]}})
+        self.assertIs(off.lightOn, False)
+
     def test_anycubic(self):
         s = PrinterStatus()
         s.apply_anycubic("info", {"state": "busy", "version": "2.5.8", "print_speed_mode": 2,

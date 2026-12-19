@@ -32,7 +32,7 @@ from .plans import (MAX_MINUTES, PlanStore, box_materials, clock_text, ct_text, 
 from .power import BLOCK_MINUTES, PowerPrices
 from .printreport import EnergyBook
 from .spools import MAX_GRAMS, SpoolStore, check_head_map
-from .status import PrinterStatus
+from .status import LoadedFilament, PrinterStatus
 from .store import PrinterStore
 from .tibber import Tibber
 from .vault import Vault
@@ -726,6 +726,23 @@ class PrinterHub:
         self._long_tasks.add(task)
         task.add_done_callback(self._long_tasks.discard)
 
+    @staticmethod
+    def single_spool(rt: Runtime | None) -> bool:
+        """Kobra S1 with Rinkhals (Moonraker) and no ACE data: one external spool, counted on head 0."""
+        return (rt is not None and rt.conn.model == "kobraS1" and rt.conn.kind == "moonraker"
+                and getattr(rt.status, "ace", None) is None)
+
+    def head_filaments(self, rt: Runtime) -> list[LoadedFilament]:
+        """What is loaded per head: the printer's report, else what was chosen on the page (Kobra S1 with Rinkhals:
+        Klipper reports no filament) – for the material price, nozzle wear and the CO₂ of a print."""
+        fil = list(rt.status.filaments) if rt.status else []
+        loaded = getattr(self, "loaded", None)
+        if fil or loaded is None:
+            return fil
+        return [LoadedFilament(not e.get("empty"), e.get("vendor"), e.get("material") or e.get("printerType"),
+                               e.get("subType"), e.get("color")) if e else LoadedFilament(False)
+                for e in loaded.get(rt.conn.id)]
+
     async def take_spools(self, rt: Runtime, file_name: str, fraction: float, key: str, state: str | None = None,
                           seconds: float | None = None, end: float | None = None) -> None:
         """A print ended (at `end`, default now): its grams per head (printer metadata) come off the counted spools and
@@ -752,7 +769,7 @@ class PrinterHub:
                 grams = phys
         if grams:
             if self.spools.counted.get(rt.conn.id) != key:      # same print only once (spools.take marks it)
-                fil = rt.status.filaments if rt.status else []
+                fil = self.head_filaments(rt)
                 mats = [f"{f.type or ''}-{f.subType or ''}" if f.present else None for f in fil]
                 self.maintenance.add_print(rt.conn.id, [g * max(0.0, min(1.0, fraction)) for g in grams], mats)
             taken = self.spools.take(rt.conn.id, key, grams, fraction, empty)
@@ -787,7 +804,7 @@ class PrinterHub:
         the fixed euro per kWh), that time × its machine rate (costs.py). Logged as „Kosten des Drucks ≈ 3,82 €
         (Material 1,49 € + Strom 0,37 € + Maschine 1,96 €)“ – not „Druckkosten“, which before a print means material +
         electricity only."""
-        fil = rt.status.filaments if rt.status else []
+        fil = self.head_filaments(rt)
         material = self.spools.cost(rt.conn.id, used, [f.type if f.present else None for f in fil]) if used else None
         entry = self.costs.record(rt.conn.id, rt.conn.model, file_name, state, seconds, used, material, key, end,
                                   electricity=split["costCt"] / 100 if split is not None else None)
@@ -897,7 +914,7 @@ class PrinterHub:
             if stats is None:
                 return None
             found, over = partcosts.kinds(stats)
-            fil = (rt.status.filaments if rt.status else None) or []
+            fil = self.head_filaments(rt)
             m = self.print_map.get(rt.conn.id) or []
             heads = max([len(k["grams"]) for k in found] + [len(over["grams"])], default=0)
             prices = []
@@ -936,7 +953,7 @@ class PrinterHub:
             start = entry["start"] if entry is not None else end - secs
             hints = await self._report_hints(file_name, slicer, start)
             kinds = await self._report_kinds(rt, file_name, slicer, start, entry) if state == "complete" else None
-            fil = (rt.status.filaments if rt.status else None) or []
+            fil = self.head_filaments(rt)
             materials = [(f.type, getattr(f, "subType", None)) if f.present else None for f in fil]
             report = printreport.build(
                 printer=rt.conn.name, printer_id=pid, file=file_name, state=state, start=start, end=end, seconds=secs,
@@ -2696,8 +2713,7 @@ class PrinterHub:
             with contextlib.suppress(PrinterError, asyncio.TimeoutError):
                 seconds = await asyncio.wait_for(rt.driver.file_estimate(path), 15)
         objs = gcodecheck.objects(lines)
-        material = self.spools.cost(pid, grams, [f.type if f.present else None
-                                                 for f in (rt.status.filaments if rt.status else [])])
+        material = self.spools.cost(pid, grams, [f.type if f.present else None for f in self.head_filaments(rt)])
         # Vorab-Check of the same G-code in the library (same name and slicer estimate; the printer's copy is not read)
         it = self.library.find_gcode(path.rsplit("/", 1)[-1], {"estimate": seconds, "start": time.time()}) \
             if self.library is not None else None

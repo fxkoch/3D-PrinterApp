@@ -37,7 +37,7 @@ export function filamentPanel(printer, st) {
   const printing = s.isActive || s.state === 'printing' || s.state === 'paused';
   const locked = busy || printing || s.ace?.swapInProgress;
   const content = [];
-  if (printing) content.push(h('p', { class: 't-footnote c-orange' }, icon('lock'), ' Während eines Drucks ist das Filament gesperrt. Bei leerer Spule füllt multiACE (Quad Replenish) selbst aus einem anderen Fach nach.'));
+  if (printing) content.push(h('p', { class: 't-footnote c-orange' }, icon('lock'), ' Während eines Drucks ist das Filament gesperrt.', s.ace ? ' Bei leerer Spule füllt multiACE (Quad Replenish) selbst aus einem anderen Fach nach.' : ''));
 
   if (caps.aceLoad) {
     const n = Math.max(1, Math.min(4, s.tools?.length || 4));
@@ -68,7 +68,9 @@ export function filamentPanel(printer, st) {
     const temp = s.tools?.[head]?.temperature ?? 0;
     const cold = temp < MIN_NOZZLE;
     // the active head's own filament (not the first loaded one: PLA on T1 would heat a PETG head to 215 °C)
-    const type = s.ace?.headSlots?.[head]?.material || (s.filaments?.[head]?.present ? s.filaments[head].type : null);
+    // Kobra S1 with Rinkhals reports none: what was chosen on the page
+    const type = s.ace?.headSlots?.[head]?.material || (s.filaments?.[head]?.present ? s.filaments[head].type : null)
+      || (st.loaded?.[head] && !st.loaded[head].empty ? st.loaded[head].material : null);
     const heat = heatFor(type);
     if (content.length) content.push(ui.divider());
     content.push(h('div', { class: 'subtitle' }, icon('chev-ud'), h('span', null, `Von Hand bewegen (Kopf ${head + 1})`)),
@@ -129,10 +131,24 @@ export function spoolLeft(st, k) {
   return { grams, size, pct: Math.max(0, Math.min(1, grams / size)), low: grams < LOW, empty, running: Boolean(live) && (live.used?.[k] ?? 0) > 0 };
 }
 
+// Kobra S1 with Rinkhals (Moonraker) and no ACE data: one external spool on head 0, Klipper reports no filament.
+export const singleSpool = (printer, s) => printer.model === 'kobraS1' && printer.kind === 'moonraker' && !s?.ace;
+
+// How many spools MakerSlice counts: the U1's heads, the S1's one spool, else none.
+export function spoolHeads(printer, st) {
+  const s = st?.status;
+  if (!s || !st.spools) return 0;
+  if (printer.model === 'snapmakerU1') return Math.max(1, Math.min(4, s.filaments?.length || s.tools?.length || 4));
+  return singleSpool(printer, s) ? 1 : 0;
+}
+
 export function spoolPanel(printer, st) {
   const s = st.status;
-  if (!s || !st.spools || printer.model !== 'snapmakerU1') return null;
-  const n = Math.max(1, Math.min(4, s.filaments?.length || s.tools?.length || 4));
+  const n = spoolHeads(printer, st);
+  if (!n) return null;
+  const single = singleSpool(printer, s);
+  const word = (k) => (single ? 'Spule' : `Kopf ${k + 1}`);
+  const rollTitle = (k) => (single ? 'Rolle' : `Rolle an Kopf ${k + 1}`);
   const owner = store.session.user?.role !== 'member';
   const busy = act.isBusy(printer.id);
   // New roll: pick its size (1 kg is the usual one) – it starts full. "Andere Menge" for a roll already in use.
@@ -140,7 +156,7 @@ export function spoolPanel(printer, st) {
   const set = async (head) => {
     const cur = st.spools[head];
     const pick = await ui.alertDialog({
-      title: `Rolle an Kopf ${head + 1}`,
+      title: rollTitle(head),
       message: 'Neue, volle Rolle eingelegt? Größe antippen (Nettogewicht, ohne Spule). Angebrochen: „Andere Menge“.',
       buttons: [
         ...SIZES.map(([g, label]) => ({ label, value: g, primary: g === 1000 })),
@@ -153,7 +169,7 @@ export function spoolPanel(printer, st) {
     if (pick === 'off') { act.command(printer, { command: 'spool', head, grams: null }, 'Rolle'); return; }
     if (pick !== 'custom') { act.command(printer, { command: 'spool', head, grams: pick, size: pick }, 'Rolle'); return; }
     const v = await ui.promptDialog({
-      title: `Rolle an Kopf ${head + 1}`,
+      title: rollTitle(head),
       message: 'Wie viel ist noch auf der Rolle (Gramm, ohne Spule)? Tipp: Rolle wiegen und das Leergewicht der Spule abziehen (meist 150–250 g).',
       value: cur ? String(Math.round(cur.grams)) : '', placeholder: 'Gramm', maxLength: 5, okLabel: 'Übernehmen',
     });
@@ -164,7 +180,7 @@ export function spoolPanel(printer, st) {
   };
   // Price of the roll in euro per kg → cost of every print (without: a typical price for the material).
   const setPrice = async (head) => {
-    const v = await ui.promptDialog({ title: `Preis Kopf ${head + 1}`, message: 'Was hat die Rolle pro Kilogramm gekostet (€)? „-“ = Richtwert fürs Material (PLA/PETG 20 €, Glow 35 €).',
+    const v = await ui.promptDialog({ title: single ? 'Preis der Rolle' : `Preis Kopf ${head + 1}`, message: 'Was hat die Rolle pro Kilogramm gekostet (€)? „-“ = Richtwert fürs Material (PLA/PETG 20 €, Glow 35 €).',
       value: st.spools[head]?.price ? String(st.spools[head].price).replace('.', ',') : '', placeholder: '€ pro kg', maxLength: 6, okLabel: 'Übernehmen' });
     if (v == null) return;
     const t = String(v).trim().replace(',', '.');
@@ -176,7 +192,7 @@ export function spoolPanel(printer, st) {
     const f = s.filaments?.[k];
     const sp = st.spools[k];
     const L = st.loaded?.[k];
-    const mat = L ? (L.empty ? 'leer' : filamentName(L)) : f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : 'leer';
+    const mat = L ? (L.empty ? 'leer' : filamentName(L)) : f?.present ? `${f.type || ''}${f.subType && f.subType !== 'Basic' ? ` ${f.subType}` : ''}` : single ? 'Filament nicht eingetragen' : 'leer';
     const left = spoolLeft(st, k);
     const counted = left != null;
     const pct = counted ? left.pct : 0;
@@ -184,7 +200,7 @@ export function spoolPanel(printer, st) {
     return h('div', { class: 'spool-row' },
       ui.swatch(null, { color: L?.color ?? (f?.present ? f.color : null), small: true, level: counted ? pct : undefined }),
       h('div', { class: 'grow' },
-        h('div', { class: 't-subheadline' }, `Kopf ${k + 1} · ${mat}`),
+        h('div', { class: 't-subheadline' }, `${word(k)} · ${mat}`),
         counted ? h('div', { class: 'spool-bar' }, h('i', { style: { '--w': `${Math.round(pct * 100)}%` }, class: low ? 'low' : null })) : null,
         h('div', { class: ['t-caption', low ? 'c-orange' : 'secondary'] },
           counted ? (left.empty ? 'Leer gelaufen – der Drucker hat auf einen anderen Kopf umgeschaltet. Neue Rolle einlegen und hier eintragen.'
@@ -316,7 +332,7 @@ export function costPanel(printer, st) {
     ui.divider(),
     h('div', { class: 'subtitle' }, icon('sliders'), h('span', null, 'Für alle Drucker')),
     ['kwhPrice', 'scrapPercent', 'labourPerHour', 'setupMinutes', 'partMinutes', 'markupPercent'].map(row),
-    h('p', { class: 't-caption2 tertiary' }, `Druckkosten = Material (${printer.model === 'snapmakerU1' ? 'Preis der Rolle je Kopf, oben' : 'Richtwert, z. B. PLA/PETG 20 €/kg'}) + Strom. Selbstkosten = Druckkosten + Maschine + Fehldrucke + Arbeit, Preisvorschlag = Selbstkosten + Aufschlag – zu sehen nach dem Slicen, beim Senden und vor dem Start; die Summe je Monat unter „Verlauf → Letzte Drucke“. Abgeschrieben wird nach den Druckstunden, die MakerSlice gezählt hat.`)]);
+    h('p', { class: 't-caption2 tertiary' }, `Druckkosten = Material (${spoolHeads(printer, st) ? 'Preis der Rolle je Kopf, oben' : 'Richtwert, z. B. PLA/PETG 20 €/kg'}) + Strom. Selbstkosten = Druckkosten + Maschine + Fehldrucke + Arbeit, Preisvorschlag = Selbstkosten + Aufschlag – zu sehen nach dem Slicen, beim Senden und vor dem Start; die Summe je Monat unter „Verlauf → Letzte Drucke“. Abgeschrieben wird nach den Druckstunden, die MakerSlice gezählt hat.`)]);
 }
 
 // ---------- camera AI of the U1 (defect_detection): spaghetti, plate not empty, residue ----------

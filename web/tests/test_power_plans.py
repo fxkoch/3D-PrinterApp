@@ -112,6 +112,9 @@ class Rig:
                          allow_loopback=False, broadcast=lambda *a: None, watchers=lambda: 0)
         hub.now = lambda: datetime.fromtimestamp(self.clock[0])
         hub.mono = lambda: self.clock[0]
+        # the hub read power_prices.json while its clock was still the real one: read again on the fake clock, else a
+        # restart drops the fake days' prices as soon as they are more than 50 h before today
+        hub.power.__init__(hub.power.path, clock=hub.clock)
         return hub
 
     def runtime(self) -> Runtime:

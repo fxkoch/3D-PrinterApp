@@ -262,14 +262,13 @@ async def check_item(request: web.Request) -> web.Response:
         hub = request.app[HUB]
         needs = await asyncio.to_thread(needs_from_header, Path(lib.path_of(it)))
         rt = hub.runtimes.get(pid)
-        types = [f"{f.type or ''}-{f.subType or ''}".upper() if f.present else None
-                 for f in (rt.status.filaments if rt and rt.status else [])]
+        fil = hub.head_filaments(rt) if rt else []
+        types = [f"{f.type or ''}-{f.subType or ''}".upper() if f.present else None for f in fil]
         result["filamentNeeds"] = needs
         from ..spools import materials_from_header
         result["fileMaterials"] = await asyncio.to_thread(materials_from_header, Path(lib.path_of(it)))
-        result["cost"] = hub.spools.cost(pid, needs, [f.type if f.present else None
-                                                      for f in (rt.status.filaments if rt and rt.status else [])])
-        result["spoolWarnings"] = hub.spools.warnings(pid, needs, types)
+        result["cost"] = hub.spools.cost(pid, needs, [f.type if f.present else None for f in fil])
+        result["spoolWarnings"] = hub.spools.warnings(pid, needs, types, single=hub.single_spool(rt))
         from .. import gcodecheck
         result["objectWarnings"], parts = await asyncio.to_thread(gcodecheck.scan_file, Path(lib.path_of(it)))
         # material + electricity for the slicer's time (costs.py), per part with more than one object

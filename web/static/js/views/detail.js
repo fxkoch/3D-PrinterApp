@@ -14,7 +14,7 @@ import { historyPanel } from './history.js';
 import { troubleshootPanel } from './troubleshoot.js';
 import { filamentCheckPanel } from './filamentcheck.js';
 import { sharePanel } from './share.js';
-import { hasCare, careTodo, spoolLeft } from './machine.js';
+import { hasCare, careTodo, spoolLeft, spoolHeads, singleSpool } from './machine.js';
 import { pickFilament, filamentName } from './filamentpick.js';
 
 const CONTROL_STATES = ['printing', 'paused', 'error'];
@@ -183,7 +183,7 @@ function temperaturePanel(printer, st) {
 
 function materialTitle(printer, s) {
   if (s.ace) return 'ACE Pro 2 (multiACE)';
-  if (printer.model === 'kobraS1') return 'ACE Pro';
+  if (printer.model === 'kobraS1' && s.filamentBox) return 'ACE Pro';   // only with the box's data
   if (printer.model === 'bambuP1S') return 'AMS';
   if (printer.model === 'bambuA1') return 'AMS lite';
   return 'Filament';
@@ -191,13 +191,16 @@ function materialTitle(printer, s) {
 
 function materialPanel(printer, s0) {
   const s = s0.status;
-  const fil = (s.filaments ?? []).slice(0, 4);
+  const single = singleSpool(printer, s);
+  let fil = (s.filaments ?? []).slice(0, 4);
+  // Kobra S1 with Rinkhals: Klipper reports no filament – one external spool, chosen and counted here
+  if (single && !fil.length) fil = [{ present: true, type: null, color: null, displayName: null }];
   const content = [];
   if (!fil.length) content.push(h('p', { class: 't-caption secondary' }, 'Der Drucker meldet kein Filament.'));
   else {
     // fill level of the roll under each head (counted by MakerSlice, also during the print – machine.js spoolLeft)
-    const counts = s0.spools && printer.model === 'snapmakerU1';
-    const word = printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
+    const counts = spoolHeads(printer, s0) > 0;
+    const word = single ? 'Spule' : printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
     // the loaded filament per head (server: filaments.py – in step with the touchscreen) can be changed right here
     const editable = (s0.loaded ?? []).length > 0 && !s.isActive && s.state !== 'printing' && s.state !== 'paused';
     let shown = 0;
@@ -206,7 +209,7 @@ function materialPanel(printer, s0) {
       const empty = L ? Boolean(L.empty) : !f.present;
       const selected = s.activeTool === i || s.filamentBox?.activeSlot === i;
       const brand = !empty && L?.vendor && L.vendor !== 'Generic' ? L.vendor : null;
-      const label = empty ? 'leer' : L ? (brand ? L.product : (L.material ?? L.product ?? '?')) : (f.type || '?');
+      const label = empty ? 'leer' : L ? (brand ? L.product : (L.material ?? L.product ?? '?')) : (f.type || (single ? 'Filament wählen' : '?'));
       const color = L?.color ?? f.color;
       const left = counts ? spoolLeft(s0, i) : null;
       if (left) shown += 1;
@@ -218,11 +221,14 @@ function materialPanel(printer, s0) {
         h('span', { class: 'slot-label' }, label),
         left && h('span', { class: ['slot-grams', tone] }, left.empty ? 'leer' : `${Math.round(left.grams)} g`)];
       return editable
-        ? h('button', { type: 'button', class: 'slot slot-btn', 'aria-label': `${word} ${i + 1}: ${name}${amount} – antippen zum Ändern`, onclick: () => chooseLoaded(printer, s0, i) }, kids)
-        : h('div', { class: 'slot', 'aria-label': `${word} ${i + 1}: ${name}${amount}` }, kids);
+        ? h('button', { type: 'button', class: 'slot slot-btn', 'aria-label': `${single ? word : `${word} ${i + 1}`}: ${name}${amount} – antippen zum Ändern`, onclick: () => chooseLoaded(printer, s0, i) }, kids)
+        : h('div', { class: 'slot', 'aria-label': `${single ? word : `${word} ${i + 1}`}: ${name}${amount}` }, kids);
     })));
     const notes = [];
-    if (editable) notes.push(`Tippe auf einen ${word}, um das eingelegte Filament zu ändern – der Drucker übernimmt es.`);
+    if (editable) {
+      notes.push(single ? 'Tippe auf die Spule, um das eingelegte Filament einzutragen – für Füllstand und Kosten (der Drucker selbst erfährt es nicht).'
+        : `Tippe auf einen ${word}, um das eingelegte Filament zu ändern – der Drucker übernimmt es.`);
+    }
     if (shown) notes.push('Füllung der Kreise = Rest auf der Rolle (läuft beim Drucken mit).');
     if (notes.length) content.push(h('p', { class: 't-caption2 tertiary' }, notes.join(' ')));
   }
@@ -304,13 +310,14 @@ function plansContent(printer, st, { all = false } = {}) {
 
 // What is loaded in a head: brand → product → colour (+ new roll) in one sheet; written to the printer (filaments.py).
 async function chooseLoaded(printer, st, i) {
-  const word = printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
+  const single = singleSpool(printer, st.status);
+  const word = single ? 'Spule' : printer.model === 'kobraS1' ? 'Fach' : 'Kopf';
   const f = st.status?.filaments?.[i];
   const cur = st.loaded?.[i] ?? (f?.present ? { material: f.type, color: f.color } : null);
   const r = await pickFilament({ model: printer.model, head: i, word, current: cur, roll: Boolean(st.spools), purpose: 'eingelegt' });
   if (!r) return;
   const body = { command: 'filament', head: i, color: r.color, ...(r.id ? { id: r.id } : { material: r.material }), ...(r.grams ? { grams: r.grams, size: r.size } : {}) };
-  if (await act.command(printer, body, 'Filament')) ui.toast(`${word} ${i + 1}: ${r.name}`);
+  if (await act.command(printer, body, 'Filament')) ui.toast(`${single ? word : `${word} ${i + 1}`}: ${r.name}`);
 }
 
 // ---------- device + speed ----------
@@ -380,7 +387,7 @@ function devicePanel(printer, st) {
       h('p', { class: 't-caption secondary' }, {
         off: hasHood ? 'Normales Tempo. Die Haube läuft immer leise und dreht nur hoch, wenn es in der Kammer zu warm wird.' : 'Normales Tempo.',
         hood: hasHood ? 'Normales Tempo. Die Haube läuft immer leise und dreht nur hoch, wenn es in der Kammer zu warm wird.' : 'Normales Tempo.',
-        full: printer.model === 'snapmakerU1'
+        full: printer.kind === 'moonraker'      // Klipper: SET_VELOCITY_LIMIT (hub QUIET_STRATEGY)
           ? 'Tempolimit 120 mm/s: Füllung und Fahrwege laufen langsamer und leiser. Erste Schicht, Außenwände, Oberseiten und Bügeln sind ohnehin langsamer und bleiben genau wie bei normalem Tempo. Kostet nur wenig Zeit.'
           : 'Leise Tempo-Stufe des Druckers – ein Druck dauert länger.',
       }[q]));

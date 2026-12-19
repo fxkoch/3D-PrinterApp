@@ -1,6 +1,10 @@
 """A small Moonraker stand-in for the parts the U1 simulator does not offer: streamed file upload with print start,
 file list, print start/pause/resume/cancel, G-code scripts, gcode_store and the U1 camera (monitor.jpg only appears
-while camera.start_monitor arrives over the WebSocket, like on the real printer). Runs inside the test's event loop."""
+while camera.start_monitor arrives over the WebSocket, like on the real printer). Runs inside the test's event loop.
+
+flavor="s1": an Anycubic Kobra S1 with Rinkhals (GoKlipper) as measured on the real printer – one extruder, unknown
+objects answered as {} (no LED, ACE, purifier, extruder1-3), a webcam entry with a relative snapshot URL served by the
+web frontend (port 80 on the printer; here a second server, see serve()), metadata with filament_weight_total only."""
 from __future__ import annotations
 
 import hashlib
@@ -14,8 +18,9 @@ JPEG = (Path(__file__).resolve().parents[2] / "tools" / "virtualprinters" / "cam
 
 
 class FakeMoonraker:
-    def __init__(self, upload_dir: Path) -> None:
+    def __init__(self, upload_dir: Path, flavor: str = "u1") -> None:
         self.upload_dir = upload_dir
+        self.flavor = flavor
         self.state = "standby"
         self.filename = ""
         self.progress = 0.0
@@ -30,11 +35,15 @@ class FakeMoonraker:
         self.bed_target = 0.0
         self.runner: web.AppRunner | None = None
         self.port = 0
+        self.web_runner: web.AppRunner | None = None
+        self.web_port = 0                    # s1: the printer's web frontend (camera snapshots)
+        self.snapshots = 0
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=1024 * 1024)
         r = app.router
         r.add_get("/printer/objects/query", self.query)
+        r.add_get("/printer/objects/list", self.objects_list)
         r.add_get("/printer/info", self.info)
         r.add_post("/printer/gcode/script", self.script)
         r.add_post("/printer/print/start", self.start)
@@ -74,11 +83,21 @@ class FakeMoonraker:
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
         await site.start()
         self.port = site._server.sockets[0].getsockname()[1]
+        if self.flavor == "s1":
+            app = web.Application()
+            app.router.add_get("/webcam/", self.snapshot)
+            self.web_runner = web.AppRunner(app)
+            await self.web_runner.setup()
+            site = web.TCPSite(self.web_runner, "127.0.0.1", 0)
+            await site.start()
+            self.web_port = site._server.sockets[0].getsockname()[1]
         return self.port
 
     async def close(self) -> None:
         if self.runner:
             await self.runner.cleanup()
+        if self.web_runner:
+            await self.web_runner.cleanup()
 
     # --- handlers --------------------------------------------------------------------------------------------------
     async def info(self, request: web.Request) -> web.Response:
@@ -88,9 +107,33 @@ class FakeMoonraker:
         return web.json_response({"result": {"gcode_store": self.console}})
 
     async def webcams(self, request: web.Request) -> web.Response:
-        return web.json_response({"result": {"webcams": []}})
+        if self.flavor != "s1":
+            return web.json_response({"result": {"webcams": []}})
+        return web.json_response({"result": {"webcams": [{
+            "name": "webcam", "enabled": True, "service": "mjpegstreamer-adaptive",
+            "snapshot_url": "/webcam/?action=snapshot", "stream_url": "/webcam/?action=stream"}]}})
+
+    async def snapshot(self, request: web.Request) -> web.Response:
+        if request.query.get("action") != "snapshot":
+            return web.Response(status=404)
+        self.snapshots += 1
+        return web.Response(body=JPEG, content_type="image/jpeg")
+
+    S1_OBJECTS = ["webhooks", "configfile", "mcu", "mcu nozzle_mcu", "heater_bed", "extruder", "fan", "toolhead",
+                  "print_stats", "virtual_sdcard", "display_status", "exclude_object", "bed_mesh", "idle_timeout",
+                  "pause_resume", "motion_report", "gcode_move", "fan_generic air_filter_fan", "fan_generic box_fan",
+                  "gcode_macro SDCARD_PRINT_FILE", "gcode_macro EXCLUDE_OBJECT_START", "gcode_macro SET_VELOCITY_LIMIT",
+                  "gcode_macro SET_PRESSURE_ADVANCE"]
+
+    async def objects_list(self, request: web.Request) -> web.Response:
+        objects = self.S1_OBJECTS if self.flavor == "s1" else [
+            "print_stats", "extruder", "extruder1", "heater_bed", "toolhead", "led cavity_led", "purifier"]
+        return web.json_response({"result": {"objects": objects}})
+
     async def query(self, request: web.Request) -> web.Response:
         self.calls.append("query")
+        if self.flavor == "s1":
+            return web.json_response({"result": {"eventtime": time.time(), "status": self.s1_status(list(request.query))}})
         status = {
             "print_stats": {"state": self.state, "filename": self.filename, "message": "", "print_duration": 600.0,
                             "total_duration": 750.0,
@@ -105,6 +148,23 @@ class FakeMoonraker:
             "led cavity_led": {"color_data": [[0.0, 0.0, 0.0, 1.0]]},
         }
         return web.json_response({"result": {"eventtime": time.time(), "status": status}})
+
+    def s1_status(self, wanted: list[str]) -> dict:
+        """GoKlipper: every requested object, the unknown ones as {}."""
+        known = {
+            "print_stats": {"state": self.state, "filename": self.filename, "message": "", "print_duration": 600.0,
+                            "total_duration": 750.0, "info": {"current_layer": None, "total_layer": None}},
+            "display_status": {"progress": self.progress, "message": None},
+            "virtual_sdcard": {"progress": self.progress, "is_active": self.state == "printing"},
+            "heater_bed": {"temperature": 24.6, "target": self.bed_target, "power": 0.0},
+            "extruder": {"temperature": 26.1, "target": self.tool_targets[0], "power": 0.0, "pressure_advance": 0.04},
+            "toolhead": {"extruder": "extruder", "max_velocity": 600.0, "homed_axes": ""},
+            "gcode_move": {"speed_factor": 1.0, "gcode_position": [0.0, 0.0, 0.0, 0.0]},
+            "fan": {"speed": 0.0}, "webhooks": {"state": "ready", "state_message": "Printer is ready"},
+            "exclude_object": {"objects": [], "excluded_objects": [], "current_object": None},
+            "idle_timeout": {"state": "Idle", "printing_time": 0.0},
+        }
+        return {k: known.get(k, {}) for k in wanted}
 
     async def script(self, request: web.Request) -> web.Response:
         s = request.query.get("script", "")
@@ -157,6 +217,10 @@ class FakeMoonraker:
         if info is None:
             return web.json_response({"error": {"code": 400, "message": "No file"}}, status=400)
         info["fields"] = fields
+        if self.flavor == "s1":
+            # Anycubic Slicer Next metadata as Moonraker reads it on the S1: no filament_weight per extruder
+            info["meta"] = {"filament_weight_total": 29.67, "filament_type": "PETG", "estimated_time": 1980,
+                            "filament_name": "Generic PETG", "filament_total": 9850.2}
         self.uploads[info["name"]] = info
         started = fields.get("print") == "true" and self.state not in ("printing", "paused")
         if started:

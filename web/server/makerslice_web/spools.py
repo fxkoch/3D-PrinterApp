@@ -230,13 +230,21 @@ class SpoolStore:
         self._save()
         return out
 
-    def warnings(self, pid: str, needs: list[float] | None, types: list[str | None] | None = None) -> list[str]:
+    def warnings(self, pid: str, needs: list[float] | None, types: list[str | None] | None = None,
+                 single: bool = False) -> list[str]:
         """Plain-language warnings for a print that needs `needs` grams per head; [] when every known spool is enough.
-        A head without a known fill level never warns (we do not know)."""
+        A head without a known fill level never warns (we do not know). single: one spool, no head to switch to
+        (Kobra S1 with Rinkhals)."""
         if not needs:
             return []
         out = []
         spools = self.get(pid)
+        if single:
+            need, spool = sum(max(0.0, g) for g in needs), spools[0]
+            if need > 0 and spool is not None and spool.get("grams") is not None and spool["grams"] < need * SAFETY:
+                out.append(f"Braucht ≈ {need:.0f} g, auf der Rolle sind noch ≈ {spool['grams']:.0f} g – vor dem Start "
+                           "eine neue Rolle einlegen.")
+            return out
         for h, need in enumerate(needs[:HEADS]):
             spool = spools[h]
             if need <= 0 or spool is None or spool.get("grams") is None:

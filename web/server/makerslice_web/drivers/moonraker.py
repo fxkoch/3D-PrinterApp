@@ -15,7 +15,7 @@ from urllib.parse import quote, urljoin
 import aiohttp
 
 from .. import constants
-from ..errors import PrinterError, UnreachableError
+from ..errors import PrinterError, UnreachableError, UnsupportedError
 from ..status import QUERY_OBJECTS, PrinterStatus, num
 from .base import (NOT_READABLE, Driver, Event, GcodeTooLarge, GcodeUnavailable, MultipartFile, Progress, http, read_body,
                    wrap_network)
@@ -24,6 +24,7 @@ log = logging.getLogger("makerslice.moonraker")
 
 WAKE_INTERVAL = 5.0
 FRAME_INTERVAL = 1.0
+WEB_PORT = 80               # the printer's web frontend (relative webcam URLs); tests point it at a fake
 
 
 # "B:70.1 /70.0 C:37.2 /0.0 T0:23.2 /0.0 …" – M105 answers that other clients (touch screen, camera page) ask for
@@ -131,8 +132,14 @@ class MoonrakerDriver(Driver):
     async def set_tool_temperature(self, tool: int, t: int) -> None:
         await self.run_gcode(f"M104 T{tool} S{t}")
 
+    def has_light(self, status: PrinterStatus | None) -> bool:
+        # Only the U1's cavity LED (reported with color_data); the Kobra S1's light is no Klipper object.
+        return status is not None and status.lightOn is not None
+
     async def set_light(self, on: bool) -> None:
         # Klipper has no standard light object; the U1 exposes its cavity LED.
+        if self.last_status is not None and not self.has_light(self.last_status):
+            raise UnsupportedError("Dieser Drucker meldet kein Licht, das sich schalten lässt.")
         await self.run_gcode("SET_LED LED=cavity_led WHITE=1" if on else "SET_LED LED=cavity_led WHITE=0")
 
     async def set_speed_percent(self, percent: int) -> None:
@@ -310,12 +317,17 @@ class MoonrakerDriver(Driver):
         return [x.strip() for x in t.split(";")][:4] if isinstance(t, str) and t else None
 
     async def file_grams(self, name: str) -> list[float] | None:
-        """Filament per extruder in grams of a printer file (Moonraker metadata "filament_weight")."""
+        """Filament per extruder in grams of a printer file (Moonraker metadata "filament_weight"); a single-tool file
+        (Kobra S1: Anycubic Slicer Next) only has "filament_weight_total" – that is head 0."""
         from urllib.parse import quote
         data = await self._get(f"/server/files/metadata?filename={quote(name)}")
-        w = (data.get("result") or {}).get("filament_weight")
-        if isinstance(w, list) and all(isinstance(x, (int, float)) for x in w):
+        r = data.get("result") or {}
+        w = r.get("filament_weight")
+        if isinstance(w, list) and w and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in w):
             return [float(x) for x in w]
+        total = r.get("filament_weight_total")
+        if isinstance(total, (int, float)) and not isinstance(total, bool) and total > 0:
+            return [float(total)]
         return None
 
     # --- console -----------------------------------------------------------------------------------------------------
@@ -342,22 +354,26 @@ class MoonrakerDriver(Driver):
     # --- camera ------------------------------------------------------------------------------------------------------
     async def _camera_url(self) -> tuple[str, bool]:
         """(snapshot URL, needs the U1 wake-up)."""
+        monitor = self.base + "/server/files/camera/monitor.jpg"
         if self._snapshot_url is None:
             snapshot = None
-            try:
-                cams = ((await self._get("/server/webcams/list")).get("result") or {}).get("webcams") or []
-                cam = next((c for c in cams if isinstance(c, dict) and c.get("enabled", True)), None)
-                snapshot = cam.get("snapshot_url") if cam else None
-            except PrinterError:
-                snapshot = None
-            if not snapshot or self.conn.model == "snapmakerU1":
-                self._snapshot_url = self.base + "/server/files/camera/monitor.jpg"
+            if self.conn.model != "snapmakerU1":           # the U1 writes its picture to monitor.jpg (wake-up)
+                try:
+                    cams = ((await self._get("/server/webcams/list")).get("result") or {}).get("webcams") or []
+                    cam = next((c for c in cams if isinstance(c, dict) and c.get("enabled", True)), None)
+                    snapshot = cam.get("snapshot_url") if cam else None
+                except PrinterError:
+                    return monitor, True                    # not kept: the list is asked again next time
+            if not isinstance(snapshot, str) or not snapshot:
+                self._snapshot_url = monitor
             elif snapshot.startswith("http"):
                 self._snapshot_url = snapshot
             else:
-                # Relative URLs are served by the web frontend on port 80.
-                self._snapshot_url = urljoin(f"http://{self.conn.host_only}/", snapshot)
-        return self._snapshot_url, self._snapshot_url.endswith("/server/files/camera/monitor.jpg")
+                # Relative URLs are served by the web frontend on port 80, not by Moonraker (Kobra S1 with Rinkhals:
+                # "/webcam/?action=snapshot").
+                port = "" if WEB_PORT == 80 else f":{WEB_PORT}"
+                self._snapshot_url = urljoin(f"http://{self.conn.host_only}{port}/", snapshot)
+        return self._snapshot_url, self._snapshot_url == monitor
 
     async def wake_camera(self) -> None:
         """camera.start_monitor over Moonraker's WebSocket – the U1 only writes pictures while asked every few seconds

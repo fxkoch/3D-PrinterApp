@@ -26,6 +26,10 @@ class SpoolTests(unittest.TestCase):
             w = st.warnings("p", [900.0, 0, 0, 4.5], ["PETG-BASIC", None, "PETG-BASIC", "PLA-GLOW"])
             self.assertIn("Kopf 3 hat dasselbe Material", w[0])
             self.assertEqual(st.warnings("p", [5.0, 0, 0, 0]), [], "enough")
+            # one spool (Kobra S1 with Rinkhals): no head to switch to
+            self.assertEqual(st.warnings("p", [29.67], ["PETG-"], single=True), [])
+            self.assertEqual(st.warnings("p", [850.0], ["PETG-"], single=True),
+                             ["Braucht ≈ 850 g, auf der Rolle sind noch ≈ 898 g – vor dem Start eine neue Rolle einlegen."])
             st.set("p", 3, None)
             self.assertIsNone(st.get("p")[3])
             st.set("p", 1, 230)

@@ -8,6 +8,7 @@ import json
 import shutil
 import time
 import unittest
+import unittest.mock
 import urllib.request
 
 import support
@@ -123,6 +124,72 @@ class FakeMoonrakerTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PrinterError) as e:
             await self.d.start_file("fehlt.gcode")
         self.assertEqual(str(e.exception), "Drucker meldet Fehler 404: File fehlt.gcode does not exist")
+
+
+class FakeKobraS1Test(unittest.IsolatedAsyncioTestCase):
+    """Kobra S1 with Rinkhals (GoKlipper) on kind moonraker: no U1 parts read from GoKlipper's empty objects."""
+
+    async def asyncSetUp(self):
+        self.dir = support.TMP / f"fake-s1-{support.free_port()}"
+        self.dir.mkdir(parents=True)
+        self.fake = FakeMoonraker(self.dir, flavor="s1")
+        port = await self.fake.serve()
+        self.d = MoonrakerDriver(PrinterConnection(id=new_id(), name="S1", host=f"127.0.0.1:{port}", model="kobraS1",
+                                                   kind="moonraker"))
+
+    async def asyncTearDown(self):
+        await close_http()
+        await self.fake.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    async def test_status_has_one_head_and_no_u1_parts(self):
+        s = await self.d.status()
+        j = s.to_json()
+        self.assertEqual(len(j["tools"]), 1, "empty extruder1-3 are no heads")
+        self.assertEqual(j["activeTool"], 0)
+        for key in ("ace", "purifier", "filamentBox", "defect", "lightOn", "replenish"):
+            self.assertIsNone(j[key], key)
+        self.assertEqual(j["filaments"], [])
+        self.assertEqual(j["klippyState"], "ready")
+        caps = self.d.capabilities(s)
+        self.assertFalse(caps["light"])
+        self.assertEqual(caps["filament"], {"extrude": True, "aceLoad": False, "aceDry": False})
+        self.assertFalse(caps["autoCalibrate"])
+        self.assertEqual(caps["calibrationSteps"], [{"id": k, "name": n} for k, n in (
+            ("offsets", "Düsenversatz der Köpfe messen (ohne Druckplatte)"), ("mesh", "Druckbett vermessen"),
+            ("shaper", "Resonanz messen (Input Shaping)"))])
+
+    async def test_light_is_refused_without_the_u1_led(self):
+        await self.d.status()
+        from makerslice_web.errors import UnsupportedError
+        with self.assertRaises(UnsupportedError):
+            await self.d.set_light(True)
+        self.assertFalse(any("SET_LED" in x for x in self.fake.scripts))
+
+    async def test_relative_snapshot_url_goes_to_the_web_port(self):
+        from makerslice_web.drivers import moonraker
+        self.assertEqual(await self.d._camera_url(), ("http://127.0.0.1/webcam/?action=snapshot", False))
+        self.d._snapshot_url = None
+        with unittest.mock.patch.object(moonraker, "WEB_PORT", self.fake.web_port):
+            async def first():
+                async with contextlib.aclosing(self.d.camera_frames()) as frames:
+                    async for f in frames:
+                        return f
+            frame = await asyncio.wait_for(first(), 10)
+        self.assertEqual(frame[:2], b"\xff\xd8")
+        self.assertGreaterEqual(self.fake.snapshots, 1)
+        self.assertEqual(self.fake.wake_calls, 0, "no U1 wake-up, no monitor.jpg")
+
+    async def test_grams_from_the_total_weight(self):
+        g = support.write_gcode(self.dir / "src" / "Teil.gcode", "Anycubic Kobra S1", layers=50)
+        await self.d.upload(g, "Teil.gcode", False, noop, noop)
+        self.assertEqual(await self.d.file_grams("Teil.gcode"), [29.67])
+        self.assertEqual(await self.d.file_types("Teil.gcode"), ["PETG"])
+        self.assertEqual(await self.d.file_estimate("Teil.gcode"), 1980.0)
+        self.fake.uploads["Teil.gcode"]["meta"] = {"filament_weight": [12.5, 0.0, 3.25], "filament_weight_total": 15.75}
+        self.assertEqual(await self.d.file_grams("Teil.gcode"), [12.5, 0.0, 3.25], "per extruder wins (U1)")
+        self.fake.uploads["Teil.gcode"]["meta"] = {}
+        self.assertIsNone(await self.d.file_grams("Teil.gcode"))
 
 
 class BambuSimTest(unittest.IsolatedAsyncioTestCase):

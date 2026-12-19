@@ -236,11 +236,23 @@ Mit `id` und ohne `apiKey` nimmt der Test das gespeicherte Geheimnis dieses Druc
 | Feld | Moonraker (U1, Rinkhals) | Anycubic LAN (Kobra S1) | Bambu LAN (P1S / A1) |
 |---|---|---|---|
 | `temperatures` | ja | ja (Drucker nimmt sie nur im Druck an) | ja |
-| `light` | ja | ja | nur wenn `status.lightOn != null` (A1: nein) |
+| `light` | nur mit LED `cavity_led` (U1), d. h. `status.lightOn != null` | ja | nur wenn `status.lightOn != null` (A1: nein) |
 | `speed` | `"percent"` | `"modes"` | `"modes"` |
 | `files` (Liste + Start) | ja | nein | nein |
 | `uploadOnly` | ja | ja | ja |
 | `camera` | `"snapshot"` | `"flv"` | `"snapshot"` (TLS 6000, braucht Zugangscode) |
+
+**Kobra S1 mit Rinkhals (Art `moonraker`, seit 2026-12-19).** Die Community-Firmware Rinkhals bringt Moonraker auf Port
+7125 vor Anycubics Klipper-Nachbau GoKlipper. Unterschiede zum U1, die der Treiber berücksichtigt: GoKlipper antwortet
+auf unbekannte Objekte mit `{}` statt sie wegzulassen – leere Objekte gelten als nicht vorhanden (ein Kopf, kein ACE,
+keine Haube, keine Kamera-KI, `lightOn: null`). Das Licht des S1 ist kein Klipper-Objekt: `light` ist `false`, es lässt
+sich nur in der Art `anycubicLAN` (LAN-Modus) schalten. Kamera: der relative `snapshot_url` aus `/server/webcams/list`
+(`/webcam/?action=snapshot`) wird gegen Port 80 des Druckers aufgelöst, nicht gegen Moonraker; ohne Webcam-Eintrag
+bleibt `monitor.jpg` (U1). Die Dateien aus Anycubic Slicer Next tragen nur `filament_weight_total` – das zählt als Kopf 1
+(eine Spule): Rollen-Füllstand, Düsenverschleiß, Materialkosten und Bericht wie beim U1 mit einem Kopf; das Material
+kommt aus der Auswahl auf der Seite (`loaded`), weil Klipper keines meldet. Ohne ACE-Daten zeigt die Oberfläche eine
+Spule (Kopf 0) statt „ACE Pro“. Druckstart über Moonraker (`print=true` beim Hochladen, `/printer/print/start`) ist am
+echten S1 noch nicht geprüft.
 
 ### 4.2 Objekt `PrinterStatus` (Spiegel von `PrinterStatus.swift`/`.kt`)
 
@@ -357,12 +369,12 @@ einem platzierten Objekt): der Server schneidet das Modell an jeder Höhe waager
 gibt OrcaSlicer die Scheiben als Teile eines Objekts mit eigenem Kopf. Bei 3MF oder mehreren Objekten `400 invalid`
 (`field: "colorChanges"`). `supportHead` gilt jetzt auch für Mehrfarb-3MF (Kontaktschicht der Stützen).
 
-### Rollen-Füllstand (`spool`, Snapmaker U1)
+### Rollen-Füllstand (`spool`, Snapmaker U1; Kobra S1 mit Rinkhals: eine Spule auf Kopf 0)
 
 `{"command": "spool", "head": 0…3, "grams": 0…5000 | null}` setzt, was auf der Rolle eines Kopfes ist (neue Rolle,
 Schätzwert); `null` = nicht mehr mitzählen. Geht auch offline. `PrinterState.spools` = je Kopf
 `{"grams", "setAt", "used"}` oder `null`. Endet ein Druck (complete / cancelled / error), zieht MakerSlice den Verbrauch
-je Kopf aus den Metadaten der Datei ab (Moonraker `filament_weight`), abgebrochene Drucke anteilig nach Fortschritt;
+je Kopf aus den Metadaten der Datei ab (Moonraker `filament_weight`, ohne sie `filament_weight_total` als Kopf 1), abgebrochene Drucke anteilig nach Fortschritt;
 derselbe Druck nur einmal. Protokoll: „Filament verbraucht: Kopf 1 77 g (noch ≈ 923 g)“.
 `POST /api/library/{id}/check` liefert zusätzlich `filamentNeeds` (g je Kopf aus dem G-Code-Kopf) und
 `spoolWarnings` (Texte, wenn eine gezählte Rolle mit 10 % Reserve nicht reicht). `PrinterStatus.replenish` /

@@ -410,6 +410,28 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
             await hub.take_spools(rt, "c.gcode", 1.0, "c.gcode|1|complete")
             self.assertEqual(len(hub.costs.entries), 2)
 
+    async def test_single_tool_print_end_kobra_s1(self):
+        # Kobra S1 with Rinkhals: the file has only filament_weight_total (→ [g]), Klipper reports no filament – the
+        # PETG chosen on the page prices it; the one spool and nozzle 1 take it off
+        with tempfile.TemporaryDirectory() as d:
+            hub, log = self.hub(d)
+
+            async def file_grams(name):
+                return [29.67]
+            rt = NS(conn=NS(id="s1", name="S1", model="kobraS1", kind="moonraker"), status=NS(filaments=[]),
+                    driver=NS(file_grams=file_grams))
+            rt.emit = lambda: None
+            hub.loaded.choose("s1", 0, hub.loaded.entry_for("kobraS1", None, material="PETG", color="#FFFFFF",
+                                                            source="web"), None)
+            hub.spools.set("s1", 0, 1000.0)
+            await hub.take_spools(rt, "teil.gcode", 1.0, "teil.gcode|33|complete", "complete", 1980.0)
+            self.assertEqual(hub.spools.get("s1")[0]["grams"], 970.3)
+            self.assertEqual(hub.spools.get("s1")[0]["used"], 29.7)
+            self.assertIn("Filament verbraucht: Kopf 1 30 g (noch ≈ 970 g)", [x[1] for x in log])
+            self.assertEqual(hub.maintenance.data["s1"]["heads"]["0"]["grams"], 29.7)
+            e = hub.costs.entries[-1]
+            self.assertEqual((e["grams"], e["material"]), ([29.7], 0.59), "29.67 g PETG à 20 €/kg")
+
     async def test_bambu_print_end_uses_the_hubs_clock(self):
         # Bambu reports no print time: RUNNING → FINISH through the real status path, 2 h by the hub's clock
         from makerslice_web.status import PrinterStatus
