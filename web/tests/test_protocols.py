@@ -155,9 +155,7 @@ class FakeKobraS1Test(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(caps["light"])
         self.assertEqual(caps["filament"], {"extrude": True, "aceLoad": False, "aceDry": False})
         self.assertFalse(caps["autoCalibrate"])
-        self.assertEqual(caps["calibrationSteps"], [{"id": k, "name": n} for k, n in (
-            ("offsets", "Düsenversatz der Köpfe messen (ohne Druckplatte)"), ("mesh", "Druckbett vermessen"),
-            ("shaper", "Resonanz messen (Input Shaping)"))])
+        self.assertEqual(caps["calibrationSteps"], [], "the steps are U1 macros")
 
     async def test_light_is_refused_without_the_u1_led(self):
         await self.d.status()
