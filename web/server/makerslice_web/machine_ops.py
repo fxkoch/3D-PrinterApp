@@ -35,9 +35,10 @@ def capabilities(conn, status) -> dict:
     """Added to the driver's capabilities for the web page."""
     moon = conn.kind == "moonraker"
     ace = moon and status is not None and status.ace is not None
+    u1 = moon and conn.model == "snapmakerU1"     # the steps are U1 macros (a Kobra S1 on Rinkhals gets none)
     return {"filament": {"extrude": moon, "aceLoad": ace, "aceDry": ace} if moon else None,
-            "autoCalibrate": moon and conn.model == "snapmakerU1",
-            "calibrationSteps": [{"id": k, "name": CAL_STEPS[k]} for k in CAL_ORDER if k != "pa" or ace] if moon else []}
+            "autoCalibrate": u1,
+            "calibrationSteps": [{"id": k, "name": CAL_STEPS[k]} for k in CAL_ORDER if k != "pa" or ace] if u1 else []}
 
 
 def dry_max(box) -> int:
