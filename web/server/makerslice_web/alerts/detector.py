@@ -19,11 +19,11 @@ OWN_COMMAND_WINDOW = 120.0
 GROUPS = {"error": "failures", "cancelled": "failures", "emergencyStop": "failures", "shutdown": "failures",
           "offline": "failures", "paused": "pauses", "filament": "pauses", "multiAce": "pauses", "stall": "watch",
           "temperature": "watch", "finished": "finished", "firstLayer": "firstLayer", "test": "test",
-          "report": "finished", "reportFailed": "failures"}
+          "report": "finished", "reportFailed": "failures", "camFailure": "failures", "camStill": "watch"}
 LEVELS = {"error": "alarm", "cancelled": "alarm", "emergencyStop": "alarm", "shutdown": "alarm", "offline": "alarm",
           "paused": "warnung", "filament": "warnung", "multiAce": "warnung", "stall": "warnung",
           "temperature": "warnung", "finished": "info", "firstLayer": "info", "test": "info", "report": "info",
-          "reportFailed": "info"}
+          "reportFailed": "info", "camFailure": "alarm", "camStill": "warnung"}
 # FilamentCheck.isFilamentMessage + tangles (API.md 18.1).
 FILAMENT_WORDS = ("filament", "retract", "rückgang", "rueckgang", "abnormal", "runout", "clog", "jam", "feed", "extru",
                   "tangle", "verheddert")

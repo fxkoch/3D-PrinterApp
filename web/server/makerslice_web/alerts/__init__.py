@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import json
 import logging
 import time
@@ -16,6 +17,8 @@ from aiohttp import web
 from .. import childproc
 from ..errors import ApiError
 from ..store import write_atomic
+from . import camwatch
+from .camwatch import SAMPLE_EVERY, CamWatch, PlateRefs, Shot
 from .detector import GROUPS, Alert, PrinterWatch
 from .spool import MAX_PICTURE, InvalidMessage, Spool
 
@@ -23,9 +26,9 @@ log = logging.getLogger("makerslice.alerts")
 
 GROUP_LIST = [
     {"id": "failures", "name": "Fehler und Abbruch",
-     "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar"},
+     "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar, Kamera-Verdacht auf Fehldruck"},
     {"id": "pauses", "name": "Pause und Filament", "detail": "Unerwartete Pause, Filament leer oder verheddert, multiACE-Fehler"},
-    {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Düse oder Bett weicht ab"},
+    {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Kamerabild steht still, Düse oder Bett weicht ab"},
     {"id": "finished", "name": "Druck fertig", "detail": "Wenn ein Druck fertig ist"},
     {"id": "firstLayer", "name": "Erste Schicht", "detail": "Foto, sobald die erste Schicht gedruckt ist"},
 ]
@@ -39,6 +42,12 @@ PICTURE_WAIT = 12.0
 
 
 END_PICTURE_EVERY, END_PICTURE_MAX_AGE = 30.0, 20 * 60.0
+# Kamera-Wächter (API.md 18.4)
+CAM_ARTS = ("camStill", "camFailure")
+CAM_PICTURE_MAX_AGE = 300.0    # the alert carries the very picture that raised it, if not older
+END_SETTLE = 15.0              # after a print ended: the picture of the plate with the part (the U1's bed is down by then)
+CANDIDATE_MAX_AGE = 900.0      # the plate check's picture is the "empty plate" of a print started this soon after it
+AUTO_PAUSE_TEXT = "Automatisch pausiert: Kamera-Verdacht auf Fehldruck"
 
 
 class Alerts:
@@ -57,30 +66,53 @@ class Alerts:
         self.tests: deque[float] = deque()
         self.tasks: set[asyncio.Task] = set()
         self._missing_logged = False
+        # Kamera-Wächter: one CamWatch per printing printer, samples once a minute in a child process (camcheck.py)
+        self.cam_pause = True                       # pause automatically when confident (alerts.json "camAutoPause")
+        self.cam_off = importlib.util.find_spec("PIL") is None   # Pillow missing: no camera checks (nor wake-ups)
+        self.cams: dict[str, CamWatch] = {}
+        self.cam_next: dict[str, float] = {}        # printer id -> time of its next sample
+        self.cam_busy: set[str] = set()
+        self.cam_active: dict[str, bool] = {}       # printer id -> a print ran at its last status (starts and ends)
+        self.cam_run: dict[str, object] = {}        # printer id -> its last status while a print ran
+        self.after_due: dict[str, float] = {}       # printer id -> when to take the picture after its print
+        self.held: dict[str, tuple[float, bytes]] = {}   # printer id -> (time, JPEG) of its last camera alert
+        self.plate_refs = PlateRefs(state_dir / "camref.json")
+        self.plate_candidate: dict[str, Shot] = {}  # picture of the plate check before a start
+        self.plate_printing: dict[str, Shot] = {}   # … of the running print: its "empty plate" once it completes
+        self.plate_locks: dict[str, asyncio.Lock] = {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             for k, v in (raw.get("groups") or {}).items():
                 if k in self.groups and isinstance(v, bool):
                     self.groups[k] = v
+            if isinstance(raw.get("camAutoPause"), bool):
+                self.cam_pause = raw["camAutoPause"]
         except (OSError, ValueError, AttributeError):
             pass
 
     # --- settings ------------------------------------------------------------------------------------------------------
     def settings_json(self) -> dict:
         available = self.spool.available
-        return {"groups": dict(self.groups), "spool": {"available": available,
-                                                        "text": SPOOL_OK if available else SPOOL_MISSING},
+        return {"groups": dict(self.groups), "camAutoPause": self.cam_pause,
+                "spool": {"available": available, "text": SPOOL_OK if available else SPOOL_MISSING},
                 "sentLastHour": self._count(self.sent)}
 
     def update(self, body: dict) -> None:
-        groups = body.get("groups")
-        if not isinstance(groups, dict) or not groups:
+        groups, pause = body.get("groups"), body.get("camAutoPause")
+        if groups is None and pause is None:
             raise ApiError(400, "invalid", "Ungültige Anfrage.", field="groups")
-        for k, v in groups.items():
-            if k not in self.groups or not isinstance(v, bool):
+        if groups is not None:
+            if not isinstance(groups, dict) or not groups:
                 raise ApiError(400, "invalid", "Ungültige Anfrage.", field="groups")
-        self.groups.update(groups)
-        write_atomic(self.path, json.dumps({"groups": self.groups}).encode(), 0o600)
+            for k, v in groups.items():
+                if k not in self.groups or not isinstance(v, bool):
+                    raise ApiError(400, "invalid", "Ungültige Anfrage.", field="groups")
+        if pause is not None and not isinstance(pause, bool):
+            raise ApiError(400, "invalid", "Ungültige Anfrage.", field="camAutoPause")
+        self.groups.update(groups or {})
+        if pause is not None:
+            self.cam_pause = pause
+        write_atomic(self.path, json.dumps({"groups": self.groups, "camAutoPause": self.cam_pause}).encode(), 0o600)
 
     @staticmethod
     def _count(q: deque, window: float = 3600.0) -> int:
@@ -101,10 +133,13 @@ class Alerts:
         now = time.time()
         if event == "removed":
             self.watches.pop(rt.conn.id, None)
+            self.cams.pop(rt.conn.id, None)
+            self.plate_refs.drop(rt.conn.id)
             return
         w = self._watch(rt)
         if event == "status" and rt.status is not None:
             self._grab_end_picture(rt)
+            self._cam_tick(rt, now)
             alerts = w.status(rt.status, now, rt.last_command, getattr(rt, "pause_reason", None))
         elif event == "failed":
             alerts = w.failed(rt.offline_since, now)
@@ -139,6 +174,135 @@ class Alerts:
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
+    # --- Kamera-Wächter (API.md 18.4) -------------------------------------------------------------------------------
+    def _spawn(self, coro) -> None:
+        task = asyncio.create_task(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    @staticmethod
+    def _has_camera(rt) -> bool:
+        try:
+            return rt.driver.capabilities(rt.status).get("camera") == "snapshot"
+        except Exception:  # noqa: BLE001 – no camera, no checks
+            return False
+
+    def _cam_tick(self, rt, now: float) -> None:
+        """Every status: a sample once a minute while printing (the camera feed runs only for it), the plate picture
+        shortly after a print ended, the plate check's picture kept as "empty plate" of a print that then completes."""
+        s, pid = rt.status, rt.conn.id
+        if self.cam_off or not self._has_camera(rt):
+            return
+        was, active = self.cam_active.get(pid), s.is_active
+        self.cam_active[pid] = active
+        if active:
+            if was is False:                       # a start seen by this service
+                cand = self.plate_candidate.pop(pid, None)
+                if cand is not None and now - cand.at <= CANDIDATE_MAX_AGE:
+                    self.plate_printing[pid] = cand
+                self.after_due.pop(pid, None)
+            self.cam_run[pid] = s
+        elif was:                                  # a print ended
+            last = self.cam_run.pop(pid, None)
+            empty = self.plate_printing.pop(pid, None)
+            if s.state == "complete" and empty is not None:
+                self.plate_refs.put(pid, "empty", empty)
+            if last is not None and camwatch.warmed(last) and s.state in ("complete", "cancelled", "error"):
+                self.after_due[pid] = now + END_SETTLE
+            self.cams.pop(pid, None)
+        if pid in self.cam_busy:
+            return
+        if not active and pid in self.after_due and now >= self.after_due[pid]:
+            del self.after_due[pid]
+            self.cam_busy.add(pid)
+            self._spawn(self._cam_after(rt))
+        elif s.state == "printing" and not s.isIdle and camwatch.warmed(s) and now >= self.cam_next.get(pid, 0.0):
+            self.cam_next[pid] = now + SAMPLE_EVERY
+            self.cam_busy.add(pid)
+            self._spawn(self._cam_sample(rt))
+
+    async def _analyze(self, jpeg: bytes | None) -> Shot | None:
+        """The picture's thumbnail and measures from the child process; None without picture or Pillow."""
+        if self.cam_off or not jpeg or jpeg[:2] != b"\xff\xd8":
+            return None
+        try:
+            out = await childproc.run("camcheck", "alerts.camcheck", ["-"], timeout=60, stdin=jpeg)
+            return Shot.from_json(json.loads(out), time.time())
+        except childproc.ChildError as e:
+            if "Pillow" in str(e):
+                self.cam_off = True
+                log.warning("Kamera-Wächter aus: Pillow fehlt")
+            return None
+        except (OSError, ValueError):
+            return None
+
+    async def _cam_sample(self, rt) -> None:
+        pid = rt.conn.id
+        try:
+            jpeg = await self.hub.capture_picture(pid, timeout=10)
+            shot = await self._analyze(jpeg)
+            s = rt.status
+            if shot is None or s is None:
+                return
+            cw = self.cams.get(pid)
+            if cw is None:
+                cw = self.cams[pid] = CamWatch(pid, rt.conn.name)
+            cw.name = rt.conn.name
+            for art, pause in cw.sample(shot, time.time(), s, (s.fileName, getattr(rt, "print_started_at", None)),
+                                        self.cam_pause):
+                paused = await self._auto_pause(rt) if pause else False
+                self.held[pid] = (time.time(), jpeg)
+                if not self.raise_alert(cw.alert(art, s, paused), self._watch(rt), time.time()):
+                    self.held.pop(pid, None)
+        except Exception:  # noqa: BLE001 – a broken sample never stops the watching
+            log.exception("Kamera-Wächter %s", rt.conn.name)
+        finally:
+            self.cam_busy.discard(pid)
+
+    async def _auto_pause(self, rt) -> bool:
+        """Pauses like a tap on „Pausieren“ (hub.command: last_command, so no „unexpected pause“ alert follows)."""
+        try:
+            await self.hub.command(rt.conn.id, {"command": "pause"})
+        except Exception as e:  # noqa: BLE001 – the alert still goes out, saying it is not paused
+            log.warning("%s: automatisches Pausieren fehlgeschlagen: %s", rt.conn.name, e)
+            self.eventlog.add("error", f"Automatisches Pausieren fehlgeschlagen: {e}", rt.conn.name, rt.conn.id)
+            return False
+        log.warning("%s: %s", rt.conn.name, AUTO_PAUSE_TEXT)
+        self.eventlog.add("warning", AUTO_PAUSE_TEXT, rt.conn.name, rt.conn.id)
+        return True
+
+    async def _cam_after(self, rt) -> None:
+        pid = rt.conn.id
+        try:
+            shot = await self._analyze(await self.hub.capture_picture(pid, timeout=10))
+            if shot is not None and rt.status is not None and not rt.status.is_active:
+                self.plate_refs.put(pid, "after", shot)
+        except Exception:  # noqa: BLE001
+            log.exception("Kamera-Wächter %s", rt.conn.name)
+        finally:
+            self.cam_busy.discard(pid)
+
+    async def plate_check(self, pid: str) -> dict:
+        """Before a start (API.md 18.4): a fresh picture of an idle printer against the one after its last print."""
+        rt = self.hub.runtime(pid)
+        s = rt.status
+        after = self.plate_refs.get(pid, "after")
+        if self.cam_off or s is None or s.is_active or after is None or not self._has_camera(rt):
+            return {"warnings": []}
+        async with self.plate_locks.setdefault(pid, asyncio.Lock()):
+            try:
+                shot = await self._analyze(await self.hub.capture_picture(pid, timeout=8))
+            except Exception:  # noqa: BLE001 – no picture: no warning
+                shot = None
+            if shot is None:
+                return {"warnings": []}
+            shot.at = time.time()
+            self.plate_candidate[pid] = shot
+            text = camwatch.plate_warning(shot, after, self.plate_refs.get(pid, "empty"))
+        if text:
+            log.info("%s: %s", rt.conn.name, text)
+        return {"warnings": [text] if text else []}
+
     def log_entry(self, entry: dict) -> None:
         """Console/driver errors mentioning the ACE during a print (multiACE)."""
         if entry.get("alert") is not None or entry.get("level") != "error" or not entry.get("printerId"):
@@ -153,19 +317,22 @@ class Alerts:
             self.raise_alert(a, w, time.time())
 
     # --- delivery ------------------------------------------------------------------------------------------------------
-    def raise_alert(self, a: Alert, w: PrinterWatch | None, now: float) -> None:
+    def raise_alert(self, a: Alert, w: PrinterWatch | None, now: float) -> bool:
+        """True when the alert goes out (its group is on, not debounced)."""
         if a.art != "test" and not self.groups.get(a.group, True):
-            return
+            return False
         if w is not None and not w.debounced(a.art, now):
-            return
-        task = asyncio.create_task(self._deliver(a))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+            return False
+        self._spawn(self._deliver(a))
+        return True
 
     async def _picture(self, pid: str, art: str = "") -> bytes | None:
         end = self.end_pictures.pop(pid, None) if art == "finished" else None
+        held = self.held.pop(pid, None) if art in CAM_ARTS else None
         if end is not None and time.time() - end[0] < END_PICTURE_MAX_AGE:
             jpeg = end[1]      # taken during the last layer, before the bed went down
+        elif held is not None and time.time() - held[0] < CAM_PICTURE_MAX_AGE:
+            jpeg = held[1]     # the picture the camera check judged
         else:
             try:
                 jpeg = await self.hub.capture_picture(pid, timeout=PICTURE_WAIT)
@@ -274,11 +441,16 @@ async def test_alert(request: web.Request) -> web.Response:
     return web.json_response(await request.app[ALERTS].test())
 
 
+async def plate_check(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[ALERTS].plate_check(request.match_info["id"]))
+
+
 def setup(app: web.Application) -> None:
     r = app.router
     r.add_get("/api/alerts", get_alerts)
     r.add_put("/api/alerts", put_alerts)
     r.add_post("/api/alerts/test", test_alert)
+    r.add_get("/api/printers/{id}/plateCheck", plate_check)
 
 
 async def service(app: web.Application):

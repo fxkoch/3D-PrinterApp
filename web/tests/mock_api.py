@@ -520,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {"files": W["files"], "total": len(W["files"])})
             if rest == ["camera.jpg"]:
                 return self.camera(p)
+            if rest == ["plateCheck"] and m == "GET":    # Kamera-Wächter (API.md 18.4): the mock's plate is always empty
+                return self.reply(200, {"warnings": []})
         if path == "/api/uploads/check" and m == "POST":
             return self.reply(200, self.check(self.json_body()))
         if path == "/api/uploads" and m == "POST":
@@ -816,9 +818,9 @@ def _portals():
 
 
 ALERT_GROUPS = [
-    {"id": "failures", "name": "Fehler und Abbruch", "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar"},
+    {"id": "failures", "name": "Fehler und Abbruch", "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar, Kamera-Verdacht auf Fehldruck"},
     {"id": "pauses", "name": "Pause und Filament", "detail": "Unerwartete Pause, Filament leer oder verheddert, multiACE-Fehler"},
-    {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Düse oder Bett weicht ab"},
+    {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Kamerabild steht still, Düse oder Bett weicht ab"},
     {"id": "finished", "name": "Druck fertig", "detail": "Wenn ein Druck fertig ist"}]
 CLOUD = {
     "printers": ["snapmakerU1", "kobraS1"], "maxModelBytes": 78643200,
@@ -1837,7 +1839,7 @@ def viewer_reply(h: "Handler", status, data=b"", ctype=None):
 
 def alerts_json() -> dict:
     a = W["alerts"]
-    return {"groups": dict(a["groups"]), "sentLastHour": a["sent"],
+    return {"groups": dict(a["groups"]), "camAutoPause": a.get("camAutoPause", True), "sentLastHour": a["sent"],
             "spool": {"available": a["spool"], "text": "Meldungen gehen an netzpi (Telegram)." if a["spool"]
                       else "Der Meldungsordner von netzpi fehlt – Meldungen nur im Protokoll."}}
 
@@ -1847,10 +1849,16 @@ def api_alerts(h: "Handler", m, path, parts, q) -> bool:
     if path == "/api/alerts" and m == "GET":
         h.reply(200, alerts_json())
     elif path == "/api/alerts" and m == "PUT":
-        groups = body_of(h).get("groups")
-        if not isinstance(groups, dict) or any(k not in a["groups"] or not isinstance(v, bool) for k, v in groups.items()):
+        body = body_of(h)
+        groups, pause = body.get("groups"), body.get("camAutoPause")
+        if pause is not None and not isinstance(pause, bool):
+            raise ApiError(400, "invalid", "Ungültige Anfrage.", field="camAutoPause")
+        if (groups is not None or pause is None) and (not isinstance(groups, dict)
+                                                      or any(k not in a["groups"] or not isinstance(v, bool) for k, v in groups.items())):
             raise ApiError(400, "invalid", "Ungültige Anfrage.", field="groups")
-        a["groups"].update(groups)
+        a["groups"].update(groups or {})
+        if pause is not None:
+            a["camAutoPause"] = pause
         h.reply(200, alerts_json())
     elif path == "/api/alerts/test" and m == "POST":
         a["tests"] = [t for t in a["tests"] if t > now() - 3600]

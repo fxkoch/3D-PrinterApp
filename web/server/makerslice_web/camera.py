@@ -53,6 +53,7 @@ class Feed:
                 self.error = None
 
     async def _run(self) -> None:
+        inner: asyncio.Task | None = None
         try:
             while self.watched:
                 driver = self.driver_of()
@@ -73,6 +74,10 @@ class Feed:
                         log.warning("Kamera %s: %r", self.name, exc)
                 await asyncio.sleep(RETRY_DELAY)
         finally:
+            # stopped (printer removed, service ends): the reading task goes too – it used to outlive the feed and
+            # open a new HTTP session after the shared one was closed
+            if inner is not None and not inner.done():
+                inner.cancel()
             # Nobody watches: free the picture too (only the latest one is ever kept).
             self.frame = None
 

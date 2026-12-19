@@ -10,7 +10,7 @@ import * as fmt from './format.js';
 import { ApiError, get, post, del } from './api.js';
 import { store, changed, onUpload, putUpload, loadFiles } from './store.js';
 import { read3mf, gcodeInfo, thumbnailUrl, entryStream, canStream, canGzip } from './zip3mf.js';
-import { cheapOffered, uploadCheapBlock, uploadPlanned } from './actions.js';
+import { cheapOffered, plateCheck, uploadCheapBlock, uploadPlanned } from './actions.js';
 
 const EXTENSIONS = ['gcode', 'gco', 'g', '3mf'];
 const ACTIVE_JOB = ['needsPlate', 'queued', 'sending', 'starting'];
@@ -112,6 +112,7 @@ async function sendFile(printer, file) {
 
     const extract = type === '3mf' && plate?.entry && canStream(plate.entry);
     const contentSize = extract ? plate.entry.size : file.size;
+    const plateAsk = plateCheck(printer);     // Kamera-Wächter: the last print still on the plate?
     const check = await post('/api/uploads/check', {
       printerId: printer.id, name, type, mode: 'upload', size: contentSize,
       plate: plate?.index ?? null, printerModel, modelId,
@@ -135,6 +136,15 @@ async function sendFile(printer, file) {
       buttons,
     });
     if (!mode) return clearSend(printer.id);
+    const plateWarn = mode === 'print' ? await plateAsk : [];
+    if (plateWarn.length) {
+      const go = await ui.alertDialog({
+        title: 'Platte noch belegt?',
+        build: () => h('div', { class: 'stack-s' }, plateWarn.map((w) => h('p', { class: 't-footnote c-red' }, w))),
+        buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
+      });
+      if (!go) return clearSend(printer.id);
+    }
     const plan = mode === 'print' && cheap.on ? { finishBy: cheap.time, headMap: null } : null;
 
     await packAndUpload(printer, file, { name, type, mode: plan ? 'upload' : mode, plate, extract, plan });
@@ -394,7 +404,9 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
         plate = picked.index;
       } else plate = sliced[0].index;
     }
+    const plateAsk = wanted !== 'upload' ? plateCheck(printer) : Promise.resolve([]);   // Kamera-Wächter
     const check = await post(`/api/library/${item.id}/check`, { printerId: printer.id, mode: 'upload', plate });
+    const plateWarn = await plateAsk;
     const st = store.states[printer.id];
     const caps = st?.capabilities ?? {};
     const canPrint = check?.canPrint !== false && !!st?.online && !st?.status?.isActive;
@@ -402,13 +414,14 @@ export async function sendLocal({ printer, item, plate = null, mode: wanted = nu
     // Counted spools (Filament & Kalibrierung → Füllstand): warn before a print that would run a spool dry.
     // Objects lying on top of each other (inlays arranged away from their bodies): stop and say why.
     // Vorab-Check (preflight.py): rules learned on real prints, e.g. a bed too warm under PETG tops.
-    if (wanted !== 'upload' && (check?.objectWarnings?.length || check?.calibrationWarnings?.length || check?.preflightWarnings?.length)) {
+    if (wanted !== 'upload' && (check?.objectWarnings?.length || check?.calibrationWarnings?.length || check?.preflightWarnings?.length || plateWarn.length)) {
       const go = await ui.alertDialog({
-        title: check.objectWarnings?.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
+        title: check?.objectWarnings?.length ? 'Objekte liegen übereinander' : plateWarn.length ? 'Platte noch belegt?' : 'Vor dem Druck prüfen',
         build: () => h('div', { class: 'stack-s' },
-          (check.objectWarnings ?? []).map((w) => h('p', { class: 't-footnote c-red' }, w)),
-          (check.calibrationWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w)),
-          (check.preflightWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w))),
+          (check?.objectWarnings ?? []).map((w) => h('p', { class: 't-footnote c-red' }, w)),
+          plateWarn.map((w) => h('p', { class: 't-footnote c-red' }, w)),
+          (check?.calibrationWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w)),
+          (check?.preflightWarnings ?? []).map((w) => h('p', { class: 't-footnote c-orange' }, w))),
         buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
       });
       if (!go) return clearLib(item.id);

@@ -861,9 +861,9 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
                 "wallLoops": {"min": 1, "max": 10}, "infill": {"min": 0, "max": 100, "step": 5},
                 "defaults": { "quality": "standard", "wallLoops": 2, "infillDensity": 15, "infillPattern": "grid", "support": "off", "brim": false, "plateType": "Textured PEI Plate" } },
   "share":    { "maxViewers": 3, "endGraceSeconds": 3600, "maxLifetimeSeconds": 172800, "publicOrigin": "https://netzpi.taild99820.ts.net:8443" },
-  "alerts":   { "groups": [ {"id": "failures", "name": "Fehler und Abbruch", "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar"},
+  "alerts":   { "groups": [ {"id": "failures", "name": "Fehler und Abbruch", "detail": "Druckfehler, Abbruch, Not-Aus, Klipper aus, Drucker nicht erreichbar, Kamera-Verdacht auf Fehldruck"},
                             {"id": "pauses", "name": "Pause und Filament", "detail": "Unerwartete Pause, Filament leer oder verheddert, multiACE-Fehler"},
-                            {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Düse oder Bett weicht ab"},
+                            {"id": "watch", "name": "Stillstand und Temperatur", "detail": "15 Minuten kein Fortschritt, Kamerabild steht still, Düse oder Bett weicht ab"},
                             {"id": "finished", "name": "Druck fertig", "detail": "Wenn ein Druck fertig ist"} ] },
   "preview":  { "maxSegments": 300000 }
 }
@@ -1519,6 +1519,8 @@ Ausgangslage; kein Alarm für Vergangenes, wie `PrintAlert.swift`). „Druck lä
 | `stall` | watch | warnung | Zustand `printing` und 15 min lang keine Änderung von `progress`, `currentLayer` und `reportedRemainingSeconds` |
 | `temperature` | watch | warnung | Zustand `printing`, Düse (aktive Düse und jede andere mit Ziel > 0) oder Bett mit Ziel > 0 weicht > 10 °C vom Ziel ab, ununterbrochen > 180 s. Erst gezählt, wenn der Heizer seit der letzten Zieländerung einmal im Band ±10 °C war (Aufheizen und Zielwechsel zählen nicht) |
 | `finished` | finished | info | Übergang aus laufendem Druck nach `complete` |
+| `camStill` | watch | warnung | Kamera-Wächter (18.4): Zustand `printing`, nach dem Anlauf, 10 min lang praktisch keine Bildänderung |
+| `camFailure` | failures | alarm | Kamera-Wächter (18.4): Struktur im Bettbereich sprunghaft gestiegen und Bild stark verändert, 3 Proben in Folge; bei sicherem Verdacht zusätzlich automatisch pausiert |
 | `report` | finished | info | Bericht nach einem fertigen Druck (25.4) |
 | `reportFailed` | failures | info | Bericht nach einem abgebrochenen oder fehlgeschlagenen Druck (25.4) |
 
@@ -1543,6 +1545,8 @@ von ‹t›“, wenn bekannt):
 | `stall` | „‹Drucker›: kein Fortschritt“ | „Seit 15 Minuten kein Fortschritt (‹42 %›, Schicht ‹l›). Düse verstopft oder Drucker hängt?“ |
 | `temperature` | „‹Drucker›: Temperatur weicht ab“ | „‹Düse T2 / Düse / Bett›: ‹198› °C statt ‹215› °C seit über 3 Minuten.“ |
 | `finished` | „‹Drucker›: Druck fertig“ | „Der Druck „‹Datei›“ ist fertig (‹1 h 5 min›). Teil entnehmen, sobald das Bett abgekühlt ist.“ |
+| `camStill` | „‹Drucker›: Kamerabild steht still“ | „Seit 10 Minuten bewegt sich im Kamerabild nichts, obwohl der Drucker druckt. Hängt der Drucker? Bitte nachsehen.“ |
+| `camFailure` | „‹Drucker›: Verdacht auf Fehldruck“ (pausiert: „… – pausiert“) | „Das Kamerabild hat sich über mehrere Minuten stark verändert – Fadensalat oder ein gelöstes Teil? Bitte das Foto prüfen.“ + „ Der Druck läuft weiter.“ bzw. „ Automatisch pausiert: in MakerSlice fortsetzen, wenn alles in Ordnung ist, sonst abbrechen.“ |
 | `report`, `reportFailed` | „‹Drucker›: ✅ Fertig: ‹Datei›“ (⛔ Abgebrochen, ⚠️ Fehler) | die übrigen Zeilen des Berichts (25.4) |
 
 Protokoll-Eintrag je Meldung (`alert` = `art`, Stufe alarm → `error`, warnung → `warning`, info → `info`, Quelle ‹Drucker›):
@@ -1551,13 +1555,14 @@ erreicht ist.
 
 ### 18.2 Einstellungen und Endpunkte
 
-`alerts.json` (0600): `{"groups": {"failures": true, "pauses": true, "watch": true, "finished": true}}` – alle an als
-Vorgabe.
+`alerts.json` (0600): `{"groups": {"failures": true, "pauses": true, "watch": true, "finished": true}, "camAutoPause": true}`
+– alle an als Vorgabe. `camAutoPause`: der Kamera-Wächter pausiert bei sicherem Verdacht selbst (18.4).
 
 | Methode und Pfad | Körper | Antwort |
 |---|---|---|
-| `GET /api/alerts` | – | 200 `{"groups": {…}, "spool": {"available": true, "text": "Meldungen gehen an netzpi (Telegram)."}, "sentLastHour": 2}` |
-| `PUT /api/alerts` | `{"groups": {"stall": false, …}}` (nur bekannte Schlüssel, Wahrheitswerte) | 200 wie GET |
+| `GET /api/alerts` | – | 200 `{"groups": {…}, "camAutoPause": true, "spool": {"available": true, "text": "Meldungen gehen an netzpi (Telegram)."}, "sentLastHour": 2}` |
+| `PUT /api/alerts` | `{"groups": {"watch": false, …}}` und/oder `{"camAutoPause": false}` (nur bekannte Schlüssel, Wahrheitswerte) | 200 wie GET |
+| `GET /api/printers/{id}/plateCheck` | – | 200 `{"warnings": ["Auf der Platte liegt vermutlich noch der letzte Druck – bitte Platte prüfen."]}` bzw. `{"warnings": []}` (18.4) |
 | `POST /api/alerts/test` | – | 200 `{"ok": true, "text": "Testmeldung an netzpi übergeben."}` – `stufe: info`, `art: "test"`, Titel „MakerSlice Web: Testmeldung“, Text „Wenn diese Nachricht in Telegram ankommt, funktionieren die Meldungen.“ (max. 3 je Stunde, sonst `429 rate_limited`) |
 
 `spool.text`: „Meldungen gehen an netzpi (Telegram).“ / „Der Meldungsordner von netzpi fehlt – Meldungen nur im
@@ -1586,6 +1591,38 @@ Protokoll.“
   Steuerzeichen außer `\n` entfernt), `bild` passt zum Namen und die Datei wurde geschrieben, Gesamtgröße ≤ 16 KB.
 - netzpi fragt alle 30 s ab, versucht 24 h lang und nimmt höchstens 30 Meldungen je Stunde und Quelle. Der Dienst
   liest den Ordner nie und enthält keinen Telegram-Code.
+
+### 18.4 Kamera-Wächter (`alerts/camwatch.py`, `alerts/camcheck.py`)
+
+Einfache Bildauswertung auf dem Pi, kein ML-Modell; Bilder verlassen das Heimnetz nur als Meldung über netzpi (18.3).
+Nur Drucker mit `camera: "snapshot"`; ohne Pillow (`importlib.util.find_spec("PIL")`, bzw. Kindprozess-Code 3) ganz aus.
+
+- **Proben**: während `printing` einmal pro Minute ein frisches Bild (`capture_picture`, die Kamera läuft dafür nur kurz,
+  15 s nach dem Abruf aus). Das JPEG geht über stdin an den Kindprozess `alerts/camcheck.py` (RSS-Grenze 64 MB, kein
+  Schreiben auf die SD-Karte); zurück kommt ein 96×72-Graubild (base64) mit `mean` (Helligkeit), `edge` und `edgeBed`
+  (mittlerer Gradient im ganzen Bild bzw. im unteren 2/3 = Bett). Vergleiche im Dienst selbst: Anteil der Pixel, die
+  sich um mehr als 16 Graustufen unterscheiden (eine kleine Belichtungsverschiebung herausgerechnet). Jede Probe steht mit
+  ihren Werten im Debug-Log (`makerslice.camwatch`) – die Schwellen sind erste Schätzungen.
+- **Anlauf**: bis Schicht 2 (ohne Schichtangabe: 10 min Druckzeit) wird nichts bewertet; `paused` ebenso nicht.
+- **Licht**: ändert sich die mittlere Helligkeit um mehr als 12 Graustufen, wird nicht verglichen; Vergleichsbild und
+  Grundwert beginnen neu (kein Alarm beim Licht ein-/ausschalten).
+- `camStill`: < 0,2 % geänderte Pixel von Probe zu Probe, 10 min lang (Lücke > 5 min → neu zählen). Einmal je
+  Stillstand.
+- `camFailure`: Grundwert = gleitender Mittelwert von `edgeBed` der normalen Proben (Gewicht 0,1; erst nach 3 Proben),
+  Vergleichsbild = normale Probe, alle 5 min erneuert. Verdacht: `edgeBed` ≥ 1,6 × Grundwert und ≥ 1,5 darüber und
+  ≥ 12 % des Bettbereichs gegenüber dem Vergleichsbild geändert – **3 Proben in Folge** → Meldung mit genau diesem Bild.
+  **Sicher**: in allen drei ≥ 2,5 × Grundwert und ≥ 25 % geändert → ist `camAutoPause` an, wird pausiert wie mit
+  „Pausieren“ (`hub.command`, daher kein `paused`-Alarm), höchstens einmal je Druck; Protokoll (`warning`) „Automatisch
+  pausiert: Kamera-Verdacht auf Fehldruck“ (scheitert es: `error` „Automatisches Pausieren fehlgeschlagen: …“). Die
+  Pause hängt nicht am Schalter der Gruppe.
+- **Platte vor dem Start** (`GET /api/printers/{id}/plateCheck`): nur für einen Drucker ohne laufenden Druck, wenn ein
+  Bild „nach dem Druck“ vorliegt. Dieses entsteht 15 s nach dem Ende (`complete`/`cancelled`/`error`) eines Drucks, der
+  über den Anlauf kam (beim U1 ist das Bett dann schon unten). Ist das frische Bild gleich hell (±12) und < 0,4 % anders →
+  Warnung. Gibt es ein Bild der leeren Platte und unterschied sich der letzte Druck davon um < 1 %, wird nicht gewarnt
+  (die Kamera kann es nicht unterscheiden). „Leere Platte“ = das Bild dieser Prüfung, wenn binnen 15 min ein Druck
+  startet und `complete` endet. Beide Bilder (je ≤ 10 KB, nur Graubild) in `camref.json` (0600). Die Oberfläche zeigt
+  die Warnung in „Platte noch belegt?“ mit „Nicht drucken“ / „Trotzdem drucken“ (Datei senden, Bibliothek, Druckerdatei
+  starten); keine Antwort binnen 12 s → keine Warnung.
 
 ## 19. 3D-Vorschau „So wird es fertig“
 

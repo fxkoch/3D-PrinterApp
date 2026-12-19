@@ -2,7 +2,7 @@
 
 Each runs as `python3 -I -B -c <bootstrap> <module> <args…>`: isolated mode keeps the working directory and
 PYTHONPATH out of sys.path (so `-m` cannot find the package); the fixed bootstrap only adds the server folder.
-Arguments are paths, never data. At most one child per kind at a time, a time limit, and each child watches its own
+Arguments are paths, never data (a camera picture goes in over stdin). At most one child per kind at a time, a time limit, and each child watches its own
 peak RSS with `rss_guard()` (exit code 71)."""
 from __future__ import annotations
 
@@ -48,15 +48,17 @@ def rss_guard(limit_mb: int) -> None:
         os._exit(RSS_EXIT)
 
 
-async def run(kind: str, module: str, args: list[str], *, timeout: float = 600.0) -> str:
-    """Runs makerslice_web.<module> with args; returns its stdout (≤ 64 KB). Raises ChildError with stderr's last line."""
+async def run(kind: str, module: str, args: list[str], *, timeout: float = 600.0, stdin: bytes | None = None) -> str:
+    """Runs makerslice_web.<module> with args (and `stdin` as its input); returns its stdout (≤ 64 KB). Raises
+    ChildError with stderr's last line."""
     lock = _locks.setdefault(kind, asyncio.Lock())
     async with lock:
         proc = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-B", "-c", BOOTSTRAP, str(SERVER_DIR), f"makerslice_web.{module}", *args,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
-            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+            out, err = await asyncio.wait_for(proc.communicate(stdin), timeout)
         except BaseException as e:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()

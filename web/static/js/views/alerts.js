@@ -36,6 +36,19 @@ async function setGroup(id, on) {
   E.saving.delete(id); changed();
 }
 
+// Kamera-Wächter (API.md 18.4): pause by itself when the camera is quite sure the print failed
+async function setAutoPause(on) {
+  const cfg = config();
+  if (!cfg) return;
+  E.saving.add('camAutoPause');
+  setResource('alerts', { ...cfg, camAutoPause: on });
+  try { setResource('alerts', await put('/api/alerts', { camAutoPause: on })); } catch (err) {
+    setResource('alerts', cfg);
+    ui.showError('Sichern fehlgeschlagen', err.message);
+  }
+  E.saving.delete('camAutoPause'); changed();
+}
+
 async function sendTest() {
   E.testing = true; E.test = null; changed();
   try {
@@ -66,6 +79,13 @@ export function alertsView({ back }) {
       ui.group({ header: 'Melden bei' }, ...groups().map((g) => h('label', { class: 'row tall', 'data-key': g.id },
         h('span', { class: 'grow' }, h('span', { class: 't-body' }, g.name), g.detail && h('span', { class: 'row-sub' }, g.detail)),
         ui.toggle({ checked: cfg.groups?.[g.id] !== false, disabled: E.saving.has(g.id), label: g.name, onChange: (v) => setGroup(g.id, v) })))),
+      cfg.camAutoPause != null && ui.group({ header: 'Kamera-Wächter',
+        footer: 'Die Kamera wird während eines Drucks einmal pro Minute geprüft. Steht das Bild still oder sieht es nach Fadensalat '
+          + 'aus, kommt eine Meldung mit Foto. Vor dem Start warnt MakerSlice, wenn der letzte Druck noch auf der Platte zu liegen scheint.' },
+      h('label', { class: 'row tall', 'data-key': 'camAutoPause' },
+        h('span', { class: 'grow' }, h('span', { class: 't-body' }, 'Bei sicherem Verdacht pausieren'),
+          h('span', { class: 'row-sub' }, 'Höchstens einmal je Druck; danach in MakerSlice fortsetzen oder abbrechen')),
+        ui.toggle({ checked: cfg.camAutoPause, disabled: E.saving.has('camAutoPause'), label: 'Bei sicherem Verdacht pausieren', onChange: setAutoPause }))),
       ui.group({ header: 'Zustand', footer: 'Alle Meldungen stehen auch im Protokoll (mit Glocke).' },
         h('div', { class: 'row multiline' }, h('div', { class: 'result-line' },
           icon(spool.available ? 'check-circle-fill' : 'warn-fill', spool.available ? 'c-green' : 'c-orange'),

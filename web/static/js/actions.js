@@ -64,15 +64,26 @@ export async function confirmHeatersOff(printer) {
   if (ok) await command(printer, { command: 'heatersOff', confirm: true });
 }
 
+// Kamera-Wächter (API.md 18.4): does the camera still see the last print on the plate? Idle printers with a snapshot
+// camera only; no answer within 12 s or an error is no warning.
+export function plateCheck(printer) {
+  const st = store.states[printer.id];
+  if (!store.session.features?.alerts || st?.capabilities?.camera !== 'snapshot' || !st?.online || st?.status?.isActive) return Promise.resolve([]);
+  return Promise.race([get(`/api/printers/${printer.id}/plateCheck`).then((r) => r?.warnings ?? [], () => []),
+    new Promise((ok) => setTimeout(() => ok([]), 12000))]);
+}
+
 export async function confirmStartFile(printer, file) {
   // Objects on top of each other (glow lettering arranged onto one spot, 2026-12-12): stop before heating up.
   let warn = [], cal = [], r = null;
+  const plateAsk = plateCheck(printer);
   // „Stromgünstig“ (API.md 24.1) asked at the same time: start and end for the default finish (the next 7:30 …)
   const previewAsk = post(`/api/printers/${printer.id}/startPlan/preview`, { path: file.path }).catch(() => null);
   try {
     r = await get(`/api/printers/${printer.id}/files/check?path=${encodeURIComponent(file.path)}`);
     warn = r.objectWarnings ?? []; cal = [...(r.calibrationWarnings ?? []), ...(r.preflightWarnings ?? [])];   // + Vorab-Check
   } catch { /* no check */ }
+  const plate = await plateAsk;
   // Spool per head of the file (U1): same material, the file's own head preselected.
   const headMap = [0, 1, 2, 3];
   const loaded = store.states[printer.id]?.status?.filaments ?? [];
@@ -84,11 +95,11 @@ export async function confirmStartFile(printer, file) {
     : [];
   for (const c of choices) if (!c.opts.includes(c.i)) headMap[c.i] = c.opts[0];
   const pickable = choices.some((c) => c.opts.length > 1);
-  if (warn.length || cal.length) {
+  if (warn.length || cal.length || plate.length) {
     const go = await ui.alertDialog({
-      title: warn.length ? 'Objekte liegen übereinander' : 'Vor dem Druck prüfen',
+      title: warn.length ? 'Objekte liegen übereinander' : plate.length ? 'Platte noch belegt?' : 'Vor dem Druck prüfen',
       build: () => h('div', { class: 'stack-s' }, warn.map((w) => h('p', { class: 't-footnote c-red' }, w)),
-        cal.map((w) => h('p', { class: 't-footnote c-orange' }, w))),
+        plate.map((w) => h('p', { class: 't-footnote c-red' }, w)), cal.map((w) => h('p', { class: 't-footnote c-orange' }, w))),
       buttons: [{ label: 'Nicht drucken', value: false, cancel: true, primary: true }, { label: 'Trotzdem drucken', value: true, destructive: true }],
     });
     if (!go) return;
