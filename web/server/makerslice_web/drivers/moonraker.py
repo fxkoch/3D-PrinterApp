@@ -23,7 +23,7 @@ from .base import (NOT_READABLE, Driver, Event, GcodeTooLarge, GcodeUnavailable,
 log = logging.getLogger("makerslice.moonraker")
 
 WAKE_INTERVAL = 5.0
-FRAME_INTERVAL = 1.0
+FRAME_INTERVAL = 0.2        # ≈ 5 pictures a second while watched (the U1 writes about that many; 1/s felt jerky)
 WEB_PORT = 80               # the printer's web frontend (relative webcam URLs); tests point it at a fake
 
 

@@ -1,6 +1,6 @@
 // Live view (DESIGN.md 3.3), full-screen cover: camera (API.md 8), current step, controls, speed panel, details.
-// The camera asks for the next picture only after the previous one arrived (at most one per second) and only while the
-// view is open and the page is visible.
+// The camera asks for the next picture only after the previous one arrived (at most five per second, FRAME_MS) and only
+// while the view is open and the page is visible.
 
 import { h, icon, morph } from '../dom.js';
 import * as ui from '../ui.js';
@@ -10,6 +10,7 @@ import { controls, busyLine, speedContent, speedLabel } from './detail.js';
 
 const STEPS = ['Vorbereiten', 'Aufheizen', 'Drucken', 'Abschluss', 'Fertig'];
 const NO_PICTURE_AFTER = 10_000;
+const FRAME_MS = 200;
 const FLV_PLAYABLE = (() => {
   try { return document.createElement('video').canPlayType('video/x-flv') !== ''; } catch { return false; }
 })();
@@ -107,7 +108,7 @@ class Camera {
         this.failed = true;
       }
       this.paint();
-      const wait = Math.max(0, 1000 - (Date.now() - t0)) + (this.failed ? 2000 : 0);
+      const wait = Math.max(0, FRAME_MS - (Date.now() - t0)) + (this.failed ? 2000 : 0);
       await this.sleep(wait);
     }
   }

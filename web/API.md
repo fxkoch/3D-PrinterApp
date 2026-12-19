@@ -643,11 +643,11 @@ Kommt ein 3MF mit mehreren Platten ohne `plate` an, antwortet der Server `409 pl
 | `GET /api/printers/{id}/camera.jpg` | 200 `image/jpeg` (neuestes Bild), Köpfe `ETag: "<nr>"`, `X-Frame-Time: <unix>`; 304 bei `If-None-Match` mit derselben Nummer; 204, solange noch kein Bild da ist (bis 10 s nach dem ersten Abruf); `503 camera_unavailable` danach oder bei Fehler; `409 unsupported` ohne Schnappschuss-Kamera |
 | `GET /api/printers/{id}/camera.flv` | nur `camera: "flv"` (Kobra S1): leitet den FLV-Strom des Druckers durch (`video/x-flv`), höchstens ein Zuschauer je Drucker (`409 unsupported` „Die Kamera wird schon angezeigt.“). Die Oberfläche zeigt ihn, wenn der Browser es kann, sonst „Die Kobra-Kamera lässt sich in diesem Browser nicht abspielen.“ |
 
-- Die Oberfläche fragt das nächste Bild erst an, wenn das vorige geladen ist, frühestens 1 s danach (natürliche Bremse über
-  langsame Relays), und nur solange die Live-Ansicht sichtbar ist (`visibilitychange`).
+- Die Oberfläche fragt das nächste Bild erst an, wenn das vorige geladen ist, frühestens 0,2 s danach (≈ 5 Bilder/s;
+  natürliche Bremse über langsame Relays; unverändert → 304), und nur solange die Live-Ansicht sichtbar ist (`visibilitychange`).
 - Der Server holt Bilder nur auf Abruf: U1 (Moonraker) – solange in den letzten 15 s ein Abruf kam, alle 5 s
   `camera.start_monitor` über den Moonraker-**WebSocket** (`{"domain":"lan","interval":0}`), Bild per GET
-  `/server/files/camera/monitor.jpg` (höchstens eines je Sekunde, ein Abruf gleichzeitig); andere Moonraker-Drucker:
+  `/server/files/camera/monitor.jpg` (höchstens 5 je Sekunde, ein Abruf gleichzeitig); andere Moonraker-Drucker:
   `snapshot_url` aus `/server/webcams/list`. Bambu: TLS-Verbindung auf 6000 (80-Byte-Anmeldung, 16-Byte-Kopf + JPEG) offen,
   solange abgerufen wird, 15 s danach getrennt.
 - Je Drucker liegt **nur das neueste Bild** im Speicher (höchstens 2 MB, größere werden verworfen).
