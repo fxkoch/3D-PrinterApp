@@ -147,22 +147,38 @@ class FakeKobraS1Test(unittest.IsolatedAsyncioTestCase):
         j = s.to_json()
         self.assertEqual(len(j["tools"]), 1, "empty extruder1-3 are no heads")
         self.assertEqual(j["activeTool"], 0)
-        for key in ("ace", "purifier", "filamentBox", "defect", "lightOn", "replenish"):
+        for key in ("ace", "purifier", "filamentBox", "defect", "replenish"):
             self.assertIsNone(j[key], key)
         self.assertEqual(j["filaments"], [])
         self.assertEqual(j["klippyState"], "ready")
+        self.assertIs(j["lightOn"], True, "the chamber_light power device")
         caps = self.d.capabilities(s)
-        self.assertFalse(caps["light"])
+        self.assertTrue(caps["light"])
         self.assertEqual(caps["filament"], {"extrude": True, "aceLoad": False, "aceDry": False})
         self.assertFalse(caps["autoCalibrate"])
         self.assertEqual(caps["calibrationSteps"], [], "the steps are U1 macros")
 
-    async def test_light_is_refused_without_the_u1_led(self):
+    async def test_light_is_the_chamber_light_power_device(self):
         await self.d.status()
-        from makerslice_web.errors import UnsupportedError
-        with self.assertRaises(UnsupportedError):
-            await self.d.set_light(True)
-        self.assertFalse(any("SET_LED" in x for x in self.fake.scripts))
+        await self.d.set_light(False)
+        self.assertEqual(self.fake.light, "off")
+        self.assertIs((await self.d.status()).lightOn, False)
+        await self.d.set_light(True)
+        self.assertEqual(self.fake.calls[-1], "light:on")
+        self.assertFalse(any("SET_LED" in x for x in self.fake.scripts), "no U1 LED")
+        self.fake.light = "off"                # set at the touch screen: not polled, the last set state stays
+        self.assertIs((await self.d.status()).lightOn, True)
+
+    async def test_finished_print_booked_as_cancelled_is_completed(self):
+        self.fake.history = [{"filename": "Platte.gcode", "status": "cancelled", "start_time": 1.0, "end_time": 2.0},
+                             {"filename": "Turm.gcode", "status": "cancelled", "start_time": 0.5, "end_time": 0.8}]
+        self.fake.state, self.fake.filename = "complete", "Platte.gcode"
+        await self.d.status()
+        jobs = await self.d.history()
+        self.assertEqual([j["status"] for j in jobs], ["completed", "cancelled"], "only the newest follows print_stats")
+        self.fake.state = "cancelled"
+        await self.d.status()
+        self.assertEqual((await self.d.history())[0]["status"], "cancelled")
 
     async def test_relative_snapshot_url_goes_to_the_web_port(self):
         from makerslice_web.drivers import moonraker

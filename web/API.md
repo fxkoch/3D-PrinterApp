@@ -245,8 +245,12 @@ Mit `id` und ohne `apiKey` nimmt der Test das gespeicherte Geheimnis dieses Druc
 **Kobra S1 mit Rinkhals (Art `moonraker`, seit 2026-12-19).** Die Community-Firmware Rinkhals bringt Moonraker auf Port
 7125 vor Anycubics Klipper-Nachbau GoKlipper. Unterschiede zum U1, die der Treiber berücksichtigt: GoKlipper antwortet
 auf unbekannte Objekte mit `{}` statt sie wegzulassen – leere Objekte gelten als nicht vorhanden (ein Kopf, kein ACE,
-keine Haube, keine Kamera-KI, `lightOn: null`). Das Licht des S1 ist kein Klipper-Objekt: `light` ist `false`, es lässt
-sich nur in der Art `anycubicLAN` (LAN-Modus) schalten. Kamera: der relative `snapshot_url` aus `/server/webcams/list`
+keine Haube, keine Kamera-KI). Das Licht des S1 ist kein Klipper-Objekt, sondern das Moonraker-Power-Gerät
+`chamber_light`: ein Gerät mit „light“ im Namen wird beim ersten Status einmal gesucht, `light` ist dann `true` und
+`lightOn` der zuletzt gesetzte Zustand (die Geräteliste wird nicht abgefragt; am Touchscreen Geschaltetes sieht
+MakerSlice nicht). Verlauf: GoKlipper bucht durchgelaufene Drucke als `cancelled`; der neueste Auftrag folgt
+`print_stats` („complete“ mit gleichem Dateinamen), ältere zählen als `completed`, wenn MakerSlice „Druck fertig“ für
+die Datei höchstens 10 Minuten vor oder nach dem Ende protokolliert hat. Kamera: der relative `snapshot_url` aus `/server/webcams/list`
 (`/webcam/?action=snapshot`) wird gegen Port 80 des Druckers aufgelöst, nicht gegen Moonraker; ohne Webcam-Eintrag
 bleibt `monitor.jpg` (U1). Die Dateien aus Anycubic Slicer Next tragen nur `filament_weight_total` – das zählt als Kopf 1
 (eine Spule): Rollen-Füllstand, Düsenverschleiß, Materialkosten und Bericht wie beim U1 mit einem Kopf; das Material

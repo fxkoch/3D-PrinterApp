@@ -38,6 +38,7 @@ class FakeMoonraker:
         self.web_runner: web.AppRunner | None = None
         self.web_port = 0                    # s1: the printer's web frontend (camera snapshots)
         self.snapshots = 0
+        self.light = "on"                    # s1: what the chamber_light power device reports
 
     def app(self) -> web.Application:
         app = web.Application(client_max_size=1024 * 1024)
@@ -56,8 +57,23 @@ class FakeMoonraker:
         r.add_get("/server/files/gcodes/{name:.+}", self.download)
         r.add_get("/server/files/metadata", self.metadata)
         r.add_get("/server/history/list", self.history_list)
+        r.add_get("/machine/device_power/devices", self.power_devices)
+        r.add_post("/machine/device_power/device", self.power_device)
         r.add_get("/websocket", self.websocket)
         return app
+
+    async def power_devices(self, request: web.Request) -> web.Response:
+        # Rinkhals on the S1: the chamber light is a shell power device (its reported status is only what was last set)
+        devices = [{"device": "chamber_light", "status": self.light, "locked_while_printing": False, "type": "shell"}] \
+            if self.flavor == "s1" else []
+        return web.json_response({"result": {"devices": devices}})
+
+    async def power_device(self, request: web.Request) -> web.Response:
+        if self.flavor != "s1" or request.query.get("device") != "chamber_light" or request.query.get("action") not in ("on", "off"):
+            return web.json_response({"error": {"code": 404, "message": "No such device"}}, status=404)
+        self.light = request.query["action"]
+        self.calls.append(f"light:{self.light}")
+        return web.json_response({"result": {"chamber_light": self.light}})
 
     async def metadata(self, request: web.Request) -> web.Response:
         info = self.uploads.get(request.query.get("filename", ""))

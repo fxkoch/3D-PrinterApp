@@ -51,6 +51,11 @@ class MoonrakerDriver(Driver):
         self.firmware: str | None = None
         self._console_seen = 0.0
         self._snapshot_url: str | None = None
+        # A light that is a Moonraker power device (Rinkhals on the Kobra S1: "chamber_light"): looked up once, then its
+        # state is what was last set – the device list is not polled (GoKlipper printers are asked as little as possible)
+        self._light_device: str | None = None
+        self._light_looked = False
+        self._light_on: bool | None = None
 
     def _headers(self) -> dict:
         return {"X-Api-Key": self.conn.secret} if self.conn.secret else {}
@@ -97,8 +102,26 @@ class MoonrakerDriver(Driver):
             except PrinterError:
                 self.firmware = ""
         s.firmware = self.firmware or None
+        if s.lightOn is None:
+            await self._find_light()
+            if self._light_device:
+                s.lightOn = self._light_on
         self.last_status = s
         return s
+
+    async def _find_light(self) -> None:
+        if self._light_looked:
+            return
+        try:
+            devices = ((await self._get("/machine/device_power/devices")).get("result") or {}).get("devices") or []
+        except PrinterError:
+            devices = []          # no power component: no such light (asked again after a reconnect)
+        self._light_looked = True
+        for d in devices:
+            if isinstance(d, dict) and isinstance(d.get("device"), str) and "light" in d["device"].lower():
+                self._light_device = d["device"]
+                self._light_on = d.get("status") == "on"
+                return
 
     # --- commands ----------------------------------------------------------------------------------------------------
     # Moonraker answers when the printer's macro is done: the U1's RESUME reheats, reloads from the ACE and purges
@@ -133,13 +156,20 @@ class MoonrakerDriver(Driver):
         await self.run_gcode(f"M104 T{tool} S{t}")
 
     def has_light(self, status: PrinterStatus | None) -> bool:
-        # Only the U1's cavity LED (reported with color_data); the Kobra S1's light is no Klipper object.
+        # The U1's cavity LED (reported with color_data), or a power device named "…light" (the Kobra S1 on Rinkhals)
         return status is not None and status.lightOn is not None
 
     async def set_light(self, on: bool) -> None:
-        # Klipper has no standard light object; the U1 exposes its cavity LED.
         if self.last_status is not None and not self.has_light(self.last_status):
             raise UnsupportedError("Dieser Drucker meldet kein Licht, das sich schalten lässt.")
+        if self._light_device:
+            await self._post("/machine/device_power/device?device=" + quote(self._light_device, safe="")
+                             + "&action=" + ("on" if on else "off"))
+            self._light_on = on
+            if self.last_status is not None:
+                self.last_status.lightOn = on
+            return
+        # Klipper has no standard light object; the U1 exposes its cavity LED.
         await self.run_gcode("SET_LED LED=cavity_led WHITE=1" if on else "SET_LED LED=cavity_led WHITE=0")
 
     async def set_speed_percent(self, percent: int) -> None:
@@ -277,6 +307,12 @@ class MoonrakerDriver(Driver):
                         "layers": num(meta.get("layer_count")) if meta else None,
                         # which slice it was (library marks: same file name, other version?)
                         "estimate": num(meta.get("estimated_time")) if meta else None})
+        # GoKlipper (Kobra S1 on Rinkhals) books a print that ran to its end as "cancelled" while print_stats says
+        # "complete" (2026-12-19, calibration plate): the newest job follows print_stats
+        s = self.last_status
+        if out and s is not None and s.state == "complete" and out[0]["status"] == "cancelled" \
+                and s.fileName and out[0]["file"].rsplit("/", 1)[-1] == s.fileName.rsplit("/", 1)[-1]:
+            out[0]["status"] = "completed"
         return out
 
     async def object_lines(self, path: str, limit: int = 8 * 1024 * 1024) -> list[str]:

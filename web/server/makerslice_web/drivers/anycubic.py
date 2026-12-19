@@ -200,7 +200,7 @@ class AnycubicDriver(Driver):
         if topic.endswith("/response"):
             mid = o.get("msgid")
             code = int(num(o.get("code")) if num(o.get("code")) is not None else -1)
-            if code not in (0, 200):
+            if code not in (-1, 0, 200):     # -1: a bare {"msgid"} receipt – no news (380 warnings in one print)
                 self.log("warning", "Antwort des Druckers: " + payload[:600].decode("utf-8", "replace"))
             f = self._waiters.pop(mid, None) if isinstance(mid, str) else None
             if f is not None and not f.done():

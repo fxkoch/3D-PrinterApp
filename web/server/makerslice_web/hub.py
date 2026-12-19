@@ -2630,12 +2630,17 @@ class PrinterHub:
         except PrinterError as e:
             raise e.api() from None
         log_entries = self.eventlog.query(printer=pid, min_level="warning", limit=500)
+        finished = [(e.get("time") or 0, e["message"][len("Druck fertig: "):])
+                    for e in self.eventlog.query(printer=pid, limit=2000) if e["message"].startswith("Druck fertig: ")]
         for j in jobs:
             end = j.get("end") or 0
+            if j["status"] == "cancelled" and end and any(
+                    abs(t - end) <= 600 and name == j["file"].rsplit("/", 1)[-1] for t, name in finished):
+                j["status"] = "completed"     # MakerSlice saw it finish; GoKlipper's history says "cancelled"
             if j["status"] in ("cancelled", "error", "klippy_shutdown", "klippy_disconnect", "interrupted") and end:
                 j["reasons"] = [e["message"] for e in reversed(log_entries)
                                 if end - 240 <= (e.get("time") or 0) <= end + 60
-                                and not e["message"].startswith("Meldung an netzpi")][-5:]
+                                and not e["message"].startswith(("Meldung an netzpi", 'Antwort des Druckers: {"msgid"'))][-5:]
             else:
                 j["reasons"] = []
             # „Gut geworden“ (Vorab-Check, API.md 21.3): this very job, and only finished ones with their G-code (this
