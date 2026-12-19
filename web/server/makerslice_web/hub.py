@@ -40,6 +40,9 @@ from .vault import Vault
 log = logging.getLogger("makerslice.hub")
 
 FAST_POLL, SLOW_POLL = 2.0, 30.0
+# Kobra S1 on Rinkhals: GoKlipper's webhooks block under frequent queries and the toolhead MCU then shuts down
+# ("Missed scheduling…", Rinkhals issue #111) – never ask it more often than every 5 s.
+GOKLIPPER_POLL = 5.0
 POLL_TIMEOUT = 20.0
 
 
@@ -190,6 +193,8 @@ class Runtime:
                 log.exception("Abfrage %s fehlgeschlagen", self.conn.name)
             self.wake.clear()
             interval = FAST_POLL if self.hub.watchers() else SLOW_POLL
+            if self.conn.model == "kobraS1" and self.conn.kind == "moonraker":
+                interval = max(interval, GOKLIPPER_POLL)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.wake.wait(), interval)
 
