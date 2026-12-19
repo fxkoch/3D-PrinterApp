@@ -16,9 +16,9 @@ from .errors import invalid
 from .outbound import Outbound
 from .vault import Vault
 
-# Order matters: later parts use earlier ones (cloud → library, share → preview, alerts → hub/eventlog).
+# Order matters: later parts use earlier ones (cloud → library, share → preview, alerts → hub/eventlog, shop → library).
 # "users" first: its middleware decides owner / member / no access before anything else runs.
-FEATURES = ("users", "discover", "library", "cloud", "calibration", "preview", "share", "alerts", "guest")
+FEATURES = ("users", "discover", "library", "cloud", "calibration", "preview", "share", "alerts", "guest", "shop")
 
 OUTBOUND = web.AppKey("outbound", Outbound)
 VAULT = web.AppKey("vault", Vault)

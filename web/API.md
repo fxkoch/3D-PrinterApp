@@ -13,7 +13,7 @@ Dateibesitz für die parallele Umsetzung (13.2). Wo 0.2 eine Regel aus 1–12 ä
 | Punkt | Regel |
 |---|---|
 | Adresse | `https://netzpi.taild99820.ts.net/` über `tailscale serve --bg --https=443 http://127.0.0.1:8095` (nur Tailnet, **nie Funnel**). Der Dienst lauscht nur auf `127.0.0.1:8095`. Ab 0.2 zusätzlich der getrennte, nur lesende Zuschauer-Listener `127.0.0.1:8096`, öffentlich über Funnel `https://netzpi.taild99820.ts.net:8443/live/<token>/` – **nur solange eine Freigabe aktiv ist** (17). Der Hub (8095/443) bleibt immer nur im Tailnet. |
-| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/static/v/<Version>/…` (dieselben Dateien, siehe Caching), `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. Ab 0.2 zusätzlich `/static/live/preview3d.js` und `/static/live/three.module.min.js` (feste Zuordnung auf `web/live/preview3d.js` bzw. `web/live/vendor/three.module.min.js`, 19.6). |
+| Pfade | Oberfläche: `/` (index.html), `/static/…`, `/static/v/<Version>/…` (dieselben Dateien, siehe Caching), `/manifest.webmanifest`, `/apple-touch-icon.png`, `/favicon.ico`. API: `/api/…`. Gesundheit: `/healthz`. Alles andere → 404. Ab 0.2 zusätzlich `/static/live/preview3d.js` und `/static/live/three.module.min.js` (feste Zuordnung auf `web/live/preview3d.js` bzw. `web/live/vendor/three.module.min.js`, 19.6). Testshop: `/shop/` (27.5). |
 | Format | Anfragen und Antworten `application/json; charset=utf-8`, außer Upload-Körper, Kamerabild, Text-Export und SSE. |
 | Zeit | Zeitpunkte als Unix-Sekunden (`float`), Dauern in Sekunden, Temperaturen in °C, Fortschritt `0…1`, Prozentwerte `0…100`. |
 | Unbekannt | Felder sind immer vorhanden; unbekannte Werte sind `null` (nicht weggelassen). |
@@ -837,7 +837,7 @@ Backend in einen neuen Abschnitt „21. Festlegungen bei der Umsetzung (0.2)“ 
 | Regel | Wert |
 |---|---|
 | Wer | nur `outbound.py` (eine Sitzung, `trust_env=False`, TLS-Prüfung an, keine Cookies gespeichert) |
-| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1; CO₂ des Stromnetzes, 25.3), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3), `api.tibber.com` (Tibber-Preise, 26) |
+| API-Hosts (fest) | `makerworld.com`, `api.bambulab.com`, `bambulab.com`, `api.printables.com`, `files.printables.com`, `api.github.com`, `api.energy-charts.info` (Börsenstrompreise, 23.1; CO₂ des Stromnetzes, 25.3), `api-e.ecoflow.com` (EcoFlow-Speicher, 24.3), `api.tibber.com` (Tibber-Preise, 26), `api-m.sandbox.paypal.com` (Testshop, 27; `api-m.paypal.com` erlaubt, aber noch unbenutzt) |
 | Bild-Hosts (fest, 14.4) | `makerworld.bblmw.com`, `public-cdn.bblmw.com`, `media.printables.com` |
 | Signierte Download-Links (MakerWorld-Datei, GitHub-Artefakt) | jeder `https`-Host, **ohne** Authorization/Cookie, nur wenn alle aufgelösten Adressen öffentlich sind (nicht privat, Loopback, Link-Local, Tailnet 100.64/10, Pi-eigene) |
 | Weiterleitungen | API-Aufrufe `allow_redirects=False`; Downloads folgen höchstens 5 Weiterleitungen selbst und schicken dabei nie Zugangsdaten mit |
@@ -899,7 +899,7 @@ keine Daten über die Kommandozeile).
 | `MAKERSLICE_SPOOL_DIR` | `--spool-dir` | `/var/spool/netzpi-meldungen` |
 | `MAKERSLICE_FUNNEL_STATE` | `--funnel-state` | `/run/makerslice-funnel/state` (vom Root-Helfer geschrieben, 17.4) |
 | `MAKERSLICE_CLOUD_REPO` | `--cloud-repo` | `fxkoch/3D-PrinterApp` (Vorgabe beim ersten Einrichten) |
-| – | `--test-endpoints <json>` | **nur mit `--dev-user`**: Basis-URLs für Fake-GitHub, Fake-MakerWorld, Fake-Printables, Fake-Bambu-API (Tests), z. B. `{"github": "http://127.0.0.1:28700"}`; im Betrieb ohne Wirkung |
+| – | `--test-endpoints <json>` | **nur mit `--dev-user`**: Basis-URLs für Fake-GitHub, Fake-MakerWorld, Fake-Printables, Fake-Bambu-API, Fake-PayPal (`paypal`, 27) (Tests), z. B. `{"github": "http://127.0.0.1:28700"}`; im Betrieb ohne Wirkung |
 
 Abgeleitet: `library_dir = state_dir/library`, `live_dir = WEB_DIR/live`, `funnel_wanted = state_dir/funnel/wanted`.
 
@@ -2548,3 +2548,189 @@ Wunsch vom 17.12.2026: „Wo kann ich Tibber jetzt hinterlegen?“ → Einstellu
   Viertelstunden- und Stundenantworten; die Kette Tibber → Formel → fester Preis in Preiszeile, Startvorschau, Bericht
   und Kostenbuch; der Schlüssel in keiner Antwort, keiner Datei außer dem Tresor und keinem Journal; Abrufplan und
   Pausen nach Fehlern; die Preisdatei ohne Schlüssel.
+
+## 27. Testshop (`shop/`)
+
+Ziel: eigene Designs (Fidget-Gyros, Anhänger) verkaufen – Kunden wählen Produkte, legen sie in den Warenkorb und zahlen
+mit PayPal. **Stufe 1 ist ein Testshop**: nur PayPal-**Sandbox**, kein echtes Geld, keine Mehrwertsteuer, keine
+Rechtstexte. Preise und Versand rechnet der Server selbst aus.
+
+Module: `shop/store.py` (Produkte, Bestellungen, Analyse der Platte), `shop/pricing.py` (Preis und Versand, reine
+Funktionen), `shop/paypal.py` (Token, Bestellung, Zahlung), `shop/routes.py` (Verwaltung, nur Besitzer),
+`shop/public.py` (Kundenseite und ihre API). `public.py` kennt weder Rollen noch den Besitzer – die Kundenseite kann
+später auf einen eigenen öffentlichen Listener umziehen (wie `guest/server.py`). **Bis dahin liefert der Hub sie aus,
+also nur im Tailnet**; jede Anfrage braucht wie überall einen freigeschalteten Login (1.1, `users.py`).
+
+### 27.1 Produkte (`shop.json`)
+
+Im Zustandsordner (0600, atomar). Ein Produkt ist eine Platte aus der Bibliothek: ein G-Code (`kind` `gcode`) oder
+eine geslicte Platte eines 3MF-Projekts (`slicedProject`, Feld `plate`, ohne Angabe die erste geslicte).
+
+```json
+{"id": "p…16 hex", "itemId": "l…", "name": "Kugel-Gyro", "description": "…", "pieces": null, "price": null,
+ "visible": true, "createdAt": 1797600000,
+ "analysis": {"v": 1, "plate": null, "seconds": 4805, "model": "Snapmaker U1", "grams": [12.34],
+              "materials": ["PLA", "PETG"], "pieces": 4, "kinds": [{"name": "Gyro", "count": 4}]}}
+```
+
+- `analysis` wird **einmal beim Anlegen** gelesen (im Thread; bei 3MF wird die Platte kurz nach `cache/shop/`
+  kopiert und gleich wieder gelöscht): Druckzeit (Slicer-Schätzung), Gramm und Material je Kopf
+  (`spools.needs_from_header`, `materials_from_header`) und die Stücke auf der Platte (`gcodecheck.pieces` aus
+  `EXCLUDE_OBJECT_DEFINE`: Schriften/Einlagen auf einem Körper gehören zu ihm, Prime-Tower und Windschutz zählen nicht;
+  Arten nach `partcosts.kind_name`, nummerierte Kopien sind eine Art). Ohne Objektdefinitionen ist `pieces` `null`
+  (dann 1, der Besitzer trägt es ein).
+- `pieces` (1–500, `null` = erkannt) und `price` (Cent, `null` = automatisch) setzt der Besitzer.
+- Liegen mehrere Arten auf der Platte, gilt der Preis je Stück im Schnitt (die Seite sagt das dazu).
+
+**Endpunkte (nur Besitzer, `users.OWNER_ONLY`):**
+
+| Methode | Pfad | |
+|---|---|---|
+| `GET` | `/api/shop/products` | `{"products": [Produkt], "constants": {"factor", "paypalPercent", "minPrice", "shipping"}}` |
+| `POST` | `/api/shop/products` | `{"itemId", "plate"?, "name"?, "description"?, "pieces"?, "price"?, "visible"?}` → `201` Produkt. Nur `gcode`/`slicedProject` (sonst `400`), unbekannter Eintrag `404`, nicht geslicte Platte `400` (Feld `plate`) |
+| `PATCH` | `/api/shop/products/{id}` | `{"name"?, "description"?, "pieces"?, "price"?, "visible"?}`; `null` bei `pieces`/`price` = wieder erkannt/automatisch. Preis 0,50–1000 € |
+| `DELETE` | `/api/shop/products/{id}` | `204`; die Datei bleibt in der Bibliothek |
+
+Produkt in der Antwort: `{"id", "itemId", "plate", "itemName", "name", "description", "pieces", "piecesGuess",
+"piecesSet", "kinds", "price" (eigener Preis oder `null`), "visible", "costPerPiece", "suggestedPrice",
+"effectivePrice", "gramsPerPiece", "seconds", "problem", "orderable", "thumbnail"}` (Euro). `problem` (deutsch) macht
+ein Produkt unbestellbar: Datei nicht mehr in der Bibliothek, Gewicht unbekannt, kein Preis (Zeit oder Material
+unbekannt und kein eigener Preis). `thumbnail` = `/api/shop/public/products/{id}/image`.
+
+### 27.2 Preise und Versand (`shop/pricing.py`)
+
+Alles intern in ganzen Cent, damit die Summe der Zeilen genau der Betrag ist, den PayPal prüft.
+
+- **Kosten je Stück** = `costs.estimate(...)["selbstkostenPerPart"]` (bei 1 Stück `"selbstkosten"`): Material +
+  Strom + Maschine + 10 % Ausschuss + Arbeit (5.6). Material € = Σ Gramm je Kopf × `spools.default_price(Material)`
+  / 1000; Zeit = Slicer-Schätzung; Teile = `pieces`; Modell = `printerModel` der Datei (auf den Schlüssel des
+  Kostenbuchs abgebildet, `filecheck.matches`); gibt es einen Drucker dieses Modells, gelten seine Einstellungen.
+  Gerechnet wird bei **jeder** Liste neu – geänderte Kosteneinstellungen wirken sofort.
+- **Preisvorschlag** = Kosten × `SHOP_FACTOR` 2,5 / (1 − 0,0299), **aufgerundet auf x,90 €**, mindestens **4,90 €**.
+  2,5: Ratgeber nennen 2× für Standarddrucke und 2,5× für eigene Designs. 2,99 %: PayPal-Checkout-Gebühr in
+  Deutschland (dazu 0,39 € fest, siehe Versand).
+- **Preis im Shop** = eigener Preis des Besitzers, sonst der Vorschlag.
+- **Versand** nach Gewicht = Σ Gramm je Stück × Menge + **60 g** Verpackung (Richtwerte 2027, Online-Frankierung; die
+  Portopreise ändern sich zum 1.1.2027 – vor dem echten Shop auf dhl.de prüfen):
+
+  | Gewicht inkl. Verpackung | Produkt | Porto | berechnet |
+  |---|---|---|---|
+  | bis 1000 g | DHL Päckchen S (max. 35 × 25 × 10 cm) | 4,49 € | **5,49 €** |
+  | bis 2000 g | DHL Paket 2 kg | 6,19 € | **7,49 €** |
+  | bis 5000 g | DHL Paket 5 kg | 7,69 € | **8,99 €** |
+  | darüber | – | – | nicht bestellbar: „Bitte anfragen“ |
+
+  Berechnet = Porto + 0,50 € Verpackung + 0,39 € PayPal-Festgebühr, **aufgerundet auf x,49 oder x,99 €**.
+- Keine Mehrwertsteuer, kein Steuerhinweis (Testshop).
+- **Warenkorb** (`parse_cart`): 1–20 Zeilen `{"productId", "quantity"}`, Menge eine ganze Zahl 1–50 (dasselbe Produkt
+  zweimal wird zusammengezählt, zusammen höchstens 50). Unbekannte und ausgeblendete Produkte sehen gleich aus:
+  `400` „Dieses Produkt gibt es nicht (mehr). …“. Der Browser schickt **nie Preise** – Felder wie `price`, `unit`
+  oder `total` werden ignoriert, alles wird hier neu gerechnet.
+
+### 27.3 PayPal (`shop/paypal.py`) – nur Sandbox
+
+- **Zugang:** Der Besitzer legt unter developer.paypal.com → Apps & Credentials → Sandbox eine App an und trägt
+  Client-ID und Secret auf der Seite „Testshop“ ein. Beides liegt im Tresor `secrets/paypal.json` (0600, 13.2).
+  Das Secret ist **nur schreibbar**: keine Antwort, keine Datei außer dem Tresor, kein Journal enthält es. Die
+  Client-ID ist kein Geheimnis (die Kundenseite braucht sie für das JS-SDK).
+  - `GET /api/shop/paypal` → `{"mode": "sandbox", "clientId", "secretSet", "configured"}`
+  - `PUT /api/shop/paypal` `{"clientId"?, "secret"?}` (je 16–128 Zeichen aus `[A-Za-z0-9_-]`; fehlend = bleibt)
+  - `DELETE /api/shop/paypal` → `204`. Alle drei nur Besitzer.
+- **Aufrufe** über `outbound.py` (Dienst `paypal` = `https://api-m.sandbox.paypal.com`, in den Tests ein Fake über
+  `--test-endpoints`). `api-m.paypal.com` steht schon in `API_HOSTS`, wird aber nirgends benutzt.
+  1. `POST /v1/oauth2/token` (Basic Client-ID:Secret, `grant_type=client_credentials`); der Token wird bis 2 min vor
+     Ablauf behalten.
+  2. `POST /v2/checkout/orders`: `intent` `CAPTURE`, EUR, eine `purchase_unit` mit `reference_id`/`custom_id` = eigene
+     Bestellnummer, `items` (Name, `sku` = Produkt-ID, Menge, Stückpreis, `PHYSICAL_GOODS`) und `amount` mit
+     `breakdown` `item_total` + `shipping`; `application_context` mit `brand_name` „MakerSlice Testshop“,
+     `shipping_preference` `GET_FROM_FILE` (Adresse aus dem PayPal-Konto), `user_action` `PAY_NOW`, `locale` `de-DE`.
+     (`application_context` statt `payment_source.paypal.experience_context`, weil es für alle Knöpfe des JS-SDK gilt,
+     auch „Debit- oder Kreditkarte“.)
+  3. `POST /v2/checkout/orders/{id}/capture`.
+  Bestellung und Zahlung tragen `PayPal-Request-Id` (`create-<Nr>`, `capture-<Nr>`): ein wiederholter Aufruf liefert
+  die erste Antwort statt einer zweiten Bestellung oder Zahlung.
+- **Fehler** auf Deutsch: nicht eingerichtet → `503 not_configured` „Bezahlung noch nicht eingerichtet.“; PayPal nicht
+  erreichbar → `503 paypal_unreachable`; `INSTRUMENT_DECLINED` → `422 instrument_declined` (die Seite lässt dann eine
+  andere Zahlungsart wählen); nicht bestätigt → `422 payer_action_required`; falsche Zugangsdaten → `502 paypal_auth`;
+  sonst `502 paypal` „PayPal meldet einen Fehler (…)“.
+
+### 27.4 Bestellungen (`shop-orders.json`)
+
+Im Zustandsordner, **0600**, enthält personenbezogene Daten. Protokoll und Journal nennen nur Bestellnummern, nie
+Namen, Adressen oder E-Mails.
+
+- Angelegt beim Erzeugen der PayPal-Bestellung (`status` `created`): Zeilen, Warenwert, Versand, Summe (Cent),
+  PayPal-Bestellnummer. Nach der Zahlung `paid` mit `paidAt`, Käufer (Name, E-Mail), Lieferadresse (aus `shipping` der
+  Antwort), Capture-ID und Warnungen: PayPal hält die Zahlung zurück (`PENDING`), Betrag oder Währung passt nicht,
+  Lieferung ins Ausland (die Versandtabelle gilt nur für Deutschland). `shipped` mit `shippedAt` setzt der Besitzer.
+- Unbezahlte Bestellungen verschwinden nach einem Tag. Höchstens 500 werden behalten; darüber gehen zuerst versendete,
+  dann unbezahlte, bezahlte zuletzt.
+- **Endpunkte (nur Besitzer):** `GET /api/shop/orders` → `{"orders": [...]}` mit `id`, `status`, `statusText`,
+  Zeitpunkten, Zeilen, Summen, Versand, `buyer` (Name), `country`, `warnings` – **ohne** E-Mail und Adresse.
+  `GET /api/shop/orders/{id}` → dasselbe plus `email`, `address` (`name`, `line1`, `line2`, `postalCode`, `city`,
+  `region`, `country`) und `paypal` (`orderId`, `captureId`). `POST /api/shop/orders/{id}/shipped` → `paid` wird
+  `shipped` (unbezahlt: `409 not_paid`).
+
+### 27.5 Kundenseite `/shop/` und ihre API (`shop/public.py`)
+
+- **Seite** `GET /shop/` (`/shop` leitet weiter): `web/static/shop/index.html` mit eigenem `shop.js`/`shop.css`
+  (kein Framework, kein Import aus der App). Großer Hinweis „TESTSHOP – keine echten Bestellungen, nur
+  PayPal-Sandbox“, Produktraster (Bild, Name, Beschreibung, Preis), Warenkorb mit Mengen (im Browser gemerkt), Versand
+  und Summe **vom Server**, PayPal-Smart-Buttons, Meldungen nach Zahlung oder Abbruch. Ohne Client-ID: „Bezahlung noch
+  nicht eingerichtet“.
+- **Eigene CSP nur für diese Seite** (`app.py` setzt seine strenge CSP nur per `setdefault`): `script-src 'self'
+  'nonce-…' https://www.paypal.com https://www.sandbox.paypal.com https://*.paypalobjects.com`, `style-src 'self'
+  'unsafe-inline'` (die Knöpfe setzen Inline-Styles), `img-src`/`connect-src` zusätzlich `*.paypal.com` und
+  `*.paypalobjects.com`, `frame-src https://*.paypal.com`. Das SDK
+  (`https://www.paypal.com/sdk/js?client-id=…&currency=EUR&intent=capture&components=buttons&locale=de_DE`) bindet der
+  Server mit Nonce (`data-csp-nonce`) ein. `Referrer-Policy: strict-origin` (PayPal prüft, auf welcher Seite die Knöpfe
+  laufen – nur der Ursprung, nie der Pfad), `Cache-Control: no-store`.
+- **API** (keine Rollenprüfung über den Zugang zum Hub hinaus; Schreibanfragen wie überall mit `Origin` und
+  `X-MakerSlice: 1`):
+
+  | Methode | Pfad | |
+  |---|---|---|
+  | `GET` | `/api/shop/public/catalog` | `{"testMode": true, "currency": "EUR", "paypal": {"mode", "clientId", "ready"}, "products": [{"id", "name", "description", "price", "image"}], "shipping": [{"upTo", "name", "price"}], "maxQuantity": 50, "maxLines": 20}` – nur sichtbare, bestellbare Produkte |
+  | `GET` | `/api/shop/public/products/{id}/image` | Bild des Bibliothekseintrags, sonst das der 3MF-Platte; `404` ohne |
+  | `POST` | `/api/shop/public/quote` | `{"lines": [{"productId", "quantity"}]}` → `{"lines": [{"productId", "name", "quantity", "unit", "total"}], "itemTotal", "shipping": {"name", "price", "grams"} \| null, "total", "orderable", "message"}` |
+  | `POST` | `/api/shop/public/orders` | gleicher Körper → `201 {"id": PayPal-Bestellnummer, "orderId", "quote"}`; über 5 kg `422 too_heavy` |
+  | `POST` | `/api/shop/public/capture` | `{"paypalOrderId"}` → `{"orderId", "status": "paid", "total"}` – ohne persönliche Daten. Ist die Bestellung schon bezahlt, dieselbe Antwort ohne neuen PayPal-Aufruf |
+
+- **Ablauf:** SDK-Knopf → `createOrder` ruft `/orders` (der Server rechnet und legt die PayPal-Bestellung an) → Käufer
+  bestätigt bei PayPal → `onApprove` ruft `/capture` → bezahlt. Zahlungen laufen nacheinander (eine Sperre), ein
+  doppelter Klick zahlt nie zweimal.
+- **Grenzen:** `/orders` 10 je Client und 60 insgesamt in 10 min, `/capture` 20 bzw. 120 (`429 rate_limited`). Client =
+  der Login, den der Tailscale-Proxy nennt, sonst die Adresse.
+
+### 27.6 Seite in MakerSlice
+
+Einstellungen → „Testshop“ → `#/einstellungen/shop` (die Tab-Leiste ist voll; nur für den Besitzer): Link „Shop
+öffnen“, je Produkt Bild, Datei, Kosten je Stück, Preisvorschlag, Preis im Shop, Gewicht je Stück, Felder für Name,
+Beschreibung, Stück pro Druck und eigenen Preis, Schalter „Im Shop sichtbar“, „Aus dem Shop nehmen“; „Produkt aus der
+Bibliothek“ (G-Codes und jede geslicte 3MF-Platte); PayPal (Sandbox) mit Client-ID, Secret (Passwortfeld, „hinterlegt“)
+und „Entfernen“; Bestellungen mit Status, Antippen zeigt Adresse und E-Mail, „Versendet“.
+
+### 27.7 Noch offen: Apple Pay (TODO)
+
+Nicht Teil dieser Stufe. Voraussetzungen:
+- eine **öffentliche HTTPS-Domain** für die Kundenseite (nicht `*.ts.net` im Tailnet) – erst mit einem öffentlichen
+  Listener für `public.py`;
+- **Apple-Pay-Freischaltung bei PayPal** (Advanced Checkout, Live-Konto; in der Sandbox eigenes Testkonto);
+- die **Domain-Zuordnungsdatei** von PayPal unter `/.well-known/apple-developer-merchantid-domain-association`
+  ausliefern;
+- die Domain bei PayPal registrieren (`POST /v1/customer/wallet-domains`, bzw. im PayPal-Dashboard);
+- im SDK `components=buttons,applepay` und die Apple-Pay-Session (`ApplePaySession`) auf der Seite.
+
+### 27.8 Vor einem echten Shop
+
+Live-Schlüssel und Basis-URL `api-m.paypal.com` (eigene Prüfung), Mehrwertsteuer bzw. Kleinunternehmer-Hinweis,
+Impressum, AGB, Widerruf und Datenschutz, Versandpreise ab 1.1.2027 prüfen, öffentlicher Listener mit eigenen Grenzen.
+
+### 27.9 Tests
+
+`web/tests/test_shop.py`, ohne Netz, mit einem Fake-PayPal (Token, Bestellung, Zahlung): Rundung auf x,90 €, Minimum,
+eigener Preis, Versandstufen und Rundung auf x,49/x,99, zu schwer; Warenkorb (unbekannt, ausgeblendet, falsche
+Mengen, zu viele Zeilen); Preise aus dem Browser werden ignoriert und PayPal bekommt die Serversumme;
+Bestellung → Zahlung → `paid` mit Käufer und Adresse, zweite Zahlung ohne PayPal-Aufruf, abgelehnte Zahlung auf
+Deutsch; Produkt aus einer 3MF-Platte; Stücke und Arten einer Platte; das Secret in keiner Antwort und keiner Datei;
+eigene CSP nur auf `/shop/`; alle Verwaltungsrouten `403 owner_only` für Mitglieder.

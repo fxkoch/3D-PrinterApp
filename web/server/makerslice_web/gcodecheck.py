@@ -75,9 +75,10 @@ def is_helper(name: str) -> bool:
     return bool(_HELPER.search(name or ""))
 
 
-def parts(objs: list[dict], share: float = 0.6) -> int:
-    """Pieces that come off the plate (cost per part): an object lying mostly on a larger one with another name – an
-    inlay or lettering on its body – belongs to that piece; every copy counts; a prime/wipe tower does not."""
+def pieces(objs: list[dict], share: float = 0.6) -> list[dict]:
+    """The objects that come off the plate as a piece of their own: an object lying mostly on a larger one with another
+    name – an inlay or lettering on its body – belongs to that piece; every copy counts; a prime/wipe tower does not.
+    The shop (shop/store.py) names their kinds, parts() counts them."""
     objs = [o for o in objs if not is_helper(o["name"])]
 
     def area(b) -> float:
@@ -86,7 +87,12 @@ def parts(objs: list[dict], share: float = 0.6) -> int:
     def on_body(i: int, o: dict) -> bool:
         return any(j != i and p["base"] != o["base"] and (area(p["box"]), -j) > (area(o["box"]), -i)
                    and _overlap(o["box"], p["box"]) >= share for j, p in enumerate(objs))
-    return sum(1 for i, o in enumerate(objs) if not on_body(i, o))
+    return [o for i, o in enumerate(objs) if not on_body(i, o)]
+
+
+def parts(objs: list[dict], share: float = 0.6) -> int:
+    """Pieces that come off the plate (cost per part) – see pieces()."""
+    return len(pieces(objs, share))
 
 
 def status_parts(objects: list[dict] | None, excluded: list[str] | None = None) -> int | None:

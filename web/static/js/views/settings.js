@@ -13,6 +13,7 @@ import { settingsRows as userRows } from './users.js';
 import { settingsRows as shareRows } from './share.js';
 import { settingsRows as libraryRows } from './library.js';
 import { settingsRows as energyRows } from './energy.js';
+import { settingsRows as shopRows } from './shop.js';
 
 function partRows(fn) {
   try { return fn() ?? []; } catch (err) { console.error(err); return []; }
@@ -37,6 +38,7 @@ export function settingsView() {
       owner && partRows(userRows),
       owner && partRows(guestRows),
       owner && partRows(shareRows),
+      owner && partRows(shopRows),
       ui.group({ header: 'Zugang', footer: 'Nur über Tailscale erreichbar. netzpi spricht im Heimnetz mit den Druckern – unterwegs muss nur Tailscale an sein.' },
         h('div', { class: 'row' }, h('span', null, 'Angemeldet als'), h('span', { class: 'value ellipsis' }, s.user?.login?.startsWith('zugang:') ? s.user.name : (s.user?.login ?? '–'))),
         // Guests over their public link (not Tailscale) can sign out here; the guest listener ends the session.

@@ -1,0 +1,43 @@
+/* Testshop page (API.md 27.5) – own small sheet, no dependency on the app's styles so the page can move to a public
+   listener on its own. */
+:root {
+  color-scheme: light dark;
+  --bg: #F2F2F7; --surface: #FFFFFF; --label: #000; --label-2: rgba(60, 60, 67, .6); --sep: rgba(60, 60, 67, .12);
+  --accent: #007AFF; --warn-bg: #FFCC00; --warn-fg: #000; --red: #FF3B30; --green: #34C759;
+  --font: -apple-system, "SF Pro Text", system-ui, "Helvetica Neue", Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #000; --surface: #1C1C1E; --label: #FFF; --label-2: rgba(235, 235, 245, .6); --sep: rgba(84, 84, 88, .6); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--label); font: 16px/1.4 var(--font); }
+button, input { font: inherit; color: inherit; }
+.test-banner { position: sticky; top: 0; z-index: 10; padding: 10px 16px; text-align: center; font-weight: 700;
+  letter-spacing: .02em; background: var(--warn-bg); color: var(--warn-fg); }
+.shop { max-width: 960px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 28px; margin: 8px 0 4px; }
+h2 { font-size: 20px; margin: 0 0 8px; }
+.muted { color: var(--label-2); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 16px 0; }
+.card { background: var(--surface); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+.card img, .card .ph { width: 100%; aspect-ratio: 1; object-fit: contain; background: var(--bg); display: block; }
+.card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.card .name { font-weight: 600; }
+.card .desc { font-size: 14px; color: var(--label-2); white-space: pre-line; flex: 1; }
+.card .price { font-weight: 600; font-variant-numeric: tabular-nums; }
+.btn { border: 0; border-radius: 10px; padding: 8px 12px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+.btn.plain { background: transparent; color: var(--accent); padding: 4px 8px; }
+.btn:disabled { opacity: .4; cursor: default; }
+.cart { background: var(--surface); border-radius: 14px; padding: 16px; margin: 16px 0; }
+.line { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--sep); }
+.line .grow { flex: 1; min-width: 0; }
+.line input { width: 64px; padding: 4px 6px; border: 1px solid var(--sep); border-radius: 8px; background: var(--bg); text-align: right; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sum { margin: 10px 0; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; }
+.sum .total { font-weight: 700; font-size: 18px; }
+.message { padding: 8px 12px; border-radius: 10px; background: var(--bg); }
+.message.error { color: var(--red); }
+.done { background: var(--surface); border-radius: 14px; padding: 16px; margin: 16px 0; border-left: 6px solid var(--green); }
+.done.cancel { border-left-color: var(--label-2); }
+#paypal-buttons { margin-top: 12px; max-width: 420px; }
+footer { font-size: 13px; margin: 24px 0; }

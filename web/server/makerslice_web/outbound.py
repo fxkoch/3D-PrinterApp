@@ -31,7 +31,11 @@ API_HOSTS = frozenset({"makerworld.com", "api.bambulab.com", "bambulab.com", "ap
                        "files.printables.com", "api.github.com",
                        "api.energy-charts.info",         # spot prices DE-LU (power.py), no key, no user data
                        "api-e.ecoflow.com",              # EcoFlow IoT Open API, EU (ecoflow.py), owner's own keys
-                       "api.tibber.com"})                # Tibber GraphQL: the owner's prices (tibber.py), own token
+                       "api.tibber.com",                 # Tibber GraphQL: the owner's prices (tibber.py), own token
+                       # PayPal REST for the test shop (shop/paypal.py), the owner's own app keys. Only the sandbox is
+                       # used for now; the live host is listed so going live later is one constant, not a review of
+                       # this list.
+                       "api-m.sandbox.paypal.com", "api-m.paypal.com"})
 IMAGE_HOSTS = frozenset({"makerworld.bblmw.com", "public-cdn.bblmw.com", "media.printables.com"})
 JSON_LIMIT = 4 * 1024 * 1024
 IMAGE_LIMIT = 1536 * 1024
@@ -47,6 +51,7 @@ DEFAULT_BASES = {
     "printablesFiles": "https://files.printables.com",
     "bambu": "https://api.bambulab.com",
     "bambuWeb": "https://bambulab.com",
+    "paypal": "https://api-m.sandbox.paypal.com",    # test shop: SANDBOX only (shop/paypal.py)
 }
 
 

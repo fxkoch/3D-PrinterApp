@@ -13,7 +13,7 @@ WEB_DIR = Path(__file__).resolve().parents[2]
 
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 # Names of the fake services the tests may point the server at (--test-endpoints, only with --dev-user).
-TEST_ENDPOINT_NAMES = ("github", "makerworld", "printables", "printablesFiles", "bambu", "images")
+TEST_ENDPOINT_NAMES = ("github", "makerworld", "printables", "printablesFiles", "bambu", "images", "paypal")
 
 
 @dataclass(frozen=True)

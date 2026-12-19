@@ -53,6 +53,9 @@ OWNER_ONLY = [
     ("*", re.compile(r"/api/users(/.*)?")),
     ("DELETE", re.compile(r"/api/makerworld/account")),
     ("POST", re.compile(r"/api/makerworld/login(/.*)?")),
+    # Test shop (API.md 27): products, PayPal keys and the orders with buyers' addresses. The customer side lives under
+    # /api/shop/public/… and needs no role beyond access to the hub.
+    ("*", re.compile(r"/api/shop/(products|paypal|orders)(/.*)?")),
 ]
 OWNER_ONLY_TEXT = "Das darf nur der Besitzer."
 NO_ACCESS_TEXT = "Kein Zugriff für {login}. Der Besitzer kann dich unter Einstellungen → Nutzer freischalten."

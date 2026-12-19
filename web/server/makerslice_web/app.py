@@ -119,7 +119,7 @@ async def _security_headers(request: web.Request, response: web.StreamResponse) 
     h = response.headers
     h.setdefault("Content-Security-Policy", CSP)
     h["X-Content-Type-Options"] = "nosniff"
-    h["Referrer-Policy"] = "no-referrer"
+    h.setdefault("Referrer-Policy", "no-referrer")    # the shop page sends its origin to PayPal (shop/public.py)
     h["X-Frame-Options"] = "DENY"
     if _is_api(request):
         # 0.2 exceptions (API.md 1): image proxy and preview data set their own caching.
